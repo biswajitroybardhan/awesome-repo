@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+  <rect width="400" height="100" fill="#FAFAFA"/>
+  <text x="200" y="25" font-family="Arial,sans-serif" font-size="12" fill="#333" text-anchor="middle" font-weight="bold">BABA PALETTE</text>
+  <rect x="20" y="38" width="60" height="45" rx="6" fill="#6B7E8C"/>
+  <text x="50" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Shirt #6B7E8C</text>
+  <rect x="100" y="38" width="60" height="45" rx="6" fill="#4A5058"/>
+  <text x="130" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Trousers #4A5058</text>
+  <rect x="180" y="38" width="60" height="45" rx="6" fill="#7A8087"/>
+  <text x="210" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Work #7A8087</text>
+  <rect x="260" y="38" width="60" height="45" rx="6" fill="#1A1A1A"/>
+  <text x="290" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Hair #1A1A1A</text>
+  <rect x="340" y="38" width="50" height="45" rx="6" fill="#8B5E3C"/>
+  <text x="365" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Skin #8B5E3C</text>
+</svg>

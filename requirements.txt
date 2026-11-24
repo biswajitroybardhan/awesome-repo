@@ -1,0 +1,13 @@
+# QGSS 2026 Lab 4b dependencies
+qiskit>=2.0
+qiskit-ibm-runtime>=0.35
+qiskit-addon-opt-mapper==0.1.0
+qopt-best-practices==0.1.0
+mthree>=3.0
+qc-grader
+numpy
+scipy
+matplotlib
+pandas
+networkx
+rustworkx

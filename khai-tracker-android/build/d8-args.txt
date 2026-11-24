@@ -1,0 +1,78 @@
+--release
+--min-api
+24
+--lib
+C:\Users\hp\AppData\Local\Android\Sdk\platforms\android-35\android.jar
+--output
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\dex
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\AssistantScreen$Intent.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\AssistantScreen.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\AssistantScreenKt.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\BootReceiver.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Crypto.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\DateU.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\DayEntry$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\DayEntry.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\DoubleRange.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\ExportProvider$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\ExportProvider.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Exports$fhirBundle$$inlined$sortedBy$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Exports$shareBackup$$inlined$sortedBy$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Exports$shareFoodCsv$$inlined$sortedBy$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Exports$shareMetricsCsv$$inlined$sortedBy$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Exports$sharePdf$$inlined$sortedBy$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Exports.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Food.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\FoodItem$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\FoodItem.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\FoodLibrary.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\FoodPicker.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\HistoryScreen$days20$$inlined$sortedByDescending$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\HistoryScreen.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Insight.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Insights.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\KhaiApp$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\KhaiApp.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Labels.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Lang.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\LanguageInfo.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Languages.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\MainActivity$WhenMappings.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\MainActivity.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Med$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Med.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\MedStatus$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\MedStatus.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\OnboardingView.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Prefs$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Prefs.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Profile$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Profile.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\ProgressScreen.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\R$array.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\R$color.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\R$drawable.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\R$mipmap.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\R$string.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\R$style.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\R$xml.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\R.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\ReminderReceiver.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Reminders.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Screen.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\SettingsScreen.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Store$Companion.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Store$helper$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Store.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\SummaryPdf$build$$inlined$sortedByDescending$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\SummaryPdf$build$$inlined$sortedByDescending$2.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\SummaryPdf$build$$inlined$sortedByDescending$3.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\SummaryPdf$build$$inlined$sortedByDescending$4.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\SummaryPdf.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Sync$pinnedSocketFactory$pinning$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Sync.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\TodayScreen.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\Ui.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\UiKt$onChangeText$1.class
+C:\Users\hp\Documents\Default Project\khai-tracker-android\build\classes\in\khaifoods\tracker\UiKt.class
+C:\Users\hp\AppData\Local\Android\Sdk\kotlinc\lib\kotlin-stdlib.jar

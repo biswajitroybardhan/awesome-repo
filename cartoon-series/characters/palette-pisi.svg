@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+  <rect width="400" height="100" fill="#FAFAFA"/>
+  <text x="200" y="25" font-family="Arial,sans-serif" font-size="12" fill="#333" text-anchor="middle" font-weight="bold">PISI PALETTE</text>
+  <rect x="20" y="38" width="60" height="45" rx="6" fill="#8C4A7C"/>
+  <text x="50" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Kurti #8C4A7C</text>
+  <rect x="100" y="38" width="60" height="45" rx="6" fill="#D9A05B"/>
+  <text x="130" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Dupatta #D9A05B</text>
+  <rect x="180" y="38" width="60" height="45" rx="6" fill="#E0B34C"/>
+  <text x="210" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Jhumkas #E0B34C</text>
+  <rect x="260" y="38" width="60" height="45" rx="6" fill="#1A1A1A"/>
+  <text x="290" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Hair #1A1A1A</text>
+  <rect x="340" y="38" width="50" height="45" rx="6" fill="#8B5E3C"/>
+  <text x="365" y="98" font-family="Arial,sans-serif" font-size="8" fill="#333" text-anchor="middle">Skin #8B5E3C</text>
+</svg>
