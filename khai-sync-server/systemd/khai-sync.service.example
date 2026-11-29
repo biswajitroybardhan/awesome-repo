@@ -1,0 +1,17 @@
+[Unit]
+Description=Khai sync server v2 (test-only)
+After=network.target
+
+[Service]
+Type=simple
+# Change to a dedicated unprivileged user that can read the repo and local files.
+User=www-data
+WorkingDirectory=/opt/khai
+EnvironmentFile=/etc/khai-sync/env
+ExecStart=/opt/khai/.venv/bin/python /opt/khai/khai-sync-server/server.py run --db /opt/khai/khai-sync-server/local/sync.db --cert /opt/khai/khai-sync-server/local/server.crt --key /opt/khai/khai-sync-server/local/server.key --host 0.0.0.0 --port 8443
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
