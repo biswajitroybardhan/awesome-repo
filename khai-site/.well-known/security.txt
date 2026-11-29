@@ -1,0 +1,6 @@
+Contact: mailto:biswajjitroybardhan@gmail.com
+Preferred-Languages: en
+Canonical: https://biswajitroybardhan.github.io/awesome-repo/.well-known/security.txt
+
+# Security contact for Khai Tracker / related static site.
+# Monitoring status: unconfirmed (listed address may not be actively monitored).
