@@ -150,11 +150,15 @@ does not upload them.
 | Record date | `Observation.effectiveDateTime` as `YYYY-MM-DD` | — |
 | Food, supplements, mood, sleep | **Not exported** | — |
 
-Two deliberate choices:
+Three deliberate choices:
 
-1. **Day precision.** The participant recorded a day, not a time. `effectiveDateTime` is a date, not
+1. **Identifier namespace, not a live service.** `https://khaifoods.in/participant` is used only as
+   the `Patient.identifier` namespace in the FHIR bundle. It is not fetched and no service is hosted
+   there. This workspace does not control that domain; before external exchange, move the identifier
+   to a URI the operating institution controls. The browser demo already uses the GitHub Pages base.
+2. **Day precision.** The participant recorded a day, not a time. `effectiveDateTime` is a date, not
    an invented `08:00:00+05:30`.
-2. **No diet in the clinical bundle.** A home-portion estimate must never enter a clinical record
+3. **No diet in the clinical bundle.** A home-portion estimate must never enter a clinical record
    looking like a measurement. Mood and sleep are self-reports with no agreed code here, so they
    stay in the participant's own record.
 

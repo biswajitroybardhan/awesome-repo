@@ -79,7 +79,10 @@ deployed, configured service and does not close any item below.
 - [ ] Acknowledgement tested for full, partial and rejected responses.
 - [ ] Server authorisation tested with two participant codes and two device tokens.
 - [ ] Retention, erasure and backup deletion tested.
-- [ ] DPIA, data-processing agreement and clinic licence signed.
+- [ ] DPIA, data-processing agreement and clinic licence signed; the draft scope and risk register
+      are in [`DPIA_PEN_TEST_PLAN.md`](DPIA_PEN_TEST_PLAN.md).
+- [ ] Penetration test on the phone + server pair completed and high/critical findings retested;
+      scope and exit criteria are in [`DPIA_PEN_TEST_PLAN.md`](DPIA_PEN_TEST_PLAN.md).
 - [ ] Privacy/security mailboxes are live and monitored.
 - [ ] Device test matrix in `TESTING.md` completed on real phones.
 - [ ] Release readiness in `RELEASE_READINESS.md` changed from NO-GO only after every blocker is closed.

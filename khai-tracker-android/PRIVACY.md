@@ -2,7 +2,7 @@
 
 **App:** Khai Tracker (`in.khaifoods.tracker`)
 **Owner:** Khai Foods Pvt Ltd, Jamshedpur, Jharkhand, India
-**Contact:** biswajitroybardhan@gmail.com *(replace with the monitored mailbox before publishing)*
+**Contact:** biswajjitroybardhan@gmail.com *(monitoring is not yet confirmed; no response time is promised)*
 **Effective date:** on first public release
 
 This policy describes the Android app. It does not describe the separate web app or the study
@@ -109,6 +109,7 @@ acceptance. The current version of this policy is linkable from the Play Store l
 
 ## 13. Contact
 
-Privacy questions, access requests and deletion requests: **biswajitroybardhan@gmail.com**
+Privacy questions, access requests and deletion requests: **biswajjitroybardhan@gmail.com**.
+Mailbox monitoring is not yet confirmed, so no response time is promised.
 
 Khai Foods Pvt Ltd, Jamshedpur, Jharkhand, India.

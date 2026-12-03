@@ -129,10 +129,10 @@ requires PIN-derived encryption, sync must move to a foreground, unlocked-only m
 
 ## 11. Reporting a vulnerability
 
-Email **biswajitroybardhan1@gmail.com** *(replace with the monitored mailbox before publishing)* with the
-build version, device/Android version, steps, and impact. Please do not include participant data.
-We aim to acknowledge within 7 days. Until the mailbox is provisioned and monitored, this is a
-disclosure process to establish, not a live SLA.
+Email **biswajjitroybardhan@gmail.com** *(monitoring is not yet confirmed)* with the build version,
+device/Android version, steps, and impact. Please do not include participant data. No response time
+is promised until the mailbox is provisioned and monitored; this is a disclosure process to
+establish, not a live SLA.
 
 ## 12. Pre-production hardening checklist
 
@@ -143,6 +143,7 @@ disclosure process to establish, not a live SLA.
       connection.
 - [ ] Test full, partial and missing `accepted_dates` responses.
 - [ ] Add a privacy-preserving crash reporter or explicitly accept its absence.
-- [ ] Run a DPIA and a penetration test on the phone + server pair.
+- [ ] Run a DPIA and a penetration test on the phone + server pair; the draft scope, risk register
+      and exit criteria are in [`docs/DPIA_PEN_TEST_PLAN.md`](docs/DPIA_PEN_TEST_PLAN.md).
 - [ ] Confirm the legal basis and consent text per jurisdiction.
 - [ ] Set real, monitored security and privacy mailboxes.
