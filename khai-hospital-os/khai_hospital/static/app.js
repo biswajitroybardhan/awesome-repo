@@ -51,6 +51,7 @@
     $('nav-mdt').textContent = s.nav_mdt;
     $('nav-interop').textContent = s.nav_interop;
     $('nav-gov').textContent = s.nav_gov;
+    if (s.nav_billing) $('nav-billing').textContent = s.nav_billing;
     $('btn-run-sweep').textContent = s.run_sweep;
     $('ui-safety-banner').textContent = s.safety_banner;
     $('ui-login-title').textContent = s.login_title;
@@ -490,12 +491,125 @@
     }
   }
 
+  async function refreshBilling() {
+    const reg = $('billing-region-select').value || (state.meta && state.meta.active_region.code) || 'SG';
+    const annual = $('billing-cycle-select').value === 'annual';
+    const data = await api(`/api/billing/workspace?region=${encodeURIComponent(reg)}&annual=${annual ? 1 : 0}`);
+    const act = data.active;
+    const u = act.usage;
+    $('billing-ethical-note').textContent = data.ethical_policy;
+    $('billing-active-summary').innerHTML = `
+      <div class="item-head">
+        <div>
+          <strong>Current Active Plan: ${act.plan.name} (${act.plan.code})</strong>
+          <div class="small-txt muted">Cycle: ${act.subscription.billing_cycle} · Region: ${act.subscription.region_code} · Status: ${act.subscription.status}</div>
+        </div>
+        <div class="actions-row">
+          <span class="badge ok">Patients: ${u.patients_used} / ${u.patient_limit.toLocaleString()}</span>
+          <span class="badge ok">Staff Seats: ${u.seats_used} / ${u.seat_limit.toLocaleString()}</span>
+        </div>
+      </div>
+    `;
+
+    const addonsSelected = Array.from(document.querySelectorAll('.addon-check:checked')).map((el) => el.value);
+    const grid = $('billing-plans-grid');
+    grid.innerHTML = '';
+    data.plans.forEach((p) => {
+      const isCurrent = p.code === act.plan.code;
+      const card = document.createElement('div');
+      card.className = 'plan-card' + (isCurrent ? ' current' : '');
+      card.innerHTML = `
+        <div>
+          <div class="item-head"><strong>${p.name}</strong><span class="badge ${isCurrent ? 'ok' : 'muted'}">${isCurrent ? 'Active' : p.code}</span></div>
+          <div class="plan-price" style="margin-top:6px">${p.pricing.formatted}</div>
+          <div class="small-txt muted">${p.tagline}</div>
+          <ul class="plan-features" style="margin-top:8px">${p.highlights.map((h) => `<li>${h}</li>`).join('')}</ul>
+        </div>
+      `;
+      const btn = document.createElement('button');
+      btn.className = isCurrent ? 'btn ghost small' : 'btn primary small';
+      btn.textContent = isCurrent ? 'Re-issue / Update Add-ons' : `Switch to ${p.name}`;
+      btn.addEventListener('click', async () => {
+        try {
+          const picked = Array.from(document.querySelectorAll('.addon-check:checked')).map((el) => el.value);
+          const res = await api('/api/billing/subscribe', {
+            method: 'POST',
+            body: JSON.stringify({
+              plan_code: p.code,
+              billing_cycle: $('billing-cycle-select').value,
+              region_code: $('billing-region-select').value,
+              addons: picked,
+            }),
+          });
+          showToast(`Plan active (${p.code}) · Invoice ${res.invoice_uid}`);
+          await refreshBilling();
+          await refreshFollowupsAndAudit();
+        } catch (e) { showToast(e.message); }
+      });
+      card.appendChild(btn);
+      grid.appendChild(card);
+    });
+
+    const addonsEl = $('billing-addons-list');
+    addonsEl.innerHTML = '';
+    data.addons.forEach((a) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      const checked = addonsSelected.includes(a.code) ? 'checked' : '';
+      box.innerHTML = `
+        <div class="item-head">
+          <label style="flex-direction:row;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" class="addon-check" value="${a.code}" style="width:auto" ${checked}>
+            <strong>${a.name}</strong>
+          </label>
+          <span class="badge muted">${a.symbol}${a.local_amount.toLocaleString()} (${a.billing})</span>
+        </div>
+        <div class="small-txt muted">${a.detail}</div>
+      `;
+      addonsEl.appendChild(box);
+    });
+
+    const invEl = $('billing-invoices-list');
+    invEl.innerHTML = '';
+    if (!data.invoices.length) {
+      invEl.innerHTML = '<p class="muted">No invoices issued yet. Switch or renew a plan to generate a B2B Purchase Order invoice.</p>';
+      return;
+    }
+    data.invoices.forEach((inv) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      box.innerHTML = `
+        <div class="item-head">
+          <strong>${inv.invoice_uid} — ${inv.plan_code} (${inv.billing_cycle})</strong>
+          <span class="badge ${inv.status === 'paid' || inv.status === 'settled' ? 'ok' : 'medium'}">${inv.status}</span>
+        </div>
+        <div class="small-txt">Total: <strong>${inv.currency} ${Number(inv.amount).toLocaleString()}</strong> · Issued ${inv.issued_at} by ${inv.issued_by}</div>
+      `;
+      if (inv.status === 'issued_po') {
+        const b = document.createElement('button');
+        b.className = 'btn primary small';
+        b.style.marginTop = '6px';
+        b.textContent = 'Mark PO Paid';
+        b.addEventListener('click', async () => {
+          try {
+            await api(`/api/billing/invoices/${inv.invoice_uid}/mark-paid`, { method: 'POST', body: '{}' });
+            showToast(`Invoice ${inv.invoice_uid} marked paid`);
+            await refreshBilling();
+          } catch (e) { showToast(e.message); }
+        });
+        box.appendChild(b);
+      }
+      invEl.appendChild(box);
+    });
+  }
+
   async function refreshAll() {
     await refreshDashboard();
     await refreshPatients();
     await refreshMeds();
     await refreshMdt();
     await refreshFollowupsAndAudit();
+    await refreshBilling();
   }
 
   // Event Wiring
@@ -744,6 +858,8 @@
   });
 
   $('btn-load-audit').addEventListener('click', refreshFollowupsAndAudit);
+  $('billing-region-select').addEventListener('change', refreshBilling);
+  $('billing-cycle-select').addEventListener('change', refreshBilling);
 
   // Boot
   (async function init() {

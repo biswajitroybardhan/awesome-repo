@@ -256,6 +256,60 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r_g.status_code, 200)
         self.assertTrue(r_g.get_json()["refusal"])
 
+    def test_monetisation_plans_entitlements_and_invoices(self):
+        admin_tok = self._login("admin")
+        clin_tok = self._login("dr.chen")
+
+        # Non-admin cannot change subscription
+        r_forbid = self.client.post(
+            "/api/billing/subscribe",
+            headers=self._auth(clin_tok),
+            json={"plan_code": "CLINIC_PRO", "billing_cycle": "annual", "region_code": "SG"},
+        )
+        self.assertEqual(r_forbid.status_code, 403)
+
+        # Workspace returns 4 plans and regional pricing (e.g. CNY annual)
+        ws = self.client.get("/api/billing/workspace?region=CN&annual=1", headers=self._auth(admin_tok)).get_json()
+        self.assertEqual(len(ws["plans"]), 4)
+        self.assertEqual(ws["plans"][1]["pricing"]["currency"], "CNY")
+
+        # Downgrade to COMMUNITY_OPEN -> blocks HL7 bridge and MDT studies with 402
+        r_down = self.client.post(
+            "/api/billing/subscribe",
+            headers=self._auth(admin_tok),
+            json={"plan_code": "COMMUNITY_OPEN", "billing_cycle": "monthly", "region_code": "IN"},
+        )
+        self.assertEqual(r_down.status_code, 200)
+        r_hl7_blocked = self.client.post(
+            "/api/hl7/ingest",
+            headers=self._auth(clin_tok),
+            json={"message": "MSH|^~\\&|HIS|W|KHAI|C|20261205||ORU^R01|1|P|2.5\nPID|1||P1"},
+        )
+        self.assertEqual(r_hl7_blocked.status_code, 402)
+        self.assertEqual(r_hl7_blocked.get_json()["error"], "entitlement_required")
+
+        # Upgrade to HOSPITAL_ENTERPRISE with HL7 onboarding add-on -> issues PO invoice, marks paid, restores access
+        r_up = self.client.post(
+            "/api/billing/subscribe",
+            headers=self._auth(admin_tok),
+            json={
+                "plan_code": "HOSPITAL_ENTERPRISE",
+                "billing_cycle": "annual",
+                "region_code": "SG",
+                "addons": ["HL7_PACS_ONBOARDING"],
+            },
+        )
+        self.assertEqual(r_up.status_code, 200)
+        inv_uid = r_up.get_json()["invoice_uid"]
+        self.assertEqual(r_up.get_json()["currency"], "SGD")
+
+        r_paid = self.client.post(f"/api/billing/invoices/{inv_uid}/mark-paid", headers=self._auth(admin_tok), json={})
+        self.assertEqual(r_paid.status_code, 200)
+        self.assertEqual(r_paid.get_json()["status"], "paid")
+
+        # Audit chain remains cryptographically intact after billing events
+        self.assertTrue(self.client.get("/api/audit/verify", headers=self._auth(admin_tok)).get_json()["valid"])
+
 
 if __name__ == "__main__":
     unittest.main()

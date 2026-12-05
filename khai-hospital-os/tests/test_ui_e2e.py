@@ -77,8 +77,7 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.wait_for_selector("#patient-list .item-box")
             page.fill("#np-code", "AU09")
             page.click("#new-patient-form button[type='submit']")
-            page.wait_for_timeout(300)
-            self.assertIn("AU09", page.inner_text("#patient-list"))
+            page.wait_for_function("() => document.getElementById('patient-list').textContent.includes('AU09')")
 
             # 4. Closed-Loop Meds
             page.click("#nav-meds")
@@ -104,6 +103,19 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#btn-verify-audit")
             page.wait_for_selector("#audit-verify-result:not(.hidden)")
             self.assertIn("VERIFIED:", page.inner_text("#audit-verify-result"))
+
+            # 8. Monetisation Plans & Licensing tab
+            page.click("#nav-billing")
+            page.wait_for_selector("#billing-plans-grid .plan-card")
+            self.assertEqual(page.locator("#billing-plans-grid .plan-card").count(), 4)
+            page.select_option("#billing-region-select", "AU")
+            page.wait_for_function("() => document.getElementById('billing-plans-grid').textContent.includes('A$')")
+            page.select_option("#billing-cycle-select", "annual")
+            page.wait_for_timeout(200)
+            page.locator("#billing-plans-grid .plan-card button", has_text="Switch to Outpatient & Polyclinic Loop").click()
+            page.wait_for_function("() => document.getElementById('billing-invoices-list').textContent.includes('INV-')")
+            page.locator("#billing-invoices-list button", has_text="Mark PO Paid").first.click()
+            page.wait_for_function("() => document.getElementById('billing-invoices-list').textContent.includes('paid')")
 
             browser.close()
 

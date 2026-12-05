@@ -120,6 +120,11 @@ body {
 .kpi-lbl { font-size: 12px; color: var(--muted); margin-top: 2px; }
 
 .split-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.plan-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 16px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
+.plan-card.current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.plan-price { font-size: 24px; font-weight: 700; color: var(--accent); }
+.plan-features { margin: 0; padding-left: 18px; font-size: 12px; color: var(--ink); }
 .split-sidebar { display: grid; grid-template-columns: 300px 1fr; gap: 16px; }
 @media (max-width: 900px) {
   .split-2, .split-sidebar { grid-template-columns: 1fr; }

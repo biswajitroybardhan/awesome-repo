@@ -18,6 +18,12 @@ from .agents import (
     run_hospital_wide_sweep,
     run_mdt_diagnostics_agent,
 )
+from .billing import (
+    check_entitlement,
+    ensure_default_subscription,
+    get_billing_workspace,
+    switch_subscription,
+)
 from .config import load_config
 from .db import connect, init_db, now_iso
 from .i18n import get_i18n_bundle
@@ -55,6 +61,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     init_db(init_conn)
     if cfg.get("SEED_DEMO", True):
         seed_demo_hospital(init_conn, crypto, cfg["DEFAULT_REGION"])
+    else:
+        ensure_default_subscription(init_conn, cfg["DEFAULT_REGION"])
+        init_conn.commit()
     init_conn.close()
 
     def active_region_code(conn) -> str:
@@ -312,6 +321,11 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         code = (body.get("code") or "").strip().upper()
         if not code or len(code) < 3 or len(code) > 24:
             return jsonify({"error": "invalid_code", "message": "code must be 3-24 characters"}), 400
+        exists = g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone()
+        if not exists:
+            allowed, reason = check_entitlement(g.db, check_patient_quota=True)
+            if not allowed:
+                return jsonify({"error": "entitlement_required", "message": reason}), 402
         age_band = (body.get("age_band") or "40_49").strip()
         sex = (body.get("sex") or "unknown").strip()
         ward = (body.get("ward_or_clinic") or "Outpatient Chronic Care").strip()
@@ -495,6 +509,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.post("/api/medications/orders")
     @require_roles("clinician", "admin")
     def create_med_order():
+        allowed, reason = check_entitlement(g.db, feature="closed_loop_meds")
+        if not allowed:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
         body = request.get_json(silent=True) or {}
         code = (body.get("code") or "").strip().upper()
         med_name = (body.get("medication_name") or "").strip()
@@ -626,6 +643,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.post("/api/studies")
     @require_roles("clinician", "radiologist_mdt", "admin")
     def create_study():
+        allowed, reason = check_entitlement(g.db, feature="mdt_orchestrator")
+        if not allowed:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
         body = request.get_json(silent=True) or {}
         code = (body.get("code") or "").strip().upper()
         modality = (body.get("modality") or "CT").strip().upper()
@@ -722,6 +742,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.post("/api/followups")
     @require_roles("clinician", "coordinator", "admin")
     def create_followup():
+        allowed, reason = check_entitlement(g.db, feature="internet_hospital")
+        if not allowed:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
         body = request.get_json(silent=True) or {}
         code = (body.get("code") or "").strip().upper()
         if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
@@ -783,6 +806,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.post("/api/hl7/ingest")
     @require_roles("admin", "coordinator", "clinician")
     def hl7_ingest():
+        allowed, reason = check_entitlement(g.db, feature="hl7_bridge")
+        if not allowed:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
         body = request.get_json(silent=True) or {}
         raw_hl7 = body.get("message") or ""
         reg = active_region_code(g.db)
@@ -894,5 +920,58 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles()
     def verify_audit():
         return jsonify(verify_audit_chain(g.db))
+
+    # ── Monetisation Plans, Licensing & Invoice Ledger ────────────────────────
+
+    @app.get("/api/billing/workspace")
+    @require_roles()
+    def billing_workspace():
+        reg = (request.args.get("region") or active_region_code(g.db)).strip().upper()
+        annual = request.args.get("annual", "0") in ("1", "true", "True")
+        return jsonify(get_billing_workspace(g.db, reg, annual=annual))
+
+    @app.post("/api/billing/subscribe")
+    @require_roles("admin")
+    def billing_subscribe():
+        body = request.get_json(silent=True) or {}
+        plan_code = body.get("plan_code") or ""
+        cycle = body.get("billing_cycle") or "monthly"
+        reg = (body.get("region_code") or active_region_code(g.db)).strip().upper()
+        addons = body.get("addons") or []
+        try:
+            res = switch_subscription(
+                g.db,
+                plan_code=plan_code,
+                billing_cycle=cycle,
+                region_code=reg,
+                addons=addons,
+                actor=g.user["username"],
+                role=g.user["role"],
+            )
+        except ValueError as exc:
+            return jsonify({"error": "invalid_plan", "message": str(exc)}), 400
+        g.db.commit()
+        return jsonify({"ok": True, **res})
+
+    @app.post("/api/billing/invoices/<invoice_uid>/mark-paid")
+    @require_roles("admin")
+    def billing_mark_paid(invoice_uid: str):
+        row = g.db.execute("SELECT * FROM invoices WHERE invoice_uid = ?", (invoice_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found"}), 404
+        ts = now_iso()
+        g.db.execute("UPDATE invoices SET status = 'paid', paid_at = ? WHERE invoice_uid = ?", (ts, invoice_uid))
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="invoice_marked_paid",
+            resource_type="invoice",
+            resource_id=invoice_uid,
+            region_code=active_region_code(g.db),
+            detail={"amount": row["amount"], "currency": row["currency"]},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "invoice_uid": invoice_uid, "status": "paid"})
 
     return app

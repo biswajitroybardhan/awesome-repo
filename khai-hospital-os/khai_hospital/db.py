@@ -277,6 +277,36 @@ CREATE TABLE IF NOT EXISTS audit_log (
     entry_hash TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sub_uid TEXT NOT NULL UNIQUE,
+    plan_code TEXT NOT NULL,
+    billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+    currency TEXT NOT NULL DEFAULT 'USD',
+    monthly_amount REAL NOT NULL DEFAULT 0,
+    addons_json TEXT NOT NULL DEFAULT '[]',
+    region_code TEXT NOT NULL DEFAULT 'SG',
+    status TEXT NOT NULL DEFAULT 'active',
+    active INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_uid TEXT NOT NULL UNIQUE,
+    sub_uid TEXT NOT NULL,
+    plan_code TEXT NOT NULL,
+    billing_cycle TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    amount REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'issued_po',
+    line_items_json TEXT NOT NULL DEFAULT '[]',
+    issued_by TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    paid_at TEXT
+);
 """
 
 

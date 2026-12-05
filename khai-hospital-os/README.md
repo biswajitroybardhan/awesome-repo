@@ -33,6 +33,8 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
 5. **Clinician One-Page PDF & Grounded Guide (`khai_hospital/reports.py`)**
    - Generates a downloadable 1-page clinician brief PDF (`GET /api/patients/<code>/one-pager.pdf`).
    - Zero-hallucination deterministic Guide with hard medical-advice refusal and Web Speech API read-aloud.
+6. **B2B Monetisation Plans & Entitlement Engine (`khai_hospital/billing.py`)**
+   - 4 regionalized B2B tiers (`COMMUNITY_OPEN`, `CLINIC_PRO`, `HOSPITAL_ENTERPRISE`, `CLUSTER_NATIONAL`) across 6 currencies (`USD`, `SGD`, `AUD`, `CNY`, `INR`, `EUR`) plus integration add-ons, live quota/feature enforcement (`402 entitlement_required`), and an audited Purchase Order invoice ledger. See [`docs/MONETISATION_AND_GO_TO_MARKET.md`](docs/MONETISATION_AND_GO_TO_MARKET.md).
 
 ---
 

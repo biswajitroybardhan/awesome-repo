@@ -74,6 +74,7 @@
       <button type="button" class="tab" data-tab="mdt" id="nav-mdt">Imaging &amp; MDT</button>
       <button type="button" class="tab" data-tab="interop" id="nav-interop">HL7 / FHIR / Sync</button>
       <button type="button" class="tab" data-tab="gov" id="nav-gov">Internet-Hospital &amp; Governance</button>
+      <button type="button" class="tab" data-tab="billing" id="nav-billing">Plans &amp; Licensing</button>
     </nav>
 
     <main class="container">
@@ -266,6 +267,51 @@
             </div>
             <div id="audit-verify-result" class="callout hidden"></div>
             <div id="audit-list" class="list-stack"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 7: MONETISATION PLANS & LICENSING -->
+      <section id="tab-billing" class="tab-panel">
+        <div class="section-head">
+          <div>
+            <h2>Hospital B2B Monetisation Plans &amp; Entitlements</h2>
+            <p class="muted" id="billing-ethical-note">B2B hospital/clinic SaaS licensing &amp; integration SLAs only — zero sale of patient data, zero advertising.</p>
+          </div>
+          <div class="actions-row">
+            <label class="ctrl-label">
+              <span>Pricing Currency</span>
+              <select id="billing-region-select">
+                <option value="SG">SGD (S$ · Singapore)</option>
+                <option value="CN">CNY (¥ · China)</option>
+                <option value="AU">AUD (A$ · Australia)</option>
+                <option value="IN">INR (₹ · India)</option>
+                <option value="EU">EUR (€ · Europe)</option>
+                <option value="US">USD ($ · United States)</option>
+              </select>
+            </label>
+            <label class="ctrl-label">
+              <span>Billing Cycle</span>
+              <select id="billing-cycle-select">
+                <option value="monthly">Monthly</option>
+                <option value="annual">Annual (15% off)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div id="billing-active-summary" class="card" style="margin-bottom:16px"></div>
+
+        <div id="billing-plans-grid" class="plans-grid"></div>
+
+        <div class="split-2" style="margin-top:16px">
+          <section class="card">
+            <h3>Enterprise Add-Ons &amp; Integration Packs</h3>
+            <div id="billing-addons-list" class="list-stack"></div>
+          </section>
+          <section class="card">
+            <h3>B2B Purchase Order &amp; Invoice Ledger</h3>
+            <div id="billing-invoices-list" class="list-stack"></div>
           </section>
         </div>
       </section>

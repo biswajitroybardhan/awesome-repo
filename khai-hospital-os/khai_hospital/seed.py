@@ -7,6 +7,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .agents import run_hospital_wide_sweep
+from .billing import ensure_default_subscription
 from .db import now_iso
 from .security import CryptoBox, append_audit, hash_password, sha256_hex
 
@@ -25,6 +26,7 @@ def seed_demo_hospital(conn: sqlite3.Connection, crypto: CryptoBox, default_regi
         "INSERT OR REPLACE INTO site_config (key, value, updated_at) VALUES ('active_region', ?, ?)",
         (default_region, ts),
     )
+    ensure_default_subscription(conn, default_region)
 
     staff = [
         ("admin", "System Administrator", "admin", "Digital Health IT"),
