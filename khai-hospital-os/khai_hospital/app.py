@@ -1,0 +1,898 @@
+"""Flask application factory and REST/HL7/FHIR/Sync API for KHAI Hospital OS."""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from pathlib import Path
+from typing import Any
+
+from flask import Flask, Response, g, jsonify, request, send_from_directory
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, generate_latest
+
+from .agents import (
+    compute_ops_qc_metrics,
+    run_all_agents_for_patient,
+    run_closed_loop_medication_agent,
+    run_hospital_wide_sweep,
+    run_mdt_diagnostics_agent,
+)
+from .config import load_config
+from .db import connect, init_db, now_iso
+from .i18n import get_i18n_bundle
+from .interoperability import (
+    build_fhir_everything,
+    ingest_fhir_bundle,
+    ingest_khai_sync_v2,
+    parse_and_ingest_hl7,
+)
+from .regions import get_region, list_regions
+from .reports import answer_grounded_guide, generate_clinician_one_pager_pdf
+from .security import (
+    CryptoBox,
+    append_audit,
+    authenticate_sync_device,
+    issue_jwt,
+    require_roles,
+    sha256_hex,
+    verify_audit_chain,
+    verify_password,
+)
+from .seed import seed_demo_hospital
+
+
+def create_app(overrides: dict[str, Any] | None = None) -> Flask:
+    cfg = load_config(overrides)
+    static_dir = str(Path(__file__).resolve().parent / "static")
+    app = Flask(__name__, static_folder=static_dir, static_url_path="/static")
+    app.config["JSON_SORT_KEYS"] = False
+
+    crypto = CryptoBox(cfg["DATA_KEY"])
+
+    # Initialize database schema and optional reference hospital cohort.
+    init_conn = connect(cfg["DB_PATH"])
+    init_db(init_conn)
+    if cfg.get("SEED_DEMO", True):
+        seed_demo_hospital(init_conn, crypto, cfg["DEFAULT_REGION"])
+    init_conn.close()
+
+    def active_region_code(conn) -> str:
+        row = conn.execute("SELECT value FROM site_config WHERE key = 'active_region'").fetchone()
+        return row["value"] if row else cfg["DEFAULT_REGION"]
+
+    @app.before_request
+    def _open_request_context():
+        g.cfg = cfg
+        g.crypto = crypto
+        g.db = connect(cfg["DB_PATH"])
+
+    @app.teardown_request
+    def _close_request_context(_exc):
+        db = getattr(g, "db", None)
+        if db is not None:
+            db.close()
+
+    @app.after_request
+    def _security_headers(resp: Response) -> Response:
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Cache-Control"] = "no-store" if request.path.startswith(("/api/", "/fhir/")) else resp.headers.get("Cache-Control", "no-cache")
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'"
+        )
+        return resp
+
+    # ── Public / Health / Meta / Metrics ──────────────────────────────────────
+
+    @app.get("/")
+    def index():
+        return send_from_directory(static_dir, "index.html")
+
+    @app.get("/healthz")
+    def healthz():
+        reg = active_region_code(g.db)
+        return jsonify(
+            {
+                "status": "ok",
+                "app": cfg["APP_NAME"],
+                "version": cfg["VERSION"],
+                "owner": cfg["OWNER"],
+                "active_region": reg,
+                "data_key_source": cfg["DATA_KEY_SOURCE"],
+            }
+        )
+
+    @app.get("/metrics")
+    def metrics():
+        m = compute_ops_qc_metrics(g.db)
+        registry = CollectorRegistry()
+        Gauge("khai_patients_total", "Total registered patients", registry=registry).set(m["patients_total"])
+        Gauge("khai_cohort_completeness_pct", "Cohort completeness percentage", registry=registry).set(m["cohort_completeness_pct"])
+        Gauge("khai_open_review_tasks", "Open review tasks", registry=registry).set(m["open_tasks"])
+        Gauge("khai_critical_review_tasks", "Open critical tasks", registry=registry).set(m["critical_tasks"])
+        Gauge("khai_open_med_discrepancies", "Open medication discrepancies", registry=registry).set(m["open_med_discrepancies"])
+        Gauge("khai_pending_diagnostic_studies", "Diagnostic studies awaiting sign-off", registry=registry).set(m["pending_diagnostic_studies"])
+        Gauge("khai_clinician_override_rate_pct", "Clinician override rate percentage", registry=registry).set(m["clinician_override_rate_pct"])
+        return Response(generate_latest(registry), mimetype=CONTENT_TYPE_LATEST)
+
+    @app.get("/api/meta")
+    def api_meta():
+        reg_code = active_region_code(g.db)
+        return jsonify(
+            {
+                "app": cfg["APP_NAME"],
+                "version": cfg["VERSION"],
+                "owner": cfg["OWNER"],
+                "active_region": get_region(reg_code),
+                "regions": list_regions(),
+                "i18n": get_i18n_bundle(),
+                "demo_seeded": cfg.get("SEED_DEMO", True),
+            }
+        )
+
+    # ── Authentication & Site Configuration ───────────────────────────────────
+
+    @app.post("/api/auth/login")
+    def login():
+        body = request.get_json(silent=True) or {}
+        username = (body.get("username") or "").strip()
+        password = body.get("password") or ""
+        user = g.db.execute("SELECT * FROM users WHERE username = ? AND active = 1", (username,)).fetchone()
+        if not user or not verify_password(password, user["password_hash"]):
+            return jsonify({"error": "invalid_credentials", "message": "Invalid username or password"}), 401
+        user_dict = {
+            "username": user["username"],
+            "display_name": user["display_name"],
+            "role": user["role"],
+            "department": user["department"],
+        }
+        token = issue_jwt(user_dict, cfg["JWT_SECRET"])
+        append_audit(
+            g.db,
+            actor=user["username"],
+            role=user["role"],
+            action="staff_login",
+            resource_type="session",
+            resource_id=user["username"],
+            region_code=active_region_code(g.db),
+            detail={"department": user["department"]},
+        )
+        g.db.commit()
+        return jsonify({"token": token, "user": user_dict})
+
+    @app.post("/api/site/region")
+    @require_roles("admin", "coordinator")
+    def set_region():
+        body = request.get_json(silent=True) or {}
+        code = (body.get("region_code") or "").strip().upper()
+        reg = get_region(code)
+        if reg["code"] != code:
+            return jsonify({"error": "invalid_region", "message": "Unknown region code"}), 400
+        g.db.execute(
+            "INSERT OR REPLACE INTO site_config (key, value, updated_at) VALUES ('active_region', ?, ?)",
+            (code, now_iso()),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="region_profile_changed",
+            resource_type="site",
+            resource_id=code,
+            region_code=code,
+            detail={"region_name": reg["name"], "fhir_profile": reg["fhir_profile"]},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "active_region": reg})
+
+    # ── Command Center & Multi-Agent Orchestrator ─────────────────────────────
+
+    @app.get("/api/dashboard")
+    @require_roles()
+    def dashboard():
+        metrics_data = compute_ops_qc_metrics(g.db)
+        tasks = [
+            dict(r)
+            for r in g.db.execute(
+                """SELECT * FROM review_tasks
+                   ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END,
+                            CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+                            sla_due_at ASC
+                   LIMIT 50"""
+            ).fetchall()
+        ]
+        proposals = [
+            dict(r)
+            for r in g.db.execute(
+                "SELECT * FROM agent_proposals ORDER BY CASE decision WHEN 'pending' THEN 0 ELSE 1 END, id DESC LIMIT 30"
+            ).fetchall()
+        ]
+        hl7_recent = [
+            dict(r)
+            for r in g.db.execute(
+                "SELECT id, message_control_id, message_type, sending_app, code, status, summary, received_at FROM hl7_inbox ORDER BY id DESC LIMIT 15"
+            ).fetchall()
+        ]
+        return jsonify(
+            {
+                "active_region": get_region(active_region_code(g.db)),
+                "metrics": metrics_data,
+                "tasks": tasks,
+                "proposals": proposals,
+                "hl7_inbox": hl7_recent,
+            }
+        )
+
+    @app.post("/api/agents/sweep")
+    @require_roles("admin", "coordinator", "clinician")
+    def trigger_sweep():
+        reg = active_region_code(g.db)
+        summary = run_hospital_wide_sweep(g.db, g.crypto, actor=g.user["username"], role=g.user["role"], region_code=reg)
+        g.db.commit()
+        return jsonify({"ok": True, "sweep": summary})
+
+    @app.post("/api/proposals/<proposal_uid>/decision")
+    @require_roles("clinician", "radiologist_mdt", "admin")
+    def decide_proposal(proposal_uid: str):
+        body = request.get_json(silent=True) or {}
+        decision = (body.get("decision") or "").strip().lower()
+        note = (body.get("note") or "").strip()
+        if decision not in ("accepted", "edited", "rejected"):
+            return jsonify({"error": "invalid_decision", "message": "decision must be accepted, edited, or rejected"}), 400
+        row = g.db.execute("SELECT * FROM agent_proposals WHERE proposal_uid = ?", (proposal_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found", "message": "Proposal not found"}), 404
+        ts = now_iso()
+        g.db.execute(
+            "UPDATE agent_proposals SET decision = ?, decision_note = ?, decided_by = ?, decided_at = ? WHERE proposal_uid = ?",
+            (decision, note, g.user["username"], ts, proposal_uid),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action=f"proposal_{decision}",
+            resource_type="agent_proposal",
+            resource_id=proposal_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": row["code"], "note": note},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "proposal_uid": proposal_uid, "decision": decision})
+
+    @app.post("/api/tasks/<task_uid>/resolve")
+    @require_roles()
+    def resolve_task(task_uid: str):
+        body = request.get_json(silent=True) or {}
+        note = (body.get("note") or "Reviewed").strip()
+        row = g.db.execute("SELECT * FROM review_tasks WHERE task_uid = ?", (task_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found", "message": "Task not found"}), 404
+        if g.user["role"] not in ("admin", "coordinator", row["owner_role"]):
+            return jsonify({"error": "forbidden", "message": f"Task owned by {row['owner_role']}"}), 403
+        ts = now_iso()
+        g.db.execute(
+            "UPDATE review_tasks SET status = 'resolved', resolved_by = ?, resolution_note = ?, resolved_at = ? WHERE task_uid = ?",
+            (g.user["username"], note, ts, task_uid),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="review_task_resolved",
+            resource_type="review_task",
+            resource_id=task_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": row["code"], "note": note},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "task_uid": task_uid, "status": "resolved"})
+
+    # ── Patients, Longitudinal Record, Consent, Identity Link, PDF ────────────
+
+    @app.get("/api/patients")
+    @require_roles()
+    def list_patients():
+        rows = g.db.execute(
+            """SELECT p.*,
+                      (SELECT COUNT(*) FROM review_tasks t WHERE t.code = p.code AND t.status = 'open') AS open_tasks,
+                      (SELECT COUNT(*) FROM med_discrepancies d WHERE d.code = p.code AND d.status = 'open') AS open_discrepancies,
+                      (SELECT COUNT(*) FROM day_records dr WHERE dr.code = p.code) AS logged_days
+               FROM patients p ORDER BY p.code ASC"""
+        ).fetchall()
+        return jsonify({"patients": [dict(r) for r in rows]})
+
+    @app.post("/api/patients")
+    @require_roles("admin", "coordinator", "clinician")
+    def create_patient():
+        body = request.get_json(silent=True) or {}
+        code = (body.get("code") or "").strip().upper()
+        if not code or len(code) < 3 or len(code) > 24:
+            return jsonify({"error": "invalid_code", "message": "code must be 3-24 characters"}), 400
+        age_band = (body.get("age_band") or "40_49").strip()
+        sex = (body.get("sex") or "unknown").strip()
+        ward = (body.get("ward_or_clinic") or "Outpatient Chronic Care").strip()
+        reg = (body.get("region_code") or active_region_code(g.db)).strip().upper()
+        risk = (body.get("risk_tier") or "standard").strip()
+        conds = body.get("conditions") or []
+        ts = now_iso()
+        g.db.execute(
+            """INSERT INTO patients (code, age_band, sex, ward_or_clinic, region_code, conditions_json, assigned_clinician, risk_tier, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(code) DO UPDATE SET
+               age_band = excluded.age_band, sex = excluded.sex, ward_or_clinic = excluded.ward_or_clinic,
+               region_code = excluded.region_code, conditions_json = excluded.conditions_json,
+               risk_tier = excluded.risk_tier, updated_at = excluded.updated_at""",
+            (code, age_band, sex, ward, reg, json.dumps(conds), "dr.chen", risk, ts, ts),
+        )
+        g.db.execute(
+            "INSERT INTO consents (code, region_code, purpose, consent_version, language, status, granted_at, recorded_by) VALUES (?, ?, 'hospital_care_and_sync', '2.0', 'en', 'active', ?, ?)",
+            (code, reg, ts, g.user["username"]),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="patient_registered",
+            resource_type="patient",
+            resource_id=code,
+            region_code=reg,
+            detail={"ward_or_clinic": ward, "risk_tier": risk},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "code": code}), 201
+
+    @app.get("/api/patients/<code>")
+    @require_roles()
+    def get_patient_detail(code: str):
+        code = code.upper()
+        p = g.db.execute("SELECT * FROM patients WHERE code = ?", (code,)).fetchone()
+        if not p:
+            return jsonify({"error": "not_found", "message": "Patient not found"}), 404
+
+        day_rows = g.db.execute(
+            "SELECT date, completeness, updated_at, payload_enc FROM day_records WHERE code = ? ORDER BY date DESC LIMIT 21",
+            (code,),
+        ).fetchall()
+        days = []
+        for dr in day_rows:
+            rec = g.crypto.decrypt_json(dr["payload_enc"])
+            days.append({"date": dr["date"], "completeness": dr["completeness"], "updated_at": dr["updated_at"], "record": rec})
+
+        obs = [dict(r) for r in g.db.execute("SELECT * FROM observations WHERE code = ? ORDER BY observed_at DESC LIMIT 60", (code,)).fetchall()]
+        orders = [dict(r) for r in g.db.execute("SELECT * FROM med_orders WHERE code = ? ORDER BY id DESC", (code,)).fetchall()]
+        dispenses = [dict(r) for r in g.db.execute("SELECT * FROM med_dispenses WHERE code = ? ORDER BY id DESC", (code,)).fetchall()]
+        discrepancies = [dict(r) for r in g.db.execute("SELECT * FROM med_discrepancies WHERE code = ? ORDER BY id DESC", (code,)).fetchall()]
+        studies = [dict(r) for r in g.db.execute("SELECT * FROM diagnostic_studies WHERE code = ? ORDER BY id DESC", (code,)).fetchall()]
+        proposals = [dict(r) for r in g.db.execute("SELECT * FROM agent_proposals WHERE code = ? ORDER BY id DESC", (code,)).fetchall()]
+        consents = [dict(r) for r in g.db.execute("SELECT * FROM consents WHERE code = ? ORDER BY id DESC", (code,)).fetchall()]
+        links = [
+            dict(r)
+            for r in g.db.execute(
+                "SELECT id, system_type, external_id_last4, active, linked_by, created_at, revoked_at FROM identity_links WHERE code = ?",
+                (code,),
+            ).fetchall()
+        ]
+        return jsonify(
+            {
+                "patient": dict(p),
+                "days": days,
+                "observations": obs,
+                "med_orders": orders,
+                "med_dispenses": dispenses,
+                "med_discrepancies": discrepancies,
+                "diagnostic_studies": studies,
+                "proposals": proposals,
+                "consents": consents,
+                "identity_links": links,
+            }
+        )
+
+    @app.get("/api/patients/<code>/one-pager.pdf")
+    @require_roles("clinician", "coordinator", "radiologist_mdt", "admin")
+    def patient_one_pager_pdf(code: str):
+        code = code.upper()
+        try:
+            pdf_bytes = generate_clinician_one_pager_pdf(g.db, g.crypto, code)
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Patient not found"}), 404
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="clinician_one_pager_exported",
+            resource_type="patient",
+            resource_id=code,
+            region_code=active_region_code(g.db),
+            detail={"format": "application/pdf"},
+        )
+        g.db.commit()
+        return Response(
+            pdf_bytes,
+            mimetype="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="khai-clinician-brief-{code}.pdf"'},
+        )
+
+    @app.post("/api/patients/<code>/consent")
+    @require_roles("coordinator", "clinician", "admin")
+    def update_consent(code: str):
+        code = code.upper()
+        if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
+            return jsonify({"error": "not_found"}), 404
+        body = request.get_json(silent=True) or {}
+        action = (body.get("action") or "grant").lower()
+        purpose = (body.get("purpose") or "hospital_care_and_sync").strip()
+        reg = active_region_code(g.db)
+        ts = now_iso()
+        if action == "revoke":
+            g.db.execute("UPDATE consents SET status = 'revoked', revoked_at = ? WHERE code = ? AND status = 'active'", (ts, code))
+            g.db.execute("UPDATE identity_links SET active = 0, revoked_at = ? WHERE code = ? AND active = 1", (ts, code))
+            g.db.execute("UPDATE sync_devices SET active = 0 WHERE code = ?", (code,))
+        else:
+            g.db.execute(
+                "INSERT INTO consents (code, region_code, purpose, consent_version, language, status, granted_at, recorded_by) VALUES (?, ?, ?, '2.0', ?, 'active', ?, ?)",
+                (code, reg, purpose, body.get("language", "en"), ts, g.user["username"]),
+            )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action=f"consent_{action}",
+            resource_type="consent",
+            resource_id=code,
+            region_code=reg,
+            detail={"purpose": purpose},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "code": code, "action": action})
+
+    @app.post("/api/patients/<code>/identity-link")
+    @require_roles("coordinator", "admin")
+    def link_external_identity(code: str):
+        code = code.upper()
+        active_consent = g.db.execute(
+            "SELECT id FROM consents WHERE code = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+            (code,),
+        ).fetchone()
+        if not active_consent:
+            return jsonify({"error": "consent_required", "message": "Active patient consent is required before linking MRN/national ID"}), 403
+        body = request.get_json(silent=True) or {}
+        sys_type = (body.get("system_type") or "HIS_MRN").strip()
+        ext_id = (body.get("external_id") or "").strip()
+        if not ext_id:
+            return jsonify({"error": "invalid_id", "message": "external_id is required"}), 400
+        g.db.execute(
+            """INSERT INTO identity_links (code, system_type, external_id_enc, external_id_last4, consent_id, active, linked_by, created_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?, ?)""",
+            (code, sys_type, g.crypto.encrypt_text(ext_id), ext_id[-4:], active_consent["id"], g.user["username"], now_iso()),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="identity_linked",
+            resource_type="identity_link",
+            resource_id=code,
+            region_code=active_region_code(g.db),
+            detail={"system_type": sys_type, "last4": ext_id[-4:]},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "code": code, "system_type": sys_type, "last4": ext_id[-4:]})
+
+    # ── Closed-Loop Medication & Pharmacy ─────────────────────────────────────
+
+    @app.get("/api/medications/workspace")
+    @require_roles()
+    def med_workspace():
+        orders = [dict(r) for r in g.db.execute("SELECT * FROM med_orders ORDER BY id DESC").fetchall()]
+        dispenses = [dict(r) for r in g.db.execute("SELECT * FROM med_dispenses ORDER BY id DESC").fetchall()]
+        discrepancies = [dict(r) for r in g.db.execute("SELECT * FROM med_discrepancies ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC").fetchall()]
+        return jsonify({"orders": orders, "dispenses": dispenses, "discrepancies": discrepancies})
+
+    @app.post("/api/medications/orders")
+    @require_roles("clinician", "admin")
+    def create_med_order():
+        body = request.get_json(silent=True) or {}
+        code = (body.get("code") or "").strip().upper()
+        med_name = (body.get("medication_name") or "").strip()
+        dose = (body.get("dose") or "").strip()
+        freq = (body.get("frequency") or "once daily").strip()
+        if not code or not med_name or not dose:
+            return jsonify({"error": "bad_request", "message": "code, medication_name, and dose are required"}), 400
+        if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
+            return jsonify({"error": "not_found", "message": "Patient not found"}), 404
+        order_uid = f"ORD-{uuid.uuid4().hex[:8].upper()}"
+        g.db.execute(
+            """INSERT INTO med_orders (order_uid, code, medication_name, rxnorm_or_code, dose, frequency, prescriber, status, prescribed_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
+            (order_uid, code, med_name, (body.get("rxnorm_or_code") or "").strip(), dose, freq, g.user["username"], now_iso()),
+        )
+        run_closed_loop_medication_agent(g.db, g.crypto, code)
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="medication_ordered",
+            resource_type="med_order",
+            resource_id=order_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": code, "medication": med_name, "dose": dose},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "order_uid": order_uid}), 201
+
+    @app.post("/api/medications/dispense")
+    @require_roles("pharmacist", "admin")
+    def dispense_med():
+        body = request.get_json(silent=True) or {}
+        order_uid = (body.get("order_uid") or "").strip()
+        qty = (body.get("quantity") or "30 units").strip()
+        ord_row = g.db.execute("SELECT * FROM med_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        if not ord_row:
+            return jsonify({"error": "not_found", "message": "Order not found"}), 404
+        disp_uid = f"DSP-{uuid.uuid4().hex[:8].upper()}"
+        qr_token = f"QR-{active_region_code(g.db)}-{uuid.uuid4().hex[:6].upper()}"
+        g.db.execute(
+            """INSERT INTO med_dispenses (dispense_uid, order_uid, code, qr_token, quantity, pharmacist, dispensed_at, handover_confirmed)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 0)""",
+            (disp_uid, order_uid, ord_row["code"], qr_token, qty, g.user["username"], now_iso()),
+        )
+        # Close any prescribed_not_dispensed discrepancy for this order
+        g.db.execute(
+            "UPDATE med_discrepancies SET status = 'resolved', resolved_by = ?, resolution_note = ?, resolved_at = ? WHERE order_uid = ? AND discrepancy_type = 'prescribed_not_dispensed' AND status = 'open'",
+            (g.user["username"], f"Dispensed via {disp_uid} ({qr_token})", now_iso(), order_uid),
+        )
+        run_closed_loop_medication_agent(g.db, g.crypto, ord_row["code"])
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="medication_dispensed",
+            resource_type="med_dispense",
+            resource_id=disp_uid,
+            region_code=active_region_code(g.db),
+            detail={"order_uid": order_uid, "qr_token": qr_token},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "dispense_uid": disp_uid, "qr_token": qr_token}), 201
+
+    @app.post("/api/medications/handover/<dispense_uid>")
+    @require_roles("pharmacist", "coordinator", "admin")
+    def confirm_handover(dispense_uid: str):
+        disp = g.db.execute("SELECT * FROM med_dispenses WHERE dispense_uid = ?", (dispense_uid,)).fetchone()
+        if not disp:
+            return jsonify({"error": "not_found"}), 404
+        ts = now_iso()
+        g.db.execute(
+            "UPDATE med_dispenses SET handover_confirmed = 1, handover_at = ?, handover_by = ? WHERE dispense_uid = ?",
+            (ts, g.user["username"], dispense_uid),
+        )
+        g.db.execute(
+            "UPDATE med_discrepancies SET status = 'resolved', resolved_by = ?, resolution_note = 'Handover QR confirmed', resolved_at = ? WHERE order_uid = ? AND discrepancy_type = 'dispensed_not_handed_over' AND status = 'open'",
+            (g.user["username"], ts, disp["order_uid"]),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="medication_handover_confirmed",
+            resource_type="med_dispense",
+            resource_id=dispense_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": disp["code"], "qr_token": disp["qr_token"]},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "dispense_uid": dispense_uid, "handover_confirmed": True})
+
+    @app.post("/api/medications/discrepancies/<int:disc_id>/resolve")
+    @require_roles("pharmacist", "clinician", "admin")
+    def resolve_discrepancy(disc_id: int):
+        body = request.get_json(silent=True) or {}
+        note = (body.get("note") or "").strip()
+        if not note:
+            return jsonify({"error": "note_required", "message": "Resolution note is mandatory"}), 400
+        row = g.db.execute("SELECT * FROM med_discrepancies WHERE id = ?", (disc_id,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found"}), 404
+        g.db.execute(
+            "UPDATE med_discrepancies SET status = 'resolved', resolved_by = ?, resolution_note = ?, resolved_at = ? WHERE id = ?",
+            (g.user["username"], note, now_iso(), disc_id),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="medication_discrepancy_resolved",
+            resource_type="med_discrepancy",
+            resource_id=str(disc_id),
+            region_code=active_region_code(g.db),
+            detail={"code": row["code"], "note": note},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "id": disc_id, "status": "resolved"})
+
+    # ── Radiology / Pathology & MDT ───────────────────────────────────────────
+
+    @app.get("/api/mdt/workspace")
+    @require_roles()
+    def mdt_workspace():
+        studies = [dict(r) for r in g.db.execute("SELECT * FROM diagnostic_studies ORDER BY id DESC").fetchall()]
+        cases = [dict(r) for r in g.db.execute("SELECT * FROM mdt_cases ORDER BY id DESC").fetchall()]
+        return jsonify({"studies": studies, "mdt_cases": cases})
+
+    @app.post("/api/studies")
+    @require_roles("clinician", "radiologist_mdt", "admin")
+    def create_study():
+        body = request.get_json(silent=True) or {}
+        code = (body.get("code") or "").strip().upper()
+        modality = (body.get("modality") or "CT").strip().upper()
+        study_type = (body.get("study_type") or "Diagnostic Study").strip()
+        dept = (body.get("department") or ("Pathology" if modality == "PATH" else "Radiology")).strip()
+        priority = (body.get("priority") or "urgent").strip().lower()
+        if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
+            return jsonify({"error": "not_found", "message": "Patient not found"}), 404
+        study_uid = f"STD-{uuid.uuid4().hex[:8].upper()}"
+        ts = now_iso()
+        g.db.execute(
+            """INSERT INTO diagnostic_studies (study_uid, code, modality, study_type, department, status, priority, ordered_at, acquired_at, ai_preread_json)
+               VALUES (?, ?, ?, ?, ?, 'acquired', ?, ?, ?, '{}')""",
+            (study_uid, code, modality, study_type, dept, priority, ts, ts),
+        )
+        run_mdt_diagnostics_agent(g.db, code)
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="diagnostic_study_created",
+            resource_type="diagnostic_study",
+            resource_id=study_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": code, "modality": modality, "priority": priority},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "study_uid": study_uid}), 201
+
+    @app.post("/api/studies/<study_uid>/signoff")
+    @require_roles("radiologist_mdt", "clinician", "admin")
+    def signoff_study(study_uid: str):
+        body = request.get_json(silent=True) or {}
+        report = (body.get("report") or "").strip()
+        if not report:
+            return jsonify({"error": "report_required", "message": "Clinician report text is required"}), 400
+        row = g.db.execute("SELECT * FROM diagnostic_studies WHERE study_uid = ?", (study_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found"}), 404
+        ts = now_iso()
+        g.db.execute(
+            "UPDATE diagnostic_studies SET status = 'signed_off', clinician_report = ?, signed_by = ?, signed_at = ? WHERE study_uid = ?",
+            (report, g.user["username"], ts, study_uid),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="diagnostic_study_signed_off",
+            resource_type="diagnostic_study",
+            resource_id=study_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": row["code"]},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "study_uid": study_uid, "status": "signed_off"})
+
+    @app.post("/api/mdt/<case_uid>/decide")
+    @require_roles("clinician", "radiologist_mdt", "admin")
+    def decide_mdt(case_uid: str):
+        body = request.get_json(silent=True) or {}
+        note = (body.get("decision_note") or "").strip()
+        if not note:
+            return jsonify({"error": "note_required"}), 400
+        row = g.db.execute("SELECT * FROM mdt_cases WHERE case_uid = ?", (case_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found"}), 404
+        ts = now_iso()
+        g.db.execute(
+            "UPDATE mdt_cases SET status = 'decided', chair_clinician = ?, decision_note = ?, decided_at = ? WHERE case_uid = ?",
+            (g.user["username"], note, ts, case_uid),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="mdt_case_decided",
+            resource_type="mdt_case",
+            resource_id=case_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": row["code"], "note": note},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "case_uid": case_uid, "status": "decided"})
+
+    # ── Internet-Hospital Follow-Up & Grounded Guide ──────────────────────────
+
+    @app.get("/api/followups")
+    @require_roles()
+    def list_followups():
+        rows = [dict(r) for r in g.db.execute("SELECT * FROM followups ORDER BY id DESC").fetchall()]
+        return jsonify({"followups": rows})
+
+    @app.post("/api/followups")
+    @require_roles("clinician", "coordinator", "admin")
+    def create_followup():
+        body = request.get_json(silent=True) or {}
+        code = (body.get("code") or "").strip().upper()
+        if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
+            return jsonify({"error": "not_found"}), 404
+        fup_uid = f"FUP-{uuid.uuid4().hex[:8].upper()}"
+        ts = now_iso()
+        msgs = [{"at": ts, "sender": g.user["username"], "text": body.get("summary") or "Virtual follow-up scheduled.", "read_by_patient": False}]
+        g.db.execute(
+            """INSERT INTO followups (followup_uid, code, channel, followup_type, scheduled_for, status, clinician, summary, messages_json, created_at)
+               VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?)""",
+            (
+                fup_uid,
+                code,
+                body.get("channel") or "internet_hospital_video",
+                body.get("followup_type") or "chronic_review",
+                body.get("scheduled_for") or ts,
+                g.user["username"],
+                body.get("summary") or "Routine virtual follow-up",
+                json.dumps(msgs),
+                ts,
+            ),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="followup_scheduled",
+            resource_type="followup",
+            resource_id=fup_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": code},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "followup_uid": fup_uid}), 201
+
+    @app.post("/api/followups/<followup_uid>/message")
+    @require_roles("clinician", "coordinator", "admin")
+    def post_followup_message(followup_uid: str):
+        body = request.get_json(silent=True) or {}
+        text = (body.get("text") or "").strip()
+        if not text:
+            return jsonify({"error": "text_required"}), 400
+        row = g.db.execute("SELECT * FROM followups WHERE followup_uid = ?", (followup_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found"}), 404
+        msgs = json.loads(row["messages_json"] or "[]")
+        msgs.append({"at": now_iso(), "sender": g.user["username"], "text": text, "read_by_patient": bool(body.get("read_by_patient", False))})
+        g.db.execute("UPDATE followups SET messages_json = ? WHERE followup_uid = ?", (json.dumps(msgs), followup_uid))
+        g.db.commit()
+        return jsonify({"ok": True, "messages": msgs})
+
+    @app.post("/api/guide")
+    def grounded_guide():
+        body = request.get_json(silent=True) or {}
+        return jsonify(answer_grounded_guide(body.get("question", ""), body.get("lang", "en")))
+
+    # ── Interoperability: Brownfield HL7 v2, Greenfield FHIR R4, Mobile Sync ──
+
+    @app.post("/api/hl7/ingest")
+    @require_roles("admin", "coordinator", "clinician")
+    def hl7_ingest():
+        body = request.get_json(silent=True) or {}
+        raw_hl7 = body.get("message") or ""
+        reg = active_region_code(g.db)
+        try:
+            res = parse_and_ingest_hl7(g.db, g.crypto, raw_hl7, actor=g.user["username"], role=g.user["role"], region_code=reg)
+        except ValueError as exc:
+            return jsonify({"error": "invalid_hl7", "message": str(exc)}), 400
+        agent_res = run_all_agents_for_patient(g.db, g.crypto, res["code"], actor=g.user["username"], role=g.user["role"], region_code=reg)
+        g.db.commit()
+        res["agents"] = agent_res
+        return jsonify(res), 201
+
+    @app.post("/fhir/Bundle")
+    @require_roles("admin", "coordinator", "clinician")
+    def fhir_ingest():
+        bundle = request.get_json(silent=True) or {}
+        reg = active_region_code(g.db)
+        try:
+            res = ingest_fhir_bundle(g.db, bundle, actor=g.user["username"], role=g.user["role"], region_code=reg)
+        except ValueError as exc:
+            return jsonify({"error": "invalid_fhir_bundle", "message": str(exc)}), 400
+        agent_res = run_all_agents_for_patient(g.db, g.crypto, res["code"], actor=g.user["username"], role=g.user["role"], region_code=reg)
+        g.db.commit()
+        res["agents"] = agent_res
+        return jsonify(res), 201
+
+    @app.get("/fhir/Patient/<code>/$everything")
+    @require_roles()
+    def fhir_everything(code: str):
+        code = code.upper()
+        try:
+            bundle = build_fhir_everything(g.db, code)
+        except KeyError:
+            return jsonify({"error": "not_found"}), 404
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="fhir_everything_exported",
+            resource_type="patient",
+            resource_id=code,
+            region_code=active_region_code(g.db),
+            detail={"total_resources": bundle["total"]},
+        )
+        g.db.commit()
+        return jsonify(bundle)
+
+    @app.post("/api/devices/register")
+    @require_roles("coordinator", "admin")
+    def register_sync_device():
+        body = request.get_json(silent=True) or {}
+        code = (body.get("code") or "").strip().upper()
+        device_id = (body.get("device_id") or "").strip()
+        label = (body.get("label") or "Mobile Device").strip()
+        if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
+            return jsonify({"error": "not_found", "message": "Patient not found"}), 404
+        if len(device_id) < 8:
+            return jsonify({"error": "invalid_device_id"}), 400
+        raw_token = f"khai-dev-{uuid.uuid4().hex}"
+        token_id = f"DEVTOK-{uuid.uuid4().hex[:6].upper()}"
+        ts = now_iso()
+        g.db.execute(
+            """INSERT INTO sync_devices (token_digest, token_id, code, device_id, label, consent_version, consent_at, active, created_at)
+               VALUES (?, ?, ?, ?, ?, '2.0', ?, 1, ?)""",
+            (sha256_hex(raw_token), token_id, code, device_id, label, ts, ts),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="sync_device_registered",
+            resource_type="sync_device",
+            resource_id=token_id,
+            region_code=active_region_code(g.db),
+            detail={"code": code, "device_id": device_id},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "token_id": token_id, "bearer_token": raw_token}), 201
+
+    @app.post("/api/sync")
+    def mobile_sync_v2():
+        device = authenticate_sync_device(g.db)
+        if device is None:
+            return jsonify({"error": "unauthorized", "message": "Valid device bearer token required"}), 401
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "invalid_json"}), 400
+        reg = active_region_code(g.db)
+        try:
+            res = ingest_khai_sync_v2(g.db, g.crypto, payload, device, reg)
+        except PermissionError as exc:
+            return jsonify({"error": "forbidden", "message": str(exc)}), 403
+        except ValueError as exc:
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
+        agent_res = run_all_agents_for_patient(g.db, g.crypto, res["code"], actor=device["token_id"], role="patient_device", region_code=reg)
+        g.db.commit()
+        res["agents"] = agent_res
+        return jsonify(res)
+
+    # ── Audit Trail ───────────────────────────────────────────────────────────
+
+    @app.get("/api/audit")
+    @require_roles("admin", "coordinator", "clinician")
+    def get_audit():
+        rows = [dict(r) for r in g.db.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT 60").fetchall()]
+        return jsonify({"audit": rows})
+
+    @app.get("/api/audit/verify")
+    @require_roles()
+    def verify_audit():
+        return jsonify(verify_audit_chain(g.db))
+
+    return app

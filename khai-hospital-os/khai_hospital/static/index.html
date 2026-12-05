@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KHAI Hospital OS — Global Smart Hospital Automation</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2314534d'/%3E%3Ctext x='16' y='22' text-anchor='middle' fill='white' font-family='sans-serif' font-size='18' font-weight='bold'%3EK%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-wrap">
+      <div class="logo-mark">K</div>
+      <div>
+        <div class="brand-title" id="ui-brand">KHAI Hospital OS</div>
+        <div class="brand-sub" id="ui-tagline">Global Smart Hospital Middleware · Software Reads First, Humans Decide</div>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <label class="ctrl-label">
+        <span>Region</span>
+        <select id="region-select" aria-label="Hospital Region Profile"></select>
+      </label>
+      <label class="ctrl-label">
+        <span>Language</span>
+        <select id="lang-select" aria-label="Interface Language"></select>
+      </label>
+      <span id="lang-review-badge" class="badge muted">Reviewed</span>
+      <div id="user-pill" class="user-pill hidden">
+        <span id="user-display"></span>
+        <button type="button" id="btn-logout" class="btn ghost small">Sign Out</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="safety-bar" id="ui-safety-banner">
+    Clinician-in-the-loop middleware: every automated triage flag, imaging pre-read, and care-plan draft requires human sign-off. Not a standalone diagnostic device.
+  </div>
+
+  <!-- Login View -->
+  <main id="login-view" class="login-wrap">
+    <section class="card login-card">
+      <h1 id="ui-login-title">Hospital Role Sign-In</h1>
+      <p class="muted">Select a reference hospital role or enter staff credentials to operate the clinical &amp; interoperability command center.</p>
+      <form id="login-form" class="stack">
+        <label>Username
+          <input type="text" id="login-user" value="dr.chen" required autocomplete="username">
+        </label>
+        <label>Password
+          <input type="password" id="login-pass" value="KhaiHospital!2026" required autocomplete="current-password">
+        </label>
+        <button type="submit" class="btn primary">Sign In to Command Center</button>
+      </form>
+      <div class="role-quick-picks">
+        <div class="muted small-txt">Quick Role Switch (Synthetic Reference Accounts):</div>
+        <div class="chip-row">
+          <button type="button" class="chip role-pick" data-user="dr.chen">Clinician (dr.chen)</button>
+          <button type="button" class="chip role-pick" data-user="coord.lin">Coordinator (coord.lin)</button>
+          <button type="button" class="chip role-pick" data-user="pharm.tan">Pharmacist (pharm.tan)</button>
+          <button type="button" class="chip role-pick" data-user="rad.kumar">Radiologist/MDT (rad.kumar)</button>
+          <button type="button" class="chip role-pick" data-user="admin">Admin (admin)</button>
+        </div>
+      </div>
+      <div id="login-error" class="alert error hidden"></div>
+    </section>
+  </main>
+
+  <!-- Main Authenticated Workspace -->
+  <div id="app-shell" class="app-shell hidden">
+    <nav class="tabbar" aria-label="Workspace Sections">
+      <button type="button" class="tab active" data-tab="command" id="nav-command">Command Center</button>
+      <button type="button" class="tab" data-tab="patients" id="nav-patients">Patients &amp; One-Pager</button>
+      <button type="button" class="tab" data-tab="meds" id="nav-meds">Closed-Loop Meds</button>
+      <button type="button" class="tab" data-tab="mdt" id="nav-mdt">Imaging &amp; MDT</button>
+      <button type="button" class="tab" data-tab="interop" id="nav-interop">HL7 / FHIR / Sync</button>
+      <button type="button" class="tab" data-tab="gov" id="nav-gov">Internet-Hospital &amp; Governance</button>
+    </nav>
+
+    <main class="container">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB 1: COMMAND CENTER -->
+      <section id="tab-command" class="tab-panel active">
+        <div class="section-head">
+          <div>
+            <h2>Hospital Command Center</h2>
+            <p class="muted" id="region-summary-line"></p>
+          </div>
+          <div class="actions-row">
+            <button type="button" class="btn primary" id="btn-run-sweep">Run Multi-Agent Sweep</button>
+            <button type="button" class="btn ghost" id="btn-refresh-dash">Refresh</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="kpi-grid"></div>
+
+        <div class="split-2">
+          <section class="card">
+            <h3>Ageing Clinical &amp; Operational Review Queue</h3>
+            <div id="tasks-list" class="list-stack"></div>
+          </section>
+          <section class="card">
+            <h3>Multi-Agent Proposals (Evidence + Human Sign-Off)</h3>
+            <div id="proposals-list" class="list-stack"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 2: PATIENTS & ONE-PAGER -->
+      <section id="tab-patients" class="tab-panel">
+        <div class="split-sidebar">
+          <aside class="card">
+            <h3>Hospital Cohort</h3>
+            <div id="patient-list" class="list-stack"></div>
+            <hr>
+            <h4>Register Patient / Participant</h4>
+            <form id="new-patient-form" class="stack small-gap">
+              <input type="text" id="np-code" placeholder="Code (e.g. EU05)" required>
+              <select id="np-age">
+                <option value="lt40">Under 40</option>
+                <option value="40_49" selected>40-49</option>
+                <option value="50_59">50-59</option>
+                <option value="60_69">60-69</option>
+                <option value="70_plus">70+</option>
+              </select>
+              <input type="text" id="np-ward" placeholder="Ward / Clinic" value="Outpatient Chronic Care">
+              <button type="submit" class="btn primary small">Register</button>
+            </form>
+          </aside>
+
+          <section class="card" id="patient-detail-card">
+            <div class="section-head">
+              <div>
+                <h2 id="pd-title">Select a patient</h2>
+                <p class="muted" id="pd-meta"></p>
+              </div>
+              <div class="actions-row">
+                <button type="button" class="btn primary small" id="btn-download-pdf">Download 1-Page Clinician PDF</button>
+                <button type="button" class="btn ghost small" id="btn-export-fhir">Export FHIR R4 $everything</button>
+              </div>
+            </div>
+            <div id="pd-content"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 3: CLOSED-LOOP MEDICATION -->
+      <section id="tab-meds" class="tab-panel">
+        <div class="card loop-banner">
+          <strong>5-Checkpoint Closed Loop:</strong>
+          <span>1. Signed MedicationRequest</span> &rarr;
+          <span>2. Pharmacy MedicationDispense + QR</span> &rarr;
+          <span>3. Handover Confirmation</span> &rarr;
+          <span>4. Patient Taken/Skipped/Changed</span> &rarr;
+          <span>5. Pharmacist Discrepancy Resolution</span>
+        </div>
+
+        <div class="split-2">
+          <section class="card">
+            <h3>Medication Discrepancy Queue</h3>
+            <div id="discrepancies-list" class="list-stack"></div>
+          </section>
+          <section class="card">
+            <h3>Prescribe MedicationRequest</h3>
+            <form id="new-order-form" class="stack small-gap">
+              <div class="row-2">
+                <input type="text" id="mo-code" placeholder="Patient Code (e.g. SGP01)" required>
+                <input type="text" id="mo-med" placeholder="Medication Name" required>
+              </div>
+              <div class="row-2">
+                <input type="text" id="mo-dose" placeholder="Dose (e.g. 10 mg)" required>
+                <input type="text" id="mo-freq" placeholder="Frequency" value="once daily">
+              </div>
+              <button type="submit" class="btn primary small">Sign Order</button>
+            </form>
+            <hr>
+            <h3>Active Orders &amp; Pharmacy Dispenses</h3>
+            <div id="orders-dispenses-list" class="list-stack"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 4: IMAGING / PATHOLOGY & MDT -->
+      <section id="tab-mdt" class="tab-panel">
+        <div class="split-2">
+          <section class="card">
+            <h3>Radiology &amp; Pathology Worklist (AI Pre-Read + Sign-Off)</h3>
+            <form id="new-study-form" class="row-form">
+              <input type="text" id="st-code" placeholder="Code (e.g. CHN02)" required>
+              <select id="st-mod">
+                <option value="CT">CT</option>
+                <option value="MRI">MRI</option>
+                <option value="XR">X-Ray</option>
+                <option value="PATH">Pathology</option>
+              </select>
+              <input type="text" id="st-type" placeholder="Study Description" required>
+              <button type="submit" class="btn primary small">Order &amp; Queue</button>
+            </form>
+            <div id="studies-list" class="list-stack"></div>
+          </section>
+          <section class="card">
+            <h3>Multi-Disciplinary Team (MDT) Case Packs</h3>
+            <div id="mdt-list" class="list-stack"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 5: HL7 v2 / FHIR R4 / SYNC -->
+      <section id="tab-interop" class="tab-panel">
+        <div class="split-2">
+          <section class="card">
+            <h3>Brownfield HL7 v2 Bridge (ADT / ORU / ORM)</h3>
+            <p class="muted">Paste any HL7 v2 pipe-delimited message from a legacy HIS/LIS/RIS to parse, store, and trigger clinical agents.</p>
+            <textarea id="hl7-input" rows="8"></textarea>
+            <div class="actions-row" style="margin-top:8px">
+              <button type="button" class="btn primary small" id="btn-ingest-hl7">Ingest HL7 v2 Message</button>
+              <button type="button" class="btn ghost small" id="btn-sample-hl7-lab">Load Critical Lab + CT Sample</button>
+            </div>
+            <div id="hl7-result" class="code-box hidden"></div>
+            <hr>
+            <h4>Recent HL7 Inbox</h4>
+            <div id="hl7-inbox-list" class="list-stack"></div>
+          </section>
+
+          <section class="card">
+            <h3>Greenfield FHIR R4 Bundle Ingestion</h3>
+            <p class="muted">Push a FHIR R4 Bundle (Patient, Observation, MedicationRequest, DiagnosticReport, Consent).</p>
+            <textarea id="fhir-input" rows="8"></textarea>
+            <div class="actions-row" style="margin-top:8px">
+              <button type="button" class="btn primary small" id="btn-ingest-fhir">Ingest FHIR R4 Bundle</button>
+              <button type="button" class="btn ghost small" id="btn-sample-fhir">Load AU Core Sample Bundle</button>
+            </div>
+            <div id="fhir-result" class="code-box hidden"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 6: INTERNET-HOSPITAL, GUIDE & GOVERNANCE -->
+      <section id="tab-gov" class="tab-panel">
+        <div class="split-2">
+          <section class="card">
+            <h3>Internet-Hospital Virtual Follow-Up</h3>
+            <form id="new-followup-form" class="row-form">
+              <input type="text" id="fu-code" placeholder="Code (e.g. SGP01)" required>
+              <input type="text" id="fu-summary" placeholder="Follow-up purpose" required>
+              <button type="submit" class="btn primary small">Schedule Tele-Review</button>
+            </form>
+            <div id="followups-list" class="list-stack"></div>
+
+            <hr>
+            <h3>Grounded Operational Guide (Zero Hallucination + Read-Aloud)</h3>
+            <div class="row-form">
+              <input type="text" id="guide-q" placeholder="Ask about closed-loop meds, HL7/FHIR, MDT, privacy...">
+              <button type="button" class="btn primary small" id="btn-ask-guide">Ask</button>
+              <button type="button" class="btn ghost small" id="btn-speak-guide">Read Aloud</button>
+            </div>
+            <div id="guide-answer" class="callout hidden"></div>
+          </section>
+
+          <section class="card">
+            <h3>Regional Compliance &amp; Hash-Chained Audit Trail</h3>
+            <div id="region-detail-box" class="callout"></div>
+            <div class="actions-row" style="margin:10px 0">
+              <button type="button" class="btn primary small" id="btn-verify-audit">Verify Hash-Chain Audit</button>
+              <button type="button" class="btn ghost small" id="btn-load-audit">Reload Audit Log</button>
+            </div>
+            <div id="audit-verify-result" class="callout hidden"></div>
+            <div id="audit-list" class="list-stack"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

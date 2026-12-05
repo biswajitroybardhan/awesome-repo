@@ -1,0 +1,61 @@
+# KHAI Hospital OS
+
+**Global Smart Hospital Automation & Interoperability Middleware**  
+Owner: **Biswajit Roy Bardhan / KHAI**
+
+KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middleware platform designed to bring hospital-grade closed-loop automation—inspired by publicly documented digital-health architectures in **China** (multi-agent hospital automation & internet-hospital follow-up), **Singapore** (cross-institution FHIR summary, imaging second-reader SLAs, and closed-loop pharmacy dispensing), and **Australia** (greenfield/brownfield HL7 v2 + FHIR R4 + eRx + telehealth workflows)—to hospitals worldwide.
+
+> **Honest Attribution & Clinical Safety Notice:**  
+> KHAI Hospital OS is an independent software implementation by Biswajit Roy Bardhan / KHAI. No affiliation with, endorsement by, or proprietary code from SenseCare, SenseTime, HIMSS, Zhongshan Hospital, Parkway/IHH, or any national health agency is claimed. Every automated triage flag, imaging pre-read, and care-plan draft requires human clinician or pharmacist sign-off and is **not** a standalone medical device.
+
+---
+
+## Core Capabilities
+
+1. **Greenfield & Brownfield Interoperability (`khai_hospital/interoperability.py`)**
+   - **Brownfield HL7 v2 Bridge:** Parses `ADT^A01/A08`, `ORU^R01` (labs, vitals, radiology/pathology studies), and `ORM^O01` (`RXO` orders) straight into structured clinical tables and triggers automated agents.
+   - **Greenfield FHIR R4 Engine:** Accepts `POST /fhir/Bundle` and exports complete `GET /fhir/Patient/<code>/$everything` bundles (`Patient`, `Consent`, `Observation` with LOINC/UCUM, `MedicationRequest`, `MedicationDispense`, `DiagnosticReport`, `CarePlan`, `Provenance`).
+   - **Khai Mobile Sync (`khai-sync-v2`):** Compatible with the offline-first `khai-tracker-android` sync protocol (`POST /api/sync`) with SHA-256 hashed bearer tokens and encrypted day payloads.
+2. **Multi-Agent Clinical & Ops Engine (`khai_hospital/agents.py`)**
+   - **Triage & Deterioration Agent:** Flags critical BP/glucose/HL7 labs and nutrition-reading patterns with exact source evidence and SLA timers.
+   - **Closed-Loop Medication Agent:** Enforces the 5-checkpoint loop (`Order` → `Dispense + QR` → `Handover` → `Patient Administration` → `Pharmacist Review`) and detects *prescribed-not-dispensed*, *dispensed-not-handed-over / skipped*, and *changed-without-order* discrepancies.
+   - **Radiology / Pathology & MDT Orchestrator:** Manages CT/MRI/XR/Pathology studies, structured AI pre-read metadata, specialist sign-off, and automated Multi-Disciplinary Team (MDT) Case Packs.
+   - **Internet-Hospital Follow-Up Agent:** Auto-schedules virtual tele-reviews for escalated chronic-care patients with bounded messaging.
+   - **Hospital Operations & QC Agent:** Tracks cohort completeness, SLA adherence, diagnostic turnaround, and clinician override rates (`/metrics` Prometheus endpoint).
+3. **Global Multi-Country Adapter Layer (`khai_hospital/regions.py` & `khai_hospital/i18n.py`)**
+   - Switchable regional profiles for **China (`CN`)**, **Singapore (`SG`)**, **Australia (`AU`)**, **India (`IN`)**, **EU (`EU`)**, and **US (`US`)**.
+   - 12-language UI registry (`en`, `zh-CN`, `zh-SG`, `hi`, `ms`, `ta`, `ar` RTL, `fr`, `de`, `ja`, `ko`, `id`) with explicit `Clinically Reviewed` vs `Draft Translation` indicators.
+4. **Security, Privacy, & Tamper-Evident Audit (`khai_hospital/security.py`)**
+   - Envelope encryption at rest (`Fernet` AES-128-CBC + HMAC-SHA256) for patient day logs, HL7 raw messages, and external MRNs.
+   - PBKDF2-HMAC-SHA256 authentication + HS256 JWT + strict RBAC (`admin`, `coordinator`, `clinician`, `pharmacist`, `radiologist_mdt`).
+   - Consent-gated MRN/National-ID linking with one-click revocation.
+   - SHA-256 hash-chained `audit_log` verifiable via `/api/audit/verify`.
+5. **Clinician One-Page PDF & Grounded Guide (`khai_hospital/reports.py`)**
+   - Generates a downloadable 1-page clinician brief PDF (`GET /api/patients/<code>/one-pager.pdf`).
+   - Zero-hallucination deterministic Guide with hard medical-advice refusal and Web Speech API read-aloud.
+
+---
+
+## Quickstart (Local)
+
+```powershell
+pip install -r requirements.txt
+python run.py
+```
+
+Open `http://127.0.0.1:8080`. Reference synthetic staff accounts (default password `KhaiHospital!2026`):
+- `dr.chen` (clinician)
+- `coord.lin` (coordinator)
+- `pharm.tan` (pharmacist)
+- `rad.kumar` (radiologist_mdt)
+- `admin` (admin)
+
+> **Before Real Hospital Deployment:** Set `KHAI_DATA_KEY`, `KHAI_JWT_SECRET`, `KHAI_SEED_DEMO=0`, rotate all staff credentials, complete a local DPIA, clinical safety review, and native-speaker QA for any non-reviewed locale, and serve behind TLS.
+
+---
+
+## Verification
+
+```powershell
+python -m unittest discover -s tests -v
+```

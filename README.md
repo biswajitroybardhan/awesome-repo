@@ -2,6 +2,15 @@
 
 Two clients, one study backend.
 
+- `khai-hospital-os/` — **KHAI Hospital OS** (global smart-hospital automation &
+  interoperability middleware): brownfield HL7 v2 (`ADT`/`ORU`/`ORM`) bridge, greenfield
+  FHIR R4 (`$everything` + Bundle ingest), `khai-sync-v2` mobile sync compatibility,
+  multi-agent clinical triage, 5-checkpoint closed-loop medication reconciliation,
+  radiology/pathology & MDT case packs, internet-hospital follow-up, 6 regional compliance
+  profiles (`CN`, `SG`, `AU`, `IN`, `EU`, `US`), 12 UI languages, 1-page Clinician Brief
+  PDF, RBAC, encryption at rest, and SHA-256 hash-chained audit verification. See
+  [`khai-hospital-os/README.md`](khai-hospital-os/README.md) and
+  [`GLOBAL_HOSPITAL_AUTOMATION_BLUEPRINT.md`](khai-hospital-os/docs/GLOBAL_HOSPITAL_AUTOMATION_BLUEPRINT.md).
 - `khai-tracker-android/` — **native Android app** (Kotlin, no AndroidX or third-party
   libraries). The shipping client: encrypted offline-first record, EN/हिन्दी, CSV / PDF /
   JSON / FHIR R4 export, optional sync, signed APK + AAB. See its

@@ -1,0 +1,759 @@
+(function () {
+  'use strict';
+
+  const state = {
+    token: localStorage.getItem('khai_hosp_token') || '',
+    user: JSON.parse(localStorage.getItem('khai_hosp_user') || 'null'),
+    meta: null,
+    lang: localStorage.getItem('khai_hosp_lang') || 'en',
+    selectedPatient: 'SGP01',
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function showToast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.remove('hidden');
+    clearTimeout(showToast._tm);
+    showToast._tm = setTimeout(() => t.classList.add('hidden'), 3200);
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    const res = await fetch(path, Object.assign({}, opts, { headers }));
+    if (res.status === 401 && path !== '/api/auth/login') {
+      doLogout();
+      throw new Error('Session expired; please sign in.');
+    }
+    const ct = res.headers.get('content-type') || '';
+    if (ct.includes('application/pdf')) {
+      if (!res.ok) throw new Error('PDF export failed');
+      return res.blob();
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || data.error || 'Request failed');
+    return data;
+  }
+
+  function applyI18n() {
+    if (!state.meta) return;
+    const bundle = state.meta.i18n[state.lang] || state.meta.i18n.en;
+    document.documentElement.lang = bundle.code;
+    document.documentElement.dir = bundle.dir || 'ltr';
+    const s = bundle.strings;
+    $('ui-brand').textContent = s.brand;
+    $('ui-tagline').textContent = s.tagline;
+    $('nav-command').textContent = s.nav_command;
+    $('nav-patients').textContent = s.nav_patients;
+    $('nav-meds').textContent = s.nav_meds;
+    $('nav-mdt').textContent = s.nav_mdt;
+    $('nav-interop').textContent = s.nav_interop;
+    $('nav-gov').textContent = s.nav_gov;
+    $('btn-run-sweep').textContent = s.run_sweep;
+    $('ui-safety-banner').textContent = s.safety_banner;
+    $('ui-login-title').textContent = s.login_title;
+    $('btn-logout').textContent = s.logout;
+    $('btn-verify-audit').textContent = s.verify_audit;
+    const badge = $('lang-review-badge');
+    badge.textContent = bundle.reviewed ? 'Clinically Reviewed' : 'Draft Translation (Needs Native QA)';
+    badge.className = bundle.reviewed ? 'badge ok' : 'badge medium';
+  }
+
+  function renderRegionDetail(reg) {
+    if (!reg) return;
+    $('region-summary-line').textContent =
+      `Active Profile: ${reg.name} (${reg.code}) · ${reg.fhir_profile} · ${reg.privacy_framework}`;
+    $('region-detail-box').innerHTML = `
+      <strong>${reg.name} (${reg.code}) — ${reg.fhir_profile}</strong><br>
+      <span class="muted">Privacy:</span> ${reg.privacy_framework}<br>
+      <span class="muted">Residency:</span> ${reg.data_residency}<br>
+      <span class="muted">SaMD Authority:</span> ${reg.sa_md_authority}<br>
+      <span class="muted">Identity:</span> ${reg.identity_system}<br>
+      <span class="muted">Focus:</span> ${reg.closed_loop_focus}
+    `;
+  }
+
+  async function loadMeta() {
+    state.meta = await api('/api/meta');
+    const regSel = $('region-select');
+    regSel.innerHTML = '';
+    state.meta.regions.forEach((r) => {
+      const opt = document.createElement('option');
+      opt.value = r.code;
+      opt.textContent = `${r.code} — ${r.name}`;
+      if (r.code === state.meta.active_region.code) opt.selected = true;
+      regSel.appendChild(opt);
+    });
+
+    const langSel = $('lang-select');
+    langSel.innerHTML = '';
+    Object.values(state.meta.i18n).forEach((l) => {
+      const opt = document.createElement('option');
+      opt.value = l.code;
+      opt.textContent = l.label + (l.reviewed ? '' : ' [Draft]');
+      if (l.code === state.lang) opt.selected = true;
+      langSel.appendChild(opt);
+    });
+
+    applyI18n();
+    renderRegionDetail(state.meta.active_region);
+  }
+
+  function doLogout() {
+    state.token = '';
+    state.user = null;
+    localStorage.removeItem('khai_hosp_token');
+    localStorage.removeItem('khai_hosp_user');
+    $('app-shell').classList.add('hidden');
+    $('user-pill').classList.add('hidden');
+    $('login-view').classList.remove('hidden');
+  }
+
+  async function enterApp() {
+    $('login-view').classList.add('hidden');
+    $('app-shell').classList.remove('hidden');
+    $('user-pill').classList.remove('hidden');
+    $('user-display').textContent = `${state.user.display_name} [${state.user.role}]`;
+    await refreshAll();
+  }
+
+  async function refreshDashboard() {
+    const data = await api('/api/dashboard');
+    renderRegionDetail(data.active_region);
+    const m = data.metrics;
+    const kpis = [
+      [m.patients_total, 'Active Patients'],
+      [m.cohort_completeness_pct + '%', 'Cohort Completeness'],
+      [m.open_tasks, 'Open Review Tasks'],
+      [m.critical_tasks, 'Critical Tasks'],
+      [m.open_med_discrepancies, 'Med Discrepancies'],
+      [m.pending_diagnostic_studies, 'Studies Pending Sign-Off'],
+      [m.open_mdt_cases, 'Open MDT Cases'],
+      [m.clinician_override_rate_pct + '%', 'Clinician Override Rate'],
+    ];
+    $('kpi-grid').innerHTML = kpis
+      .map(([v, l]) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`)
+      .join('');
+
+    const tasksEl = $('tasks-list');
+    tasksEl.innerHTML = data.tasks.length
+      ? ''
+      : '<p class="muted">No review tasks in queue.</p>';
+    data.tasks.forEach((t) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      box.innerHTML = `
+        <div class="item-head">
+          <strong>[${t.code}] ${t.title}</strong>
+          <span class="badge ${t.status === 'resolved' ? 'resolved' : t.priority}">${t.status === 'resolved' ? 'resolved' : t.priority}</span>
+        </div>
+        <div class="small-txt muted">Owner: ${t.owner_role} · SLA: ${t.sla_due_at}</div>
+        <div class="small-txt">${t.detail}</div>
+      `;
+      if (t.status === 'open') {
+        const btn = document.createElement('button');
+        btn.className = 'btn ghost small';
+        btn.style.marginTop = '6px';
+        btn.textContent = 'Mark Reviewed / Resolve';
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/tasks/${t.task_uid}/resolve`, {
+              method: 'POST',
+              body: JSON.stringify({ note: 'Reviewed in command center' }),
+            });
+            showToast('Task resolved');
+            await refreshDashboard();
+          } catch (e) { showToast(e.message); }
+        });
+        box.appendChild(btn);
+      }
+      tasksEl.appendChild(box);
+    });
+
+    const propsEl = $('proposals-list');
+    propsEl.innerHTML = data.proposals.length ? '' : '<p class="muted">No agent proposals.</p>';
+    data.proposals.forEach((p) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      box.innerHTML = `
+        <div class="item-head">
+          <strong>[${p.code}] ${p.title}</strong>
+          <span class="badge ${p.decision === 'pending' ? p.priority : p.decision}">${p.decision}</span>
+        </div>
+        <div class="small-txt muted">${p.agent_name} (${p.rule_version}) · ${p.confidence_note}</div>
+        <div class="small-txt">${p.rationale}</div>
+        <div class="small-txt muted">Evidence: <code>${p.evidence_json}</code></div>
+      `;
+      if (p.decision === 'pending') {
+        const row = document.createElement('div');
+        row.className = 'actions-row';
+        row.style.marginTop = '6px';
+        ['accepted', 'edited', 'rejected'].forEach((dec) => {
+          const b = document.createElement('button');
+          b.className = dec === 'accepted' ? 'btn primary small' : 'btn ghost small';
+          b.textContent = dec[0].toUpperCase() + dec.slice(1);
+          b.addEventListener('click', async () => {
+            try {
+              await api(`/api/proposals/${p.proposal_uid}/decision`, {
+                method: 'POST',
+                body: JSON.stringify({ decision: dec, note: `Clinician marked ${dec}` }),
+              });
+              showToast(`Proposal ${dec}`);
+              await refreshDashboard();
+            } catch (e) { showToast(e.message); }
+          });
+          row.appendChild(b);
+        });
+        box.appendChild(row);
+      }
+      propsEl.appendChild(box);
+    });
+
+    const hl7El = $('hl7-inbox-list');
+    hl7El.innerHTML = data.hl7_inbox.map((h) => `
+      <div class="item-box">
+        <div class="item-head"><strong>${h.message_type} (${h.message_control_id})</strong><span class="badge ok">${h.status}</span></div>
+        <div class="small-txt">${h.summary}</div>
+      </div>
+    `).join('') || '<p class="muted">No HL7 messages ingested yet.</p>';
+  }
+
+  async function loadPatientDetail(code) {
+    state.selectedPatient = code;
+    const d = await api(`/api/patients/${code}`);
+    const p = d.patient;
+    $('pd-title').textContent = `${p.code} — ${p.ward_or_clinic}`;
+    $('pd-meta').textContent = `Region: ${p.region_code} · Age: ${p.age_band} · Risk: ${p.risk_tier} · Conditions: ${p.conditions_json}`;
+
+    const obsRows = d.observations.slice(0, 10).map((o) =>
+      `<tr><td>${o.observed_at.slice(0, 16)}</td><td>${o.display}</td><td>${o.value_text} ${o.unit}</td><td>${o.source}</td><td>${o.interpretation}</td></tr>`
+    ).join('') || '<tr><td colspan="5">No observations</td></tr>';
+
+    const consentStatus = d.consents[0] ? `${d.consents[0].status} (${d.consents[0].granted_at})` : 'none';
+    const linkInfo = d.identity_links.map((l) => `${l.system_type}: ***${l.external_id_last4} (${l.active ? 'active' : 'revoked'})`).join(', ') || 'Pseudonymous only (no MRN linked)';
+
+    $('pd-content').innerHTML = `
+      <div class="callout" style="margin-bottom:12px">
+        <strong>Consent:</strong> ${consentStatus} · <strong>Identity Links:</strong> ${linkInfo}
+        <div class="actions-row" style="margin-top:8px">
+          <button type="button" class="btn ghost small" id="btn-grant-consent">Record Consent</button>
+          <button type="button" class="btn danger small" id="btn-revoke-consent">Revoke Consent &amp; Unlink MRN</button>
+        </div>
+        <form id="link-mrn-form" class="row-form" style="margin-top:8px;margin-bottom:0">
+          <input type="text" id="mrn-sys" value="HIS_MRN" placeholder="System (HIS_MRN / ABHA / IHI)">
+          <input type="text" id="mrn-val" placeholder="External ID (encrypted at rest)" required>
+          <button type="submit" class="btn primary small">Link Consent-Gated ID</button>
+        </form>
+      </div>
+      <h4>Recent Clinical &amp; Home Observations (LOINC / Measured)</h4>
+      <table><thead><tr><th>Time</th><th>Observation</th><th>Value</th><th>Source</th><th>Flag</th></tr></thead><tbody>${obsRows}</tbody></table>
+      <h4 style="margin-top:14px">Home Day Logs (${d.days.length} days encrypted at rest)</h4>
+      <div class="list-stack">
+        ${d.days.slice(0, 5).map((day) => `<div class="item-box"><div class="item-head"><strong>${day.date}</strong><span class="badge ${day.completeness === 'complete' ? 'ok' : 'medium'}">${day.completeness}</span></div><div class="small-txt">Medicines: ${JSON.stringify(day.record.medicines || {})} · Note: ${day.record.note || '-'}</div></div>`).join('') || '<p class="muted">No synced day logs.</p>'}
+      </div>
+    `;
+
+    $('btn-grant-consent').addEventListener('click', async () => {
+      try {
+        await api(`/api/patients/${code}/consent`, { method: 'POST', body: JSON.stringify({ action: 'grant' }) });
+        showToast('Consent recorded');
+        await loadPatientDetail(code);
+      } catch (e) { showToast(e.message); }
+    });
+    $('btn-revoke-consent').addEventListener('click', async () => {
+      try {
+        await api(`/api/patients/${code}/consent`, { method: 'POST', body: JSON.stringify({ action: 'revoke' }) });
+        showToast('Consent revoked & MRN links deactivated');
+        await loadPatientDetail(code);
+      } catch (e) { showToast(e.message); }
+    });
+    $('link-mrn-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try {
+        await api(`/api/patients/${code}/identity-link`, {
+          method: 'POST',
+          body: JSON.stringify({ system_type: $('mrn-sys').value, external_id: $('mrn-val').value }),
+        });
+        showToast('Consent-gated ID linked');
+        await loadPatientDetail(code);
+      } catch (e) { showToast(e.message); }
+    });
+  }
+
+  async function refreshPatients() {
+    const data = await api('/api/patients');
+    const el = $('patient-list');
+    el.innerHTML = '';
+    data.patients.forEach((p) => {
+      const box = document.createElement('div');
+      box.className = 'item-box clickable' + (p.code === state.selectedPatient ? ' selected' : '');
+      box.innerHTML = `
+        <div class="item-head"><strong>${p.code}</strong><span class="badge ${p.risk_tier}">${p.risk_tier}</span></div>
+        <div class="small-txt muted">${p.ward_or_clinic}</div>
+        <div class="small-txt">${p.logged_days} days · ${p.open_tasks} tasks · ${p.open_discrepancies} med flags</div>
+      `;
+      box.addEventListener('click', () => {
+        state.selectedPatient = p.code;
+        refreshPatients();
+      });
+      el.appendChild(box);
+    });
+    if (data.patients.length) await loadPatientDetail(state.selectedPatient);
+  }
+
+  async function refreshMeds() {
+    const data = await api('/api/medications/workspace');
+    const discEl = $('discrepancies-list');
+    discEl.innerHTML = data.discrepancies.length ? '' : '<p class="muted">No discrepancies.</p>';
+    data.discrepancies.forEach((d) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      box.innerHTML = `
+        <div class="item-head">
+          <strong>[${d.code}] ${d.medication_name} — ${d.discrepancy_type}</strong>
+          <span class="badge ${d.status === 'resolved' ? 'resolved' : d.severity}">${d.status === 'resolved' ? 'resolved' : d.severity}</span>
+        </div>
+        <div class="small-txt">${d.detail}</div>
+      `;
+      if (d.status === 'open') {
+        const row = document.createElement('div');
+        row.className = 'row-form';
+        row.style.marginTop = '6px';
+        const inp = document.createElement('input');
+        inp.placeholder = 'Resolution note (e.g. Counselled patient & verified)';
+        const btn = document.createElement('button');
+        btn.className = 'btn primary small';
+        btn.textContent = 'Resolve';
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/medications/discrepancies/${d.id}/resolve`, {
+              method: 'POST',
+              body: JSON.stringify({ note: inp.value || 'Verified by pharmacist/clinician' }),
+            });
+            showToast('Discrepancy resolved');
+            await refreshMeds();
+            await refreshDashboard();
+          } catch (e) { showToast(e.message); }
+        });
+        row.appendChild(inp);
+        row.appendChild(btn);
+        box.appendChild(row);
+      }
+      discEl.appendChild(box);
+    });
+
+    const dispByOrder = {};
+    data.dispenses.forEach((dp) => { dispByOrder[dp.order_uid] = dp; });
+
+    const odEl = $('orders-dispenses-list');
+    odEl.innerHTML = '';
+    data.orders.forEach((o) => {
+      const dp = dispByOrder[o.order_uid];
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      box.innerHTML = `
+        <div class="item-head"><strong>[${o.code}] ${o.medication_name} (${o.dose} ${o.frequency})</strong><span class="badge ok">${o.order_uid}</span></div>
+        <div class="small-txt muted">Prescriber: ${o.prescriber} · ${dp ? `Dispensed ${dp.dispense_uid} (${dp.qr_token}) · Handover: ${dp.handover_confirmed ? 'Confirmed' : 'Pending'}` : 'Not yet dispensed'}</div>
+      `;
+      if (!dp) {
+        const b = document.createElement('button');
+        b.className = 'btn primary small';
+        b.style.marginTop = '6px';
+        b.textContent = 'Dispense + Generate QR';
+        b.addEventListener('click', async () => {
+          try {
+            const res = await api('/api/medications/dispense', {
+              method: 'POST',
+              body: JSON.stringify({ order_uid: o.order_uid, quantity: '30 tablets' }),
+            });
+            showToast(`Dispensed (${res.qr_token})`);
+            await refreshMeds();
+            await refreshDashboard();
+          } catch (e) { showToast(e.message); }
+        });
+        box.appendChild(b);
+      } else if (!dp.handover_confirmed) {
+        const b = document.createElement('button');
+        b.className = 'btn primary small';
+        b.style.marginTop = '6px';
+        b.textContent = 'Confirm QR Handover';
+        b.addEventListener('click', async () => {
+          try {
+            await api(`/api/medications/handover/${dp.dispense_uid}`, { method: 'POST', body: '{}' });
+            showToast('Handover confirmed');
+            await refreshMeds();
+            await refreshDashboard();
+          } catch (e) { showToast(e.message); }
+        });
+        box.appendChild(b);
+      }
+      odEl.appendChild(box);
+    });
+  }
+
+  async function refreshMdt() {
+    const data = await api('/api/mdt/workspace');
+    const stEl = $('studies-list');
+    stEl.innerHTML = '';
+    data.studies.forEach((s) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      box.innerHTML = `
+        <div class="item-head"><strong>[${s.code}] ${s.modality} — ${s.study_type}</strong><span class="badge ${s.status}">${s.status}</span></div>
+        <div class="small-txt muted">${s.study_uid} · ${s.department} · Priority: ${s.priority}</div>
+        <div class="small-txt">${s.clinician_report || s.ai_preread_json}</div>
+      `;
+      if (s.status !== 'signed_off') {
+        const row = document.createElement('div');
+        row.className = 'row-form';
+        row.style.marginTop = '6px';
+        const inp = document.createElement('input');
+        inp.placeholder = 'Specialist signed report...';
+        const btn = document.createElement('button');
+        btn.className = 'btn primary small';
+        btn.textContent = 'Sign Off';
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/studies/${s.study_uid}/signoff`, {
+              method: 'POST',
+              body: JSON.stringify({ report: inp.value || 'Verified by specialist; correlated with clinical history.' }),
+            });
+            showToast('Study signed off');
+            await refreshMdt();
+            await refreshDashboard();
+          } catch (e) { showToast(e.message); }
+        });
+        row.appendChild(inp);
+        row.appendChild(btn);
+        box.appendChild(row);
+      }
+      stEl.appendChild(box);
+    });
+
+    const mdtEl = $('mdt-list');
+    mdtEl.innerHTML = data.mdt_cases.length ? '' : '<p class="muted">No MDT cases.</p>';
+    data.mdt_cases.forEach((c) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      box.innerHTML = `
+        <div class="item-head"><strong>${c.title}</strong><span class="badge ${c.status === 'decided' ? 'ok' : 'medium'}">${c.status}</span></div>
+        <div class="small-txt muted">Departments: ${c.departments_json}</div>
+        <div class="small-txt">${c.decision_note || c.summary_json}</div>
+      `;
+      if (c.status !== 'decided') {
+        const row = document.createElement('div');
+        row.className = 'row-form';
+        row.style.marginTop = '6px';
+        const inp = document.createElement('input');
+        inp.placeholder = 'MDT consensus plan...';
+        const btn = document.createElement('button');
+        btn.className = 'btn primary small';
+        btn.textContent = 'Record MDT Decision';
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/mdt/${c.case_uid}/decide`, {
+              method: 'POST',
+              body: JSON.stringify({ decision_note: inp.value || 'MDT agreed: 3-month repeat low-dose CT + continue antihypertensive.' }),
+            });
+            showToast('MDT decision recorded');
+            await refreshMdt();
+          } catch (e) { showToast(e.message); }
+        });
+        row.appendChild(inp);
+        row.appendChild(btn);
+        box.appendChild(row);
+      }
+      mdtEl.appendChild(box);
+    });
+  }
+
+  async function refreshFollowupsAndAudit() {
+    const fu = await api('/api/followups');
+    $('followups-list').innerHTML = fu.followups.map((f) => `
+      <div class="item-box">
+        <div class="item-head"><strong>[${f.code}] ${f.followup_type}</strong><span class="badge ok">${f.status}</span></div>
+        <div class="small-txt muted">${f.channel} · Scheduled: ${f.scheduled_for} · Clinician: ${f.clinician}</div>
+        <div class="small-txt">${f.summary}</div>
+      </div>
+    `).join('') || '<p class="muted">No follow-ups scheduled.</p>';
+
+    if (['admin', 'coordinator', 'clinician'].includes(state.user.role)) {
+      const au = await api('/api/audit');
+      $('audit-list').innerHTML = au.audit.slice(0, 12).map((a) => `
+        <div class="item-box">
+          <div class="item-head"><strong>${a.action}</strong><span class="badge muted">${a.region_code}</span></div>
+          <div class="small-txt muted">${a.at} · ${a.actor} (${a.role}) · hash ${a.entry_hash.slice(0, 14)}...</div>
+        </div>
+      `).join('');
+    }
+  }
+
+  async function refreshAll() {
+    await refreshDashboard();
+    await refreshPatients();
+    await refreshMeds();
+    await refreshMdt();
+    await refreshFollowupsAndAudit();
+  }
+
+  // Event Wiring
+  document.querySelectorAll('.role-pick').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $('login-user').value = btn.getAttribute('data-user');
+    });
+  });
+
+  $('login-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    $('login-error').classList.add('hidden');
+    try {
+      const res = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username: $('login-user').value, password: $('login-pass').value }),
+      });
+      state.token = res.token;
+      state.user = res.user;
+      localStorage.setItem('khai_hosp_token', res.token);
+      localStorage.setItem('khai_hosp_user', JSON.stringify(res.user));
+      await enterApp();
+    } catch (e) {
+      $('login-error').textContent = e.message;
+      $('login-error').classList.remove('hidden');
+    }
+  });
+
+  $('btn-logout').addEventListener('click', doLogout);
+
+  document.querySelectorAll('.tab').forEach((t) => {
+    t.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((x) => x.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach((x) => x.classList.remove('active'));
+      t.classList.add('active');
+      $('tab-' + t.getAttribute('data-tab')).classList.add('active');
+    });
+  });
+
+  $('lang-select').addEventListener('change', (ev) => {
+    state.lang = ev.target.value;
+    localStorage.setItem('khai_hosp_lang', state.lang);
+    applyI18n();
+  });
+
+  $('region-select').addEventListener('change', async (ev) => {
+    const code = ev.target.value;
+    if (!state.token) {
+      renderRegionDetail(state.meta.regions.find((r) => r.code === code));
+      return;
+    }
+    try {
+      const res = await api('/api/site/region', { method: 'POST', body: JSON.stringify({ region_code: code }) });
+      state.meta.active_region = res.active_region;
+      renderRegionDetail(res.active_region);
+      showToast(`Hospital region switched to ${res.active_region.name}`);
+    } catch (e) {
+      ev.target.value = state.meta.active_region.code;
+      showToast(e.message);
+    }
+  });
+
+  $('btn-run-sweep').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/agents/sweep', { method: 'POST', body: '{}' });
+      showToast(`Sweep complete: ${res.sweep.patients_processed} patients checked`);
+      await refreshAll();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-refresh-dash').addEventListener('click', refreshAll);
+
+  $('new-patient-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      const code = $('np-code').value.trim().toUpperCase();
+      await api('/api/patients', {
+        method: 'POST',
+        body: JSON.stringify({ code, age_band: $('np-age').value, ward_or_clinic: $('np-ward').value }),
+      });
+      state.selectedPatient = code;
+      $('np-code').value = '';
+      showToast(`Patient ${code} registered`);
+      await refreshPatients();
+      await refreshDashboard();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-download-pdf').addEventListener('click', async () => {
+    try {
+      const blob = await api(`/api/patients/${state.selectedPatient}/one-pager.pdf`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `khai-clinician-brief-${state.selectedPatient}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('1-Page Clinician PDF downloaded');
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-export-fhir').addEventListener('click', async () => {
+    try {
+      const bundle = await api(`/fhir/Patient/${state.selectedPatient}/$everything`);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `fhir-everything-${state.selectedPatient}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`FHIR R4 Bundle exported (${bundle.total} resources)`);
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('new-order-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/medications/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          code: $('mo-code').value,
+          medication_name: $('mo-med').value,
+          dose: $('mo-dose').value,
+          frequency: $('mo-freq').value,
+        }),
+      });
+      $('mo-med').value = '';
+      $('mo-dose').value = '';
+      showToast('MedicationRequest signed & medication loop checked');
+      await refreshMeds();
+      await refreshDashboard();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('new-study-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/studies', {
+        method: 'POST',
+        body: JSON.stringify({ code: $('st-code').value, modality: $('st-mod').value, study_type: $('st-type').value }),
+      });
+      $('st-type').value = '';
+      showToast('Diagnostic study queued for AI pre-read & MDT');
+      await refreshMdt();
+      await refreshDashboard();
+    } catch (e) { showToast(e.message); }
+  });
+
+  const SAMPLE_HL7 = [
+    'MSH|^~\\&|LEGACY_PACS_HIS|SHANGHAI_WARD|KHAI_OS|CENTRAL|202612051200||ORU^R01|MSG9001|P|2.5',
+    'PID|1||MRN9001^^^HIS||ANON^PATIENT||19640101|M',
+    'PV1|1|I|CARDIAC^04^12',
+    'OBR|1|ORD55|RAD55|CT^Chest CT Angiography|||202612051130',
+    'OBX|1|NM|8480-6^Systolic blood pressure||188|mm[Hg]|90-140|HH|||F|||202612051145',
+    'OBX|2|NM|2823-3^Potassium [Moles/volume] in Serum||6.1|mmol/L|3.5-5.1|HH|||F|||202612051145',
+  ].join('\n');
+
+  const SAMPLE_FHIR = JSON.stringify({
+    resourceType: 'Bundle',
+    type: 'collection',
+    entry: [
+      { resource: { resourceType: 'Patient', id: 'AUS99', gender: 'female' } },
+      {
+        resource: {
+          resourceType: 'Observation',
+          id: 'obs-au-1',
+          code: { coding: [{ system: 'http://loinc.org', code: '1558-6', display: 'Fasting glucose' }] },
+          valueQuantity: { value: 265, unit: 'mg/dL' },
+          interpretation: [{ coding: [{ code: 'HH' }] }],
+          effectiveDateTime: '2026-12-05T07:30:00Z',
+        },
+      },
+    ],
+  }, null, 2);
+
+  $('hl7-input').value = SAMPLE_HL7;
+  $('fhir-input').value = SAMPLE_FHIR;
+  $('btn-sample-hl7-lab').addEventListener('click', () => { $('hl7-input').value = SAMPLE_HL7; });
+  $('btn-sample-fhir').addEventListener('click', () => { $('fhir-input').value = SAMPLE_FHIR; });
+
+  $('btn-ingest-hl7').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/hl7/ingest', { method: 'POST', body: JSON.stringify({ message: $('hl7-input').value }) });
+      $('hl7-result').textContent = JSON.stringify(res, null, 2);
+      $('hl7-result').classList.remove('hidden');
+      showToast(`HL7 v2 ingested for ${res.code}`);
+      await refreshAll();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-ingest-fhir').addEventListener('click', async () => {
+    try {
+      const res = await api('/fhir/Bundle', { method: 'POST', body: $('fhir-input').value });
+      $('fhir-result').textContent = JSON.stringify(res, null, 2);
+      $('fhir-result').classList.remove('hidden');
+      showToast(`FHIR Bundle ingested for ${res.code}`);
+      await refreshAll();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('new-followup-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/followups', {
+        method: 'POST',
+        body: JSON.stringify({ code: $('fu-code').value, summary: $('fu-summary').value }),
+      });
+      $('fu-summary').value = '';
+      showToast('Virtual follow-up scheduled');
+      await refreshFollowupsAndAudit();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-ask-guide').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/guide', {
+        method: 'POST',
+        body: JSON.stringify({ question: $('guide-q').value, lang: state.lang }),
+      });
+      $('guide-answer').textContent = `[${res.intent}] ${res.answer}`;
+      $('guide-answer').classList.remove('hidden');
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-speak-guide').addEventListener('click', () => {
+    const txt = $('guide-answer').textContent;
+    if (!txt || !('speechSynthesis' in window)) {
+      showToast('Ask a question first or speech unavailable');
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(txt);
+    u.lang = state.lang;
+    window.speechSynthesis.speak(u);
+  });
+
+  $('btn-verify-audit').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/audit/verify');
+      $('audit-verify-result').textContent = res.valid
+        ? `VERIFIED: ${res.checked} hash-chained audit entries intact (head ${res.head_hash.slice(0, 16)}...)`
+        : `TAMPER DETECTED at id=${res.broken_at_id}: ${res.reason}`;
+      $('audit-verify-result').classList.remove('hidden');
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-load-audit').addEventListener('click', refreshFollowupsAndAudit);
+
+  // Boot
+  (async function init() {
+    await loadMeta();
+    if (state.token && state.user) {
+      try {
+        await enterApp();
+      } catch (_e) {
+        doLogout();
+      }
+    }
+  })();
+})();

@@ -1,0 +1,115 @@
+"""Headless Playwright browser E2E test against a live KHAI Hospital OS instance."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import threading
+import time
+import unittest
+
+from cryptography.fernet import Fernet
+from playwright.sync_api import sync_playwright
+from werkzeug.serving import make_server
+
+from khai_hospital import create_app
+
+
+class HospitalUIE2ETest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.TemporaryDirectory()
+        cls.app = create_app(
+            {
+                "DATA_DIR": cls.tmpdir.name,
+                "DB_PATH": os.path.join(cls.tmpdir.name, "e2e.db"),
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "e2e-jwt-secret-32-bytes-minimum-key",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": True,
+            }
+        )
+        cls.server = make_server("127.0.0.1", 0, cls.app, threaded=True)
+        cls.port = cls.server.server_port
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        time.sleep(0.3)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.tmpdir.cleanup()
+
+    def test_full_ui_workflows_zero_console_errors(self):
+        errors = []
+        failed_requests = []
+
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(headless=True)
+            except Exception:
+                browser = p.chromium.launch(channel="msedge", headless=True)
+            page = browser.new_page()
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
+            page.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}") if res.status >= 400 else None)
+
+            page.goto(f"http://127.0.0.1:{self.port}/", wait_until="networkidle")
+            page.click("button[data-user='admin']")
+            page.get_by_role("button", name="Sign In to Command Center").click()
+            page.wait_for_selector("#app-shell:not(.hidden)")
+
+            # 1. Command center KPIs and Sweep
+            page.wait_for_selector("#kpi-grid .kpi-card")
+            self.assertGreaterEqual(page.locator("#kpi-grid .kpi-card").count(), 6)
+            page.click("#btn-run-sweep")
+            page.wait_for_function("() => document.getElementById('toast').textContent.includes('Sweep complete')")
+
+            # 2. Switch Region to CN and Language to zh-CN
+            page.select_option("#region-select", "CN")
+            page.wait_for_function("() => document.getElementById('region-summary-line').textContent.includes('China')")
+            page.select_option("#lang-select", "zh-CN")
+            self.assertIn("KHAI 智慧医院", page.inner_text("#ui-brand"))
+            page.select_option("#lang-select", "en")
+
+            # 3. Patients & One-Pager
+            page.click("#nav-patients")
+            page.wait_for_selector("#patient-list .item-box")
+            page.fill("#np-code", "AU09")
+            page.click("#new-patient-form button[type='submit']")
+            page.wait_for_timeout(300)
+            self.assertIn("AU09", page.inner_text("#patient-list"))
+
+            # 4. Closed-Loop Meds
+            page.click("#nav-meds")
+            page.wait_for_selector("#discrepancies-list")
+
+            # 5. Imaging & MDT
+            page.click("#nav-mdt")
+            page.wait_for_selector("#studies-list .item-box")
+
+            # 6. HL7 v2 / FHIR R4 Workbench
+            page.click("#nav-interop")
+            page.click("#btn-ingest-hl7")
+            page.wait_for_selector("#hl7-result:not(.hidden)")
+            self.assertIn("MRN9001", page.inner_text("#hl7-result"))
+
+            # 7. Governance, Grounded Guide & Hash-Chain Audit
+            page.click("#nav-gov")
+            page.fill("#guide-q", "how does closed-loop medication work?")
+            page.click("#btn-ask-guide")
+            page.wait_for_selector("#guide-answer:not(.hidden)")
+            self.assertIn("5 checkpoints", page.inner_text("#guide-answer"))
+
+            page.click("#btn-verify-audit")
+            page.wait_for_selector("#audit-verify-result:not(.hidden)")
+            self.assertIn("VERIFIED:", page.inner_text("#audit-verify-result"))
+
+            browser.close()
+
+        self.assertEqual(errors, [], f"Console/page errors detected: {errors}")
+        self.assertEqual(failed_requests, [], f"HTTP >=400 responses detected: {failed_requests}")
+
+
+if __name__ == "__main__":
+    unittest.main()

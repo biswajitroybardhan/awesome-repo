@@ -1,0 +1,16 @@
+services:
+  khai-hospital-os:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      KHAI_HOST: "0.0.0.0"
+      KHAI_PORT: "8080"
+      KHAI_DEFAULT_REGION: "SG"
+      KHAI_SEED_DEMO: "1"
+      # Set strong production keys before real clinical deployment:
+      # KHAI_DATA_KEY: "<base64-fernet-key>"
+      # KHAI_JWT_SECRET: "<random-64-char-secret>"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

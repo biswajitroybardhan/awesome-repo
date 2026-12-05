@@ -1,0 +1,261 @@
+"""Comprehensive API, security, interoperability, and workflow tests for KHAI Hospital OS."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+
+from cryptography.fernet import Fernet
+
+from khai_hospital import create_app
+from khai_hospital.db import connect
+from khai_hospital.seed import DEFAULT_STAFF_PASSWORD, DEMO_SYNC_TOKEN
+
+
+class HospitalOSTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "test_hospital.db")
+        self.app = create_app(
+            {
+                "DATA_DIR": self.tmpdir.name,
+                "DB_PATH": self.db_path,
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": True,
+            }
+        )
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str) -> str:
+        res = self.client.post(
+            "/api/auth/login",
+            json={"username": username, "password": DEFAULT_STAFF_PASSWORD},
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    def _auth(self, token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_health_meta_and_metrics(self):
+        r1 = self.client.get("/healthz")
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.get_json()["active_region"], "SG")
+
+        r2 = self.client.get("/api/meta")
+        self.assertEqual(r2.status_code, 200)
+        meta = r2.get_json()
+        codes = {r["code"] for r in meta["regions"]}
+        self.assertEqual(codes, {"CN", "SG", "AU", "IN", "EU", "US"})
+        self.assertIn("zh-CN", meta["i18n"])
+        self.assertIn("ar", meta["i18n"])
+
+        r3 = self.client.get("/metrics")
+        self.assertEqual(r3.status_code, 200)
+        self.assertIn("khai_patients_total", r3.get_data(as_text=True))
+
+    def test_rbac_enforcement_and_audit_chain(self):
+        # Unauthenticated rejected
+        self.assertEqual(self.client.get("/api/dashboard").status_code, 401)
+
+        pharm_tok = self._login("pharm.tan")
+        clin_tok = self._login("dr.chen")
+
+        # Pharmacist cannot sign a new MedicationRequest (clinician/admin only)
+        r_forbid = self.client.post(
+            "/api/medications/orders",
+            headers=self._auth(pharm_tok),
+            json={"code": "SGP01", "medication_name": "Losartan", "dose": "50 mg"},
+        )
+        self.assertEqual(r_forbid.status_code, 403)
+
+        # Clinician cannot dispense (pharmacist/admin only)
+        r_forbid2 = self.client.post(
+            "/api/medications/dispense",
+            headers=self._auth(clin_tok),
+            json={"order_uid": "ORD-AUS03-1", "quantity": "30 tabs"},
+        )
+        self.assertEqual(r_forbid2.status_code, 403)
+
+        # Audit hash chain must verify cleanly
+        r_verify = self.client.get("/api/audit/verify", headers=self._auth(clin_tok))
+        self.assertEqual(r_verify.status_code, 200)
+        self.assertTrue(r_verify.get_json()["valid"])
+
+        # Tampering detection check
+        conn = connect(self.db_path)
+        conn.execute("UPDATE audit_log SET action = 'tampered_action' WHERE id = 1")
+        conn.commit()
+        conn.close()
+        r_tamper = self.client.get("/api/audit/verify", headers=self._auth(clin_tok))
+        self.assertFalse(r_tamper.get_json()["valid"])
+
+    def test_hl7_v2_ingest_triggers_agents_and_fhir_export(self):
+        clin_tok = self._login("dr.chen")
+        hl7 = "\n".join(
+            [
+                "MSH|^~\\&|LEGACY_HIS|ZHONGSHAN_WARD|KHAI_OS|CORE|202612051200||ORU^R01|CTRL777|P|2.5",
+                "PID|1||MRN778899^^^HIS||ANON^TEST||19600505|M",
+                "PV1|1|I|ICU^02^05",
+                "OBR|1|ORD1|RAD1|CT^Chest CT Pulmonary|||202612051100",
+                "OBX|1|NM|8480-6^Systolic blood pressure||192|mm[Hg]|90-140|HH|||F|||202612051130",
+                "RXO|860975^Metformin 850mg|850||mg",
+            ]
+        )
+        res = self.client.post("/api/hl7/ingest", headers=self._auth(clin_tok), json={"message": hl7})
+        self.assertEqual(res.status_code, 201, res.get_data(as_text=True))
+        body = res.get_json()
+        self.assertEqual(body["code"], "MRN778899")
+        self.assertEqual(body["observations_ingested"], 1)
+        self.assertEqual(body["orders_ingested"], 1)
+        self.assertEqual(body["studies_ingested"], 1)
+        self.assertGreaterEqual(body["agents"]["triage"]["tasks_created"], 1)
+
+        # FHIR $everything bundle includes Patient, Observation, MedicationRequest, DiagnosticReport, Consent, Provenance
+        fhir_res = self.client.get("/fhir/Patient/MRN778899/$everything", headers=self._auth(clin_tok))
+        self.assertEqual(fhir_res.status_code, 200)
+        bundle = fhir_res.get_json()
+        self.assertEqual(bundle["resourceType"], "Bundle")
+        rtypes = {e["resource"]["resourceType"] for e in bundle["entry"]}
+        self.assertTrue({"Patient", "Observation", "MedicationRequest", "DiagnosticReport", "CarePlan", "Provenance"}.issubset(rtypes))
+
+    def test_fhir_bundle_ingest_and_mobile_sync_v2(self):
+        coord_tok = self._login("coord.lin")
+        bundle = {
+            "resourceType": "Bundle",
+            "type": "collection",
+            "entry": [
+                {"resource": {"resourceType": "Patient", "id": "AU555", "gender": "female"}},
+                {
+                    "resource": {
+                        "resourceType": "Observation",
+                        "id": "obs-1",
+                        "code": {"coding": [{"system": "http://loinc.org", "code": "1558-6", "display": "Fasting glucose"}]},
+                        "valueQuantity": {"value": 58, "unit": "mg/dL"},
+                        "effectiveDateTime": "2026-12-05T07:00:00Z",
+                    }
+                },
+            ],
+        }
+        r_fhir = self.client.post("/fhir/Bundle", headers=self._auth(coord_tok), json=bundle)
+        self.assertEqual(r_fhir.status_code, 201)
+        self.assertEqual(r_fhir.get_json()["code"], "AU555")
+        self.assertGreaterEqual(r_fhir.get_json()["agents"]["triage"]["tasks_created"], 1)
+
+        # Test compatible khai-sync-v2 mobile endpoint using pre-seeded SGP01 token
+        sync_payload = {
+            "schema": "khai-sync-v2",
+            "code": "SGP01",
+            "device_id": "android-sgp01-001",
+            "days": {
+                "2026-12-05": {
+                    "date": "2026-12-05",
+                    "meals": {"breakfast": ["oats"], "dinner": ["chapati", "dal"]},
+                    "medicines": {"Amlodipine 5mg": "taken", "Metformin 500mg": "taken"},
+                    "vitals": {"bp_sys": 128, "bp_dia": 82, "glucose": 118, "weight": 73.9},
+                    "note": "Synced from Khai Tracker Android",
+                }
+            },
+        }
+        r_sync = self.client.post(
+            "/api/sync",
+            headers={"Authorization": f"Bearer {DEMO_SYNC_TOKEN}"},
+            json=sync_payload,
+        )
+        self.assertEqual(r_sync.status_code, 200, r_sync.get_data(as_text=True))
+        self.assertEqual(r_sync.get_json()["accepted"], ["2026-12-05"])
+
+    def test_closed_loop_medication_end_to_end(self):
+        clin_tok = self._login("dr.chen")
+        pharm_tok = self._login("pharm.tan")
+
+        # 1. Clinician prescribes a new order for IND04 -> triggers prescribed_not_dispensed
+        r_ord = self.client.post(
+            "/api/medications/orders",
+            headers=self._auth(clin_tok),
+            json={"code": "IND04", "medication_name": "Atorvastatin 20mg", "dose": "20 mg", "frequency": "at bedtime"},
+        )
+        self.assertEqual(r_ord.status_code, 201)
+        order_uid = r_ord.get_json()["order_uid"]
+
+        ws1 = self.client.get("/api/medications/workspace", headers=self._auth(pharm_tok)).get_json()
+        self.assertTrue(any(d["order_uid"] == order_uid and d["discrepancy_type"] == "prescribed_not_dispensed" and d["status"] == "open" for d in ws1["discrepancies"]))
+
+        # 2. Pharmacist dispenses with QR token -> prescribed_not_dispensed closes, dispensed_not_handed_over opens
+        r_disp = self.client.post(
+            "/api/medications/dispense",
+            headers=self._auth(pharm_tok),
+            json={"order_uid": order_uid, "quantity": "30 tablets"},
+        )
+        self.assertEqual(r_disp.status_code, 201)
+        disp_uid = r_disp.get_json()["dispense_uid"]
+
+        # 3. Handover confirmed -> dispensed_not_handed_over closes
+        r_ho = self.client.post(f"/api/medications/handover/{disp_uid}", headers=self._auth(pharm_tok), json={})
+        self.assertEqual(r_ho.status_code, 200)
+        ws2 = self.client.get("/api/medications/workspace", headers=self._auth(pharm_tok)).get_json()
+        still_open = [d for d in ws2["discrepancies"] if d["order_uid"] == order_uid and d["status"] == "open"]
+        self.assertEqual(still_open, [])
+
+    def test_mdt_signoff_pdf_consent_revocation_and_guide(self):
+        clin_tok = self._login("dr.chen")
+        rad_tok = self._login("rad.kumar")
+        coord_tok = self._login("coord.lin")
+
+        # Sign off study and decide MDT case for CHN02
+        r_sign = self.client.post(
+            "/api/studies/STD-CHN02-CT/signoff",
+            headers=self._auth(rad_tok),
+            json={"report": "8mm RUL GGO confirmed; recommend 3-month repeat CT."},
+        )
+        self.assertEqual(r_sign.status_code, 200)
+
+        mdt_ws = self.client.get("/api/mdt/workspace", headers=self._auth(clin_tok)).get_json()
+        case_uid = mdt_ws["mdt_cases"][0]["case_uid"]
+        r_mdt = self.client.post(
+            f"/api/mdt/{case_uid}/decide",
+            headers=self._auth(clin_tok),
+            json={"decision_note": "Multidisciplinary consensus: follow-up CT in 3 months."},
+        )
+        self.assertEqual(r_mdt.status_code, 200)
+
+        # Download 1-page Clinician Brief PDF
+        r_pdf = self.client.get("/api/patients/SGP01/one-pager.pdf", headers=self._auth(clin_tok))
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertEqual(r_pdf.mimetype, "application/pdf")
+        self.assertTrue(r_pdf.data.startswith(b"%PDF-"))
+
+        # Consent revocation deactivates linked MRNs and sync tokens
+        r_link = self.client.post(
+            "/api/patients/SGP01/identity-link",
+            headers=self._auth(coord_tok),
+            json={"system_type": "NRIC_HASH", "external_id": "S8899123Z"},
+        )
+        self.assertEqual(r_link.status_code, 200)
+        r_rev = self.client.post(
+            "/api/patients/SGP01/consent",
+            headers=self._auth(coord_tok),
+            json={"action": "revoke"},
+        )
+        self.assertEqual(r_rev.status_code, 200)
+        r_sync_after = self.client.post(
+            "/api/sync",
+            headers={"Authorization": f"Bearer {DEMO_SYNC_TOKEN}"},
+            json={"schema": "khai-sync-v2", "code": "SGP01", "device_id": "android-sgp01-001", "days": {"2026-12-05": {}}},
+        )
+        self.assertEqual(r_sync_after.status_code, 401)
+
+        # Grounded Guide medical refusal
+        r_g = self.client.post("/api/guide", json={"question": "What dose should I take to diagnose my illness?", "lang": "en"})
+        self.assertEqual(r_g.status_code, 200)
+        self.assertTrue(r_g.get_json()["refusal"])
+
+
+if __name__ == "__main__":
+    unittest.main()

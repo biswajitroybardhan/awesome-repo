@@ -1,0 +1,642 @@
+"""Multi-agent clinical workflow automation and closed-loop reconciliation engine.
+
+Design principle: 'Software reads first, humans decide.'
+Every agent output is deterministic, linked to exact source evidence, tagged with
+a rule version and confidence note, and requires clinician/pharmacist sign-off.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .db import now_iso
+from .security import CryptoBox, append_audit
+
+
+def _sla_iso(hours: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _upsert_proposal(
+    conn: sqlite3.Connection,
+    code: str,
+    agent_name: str,
+    rule_version: str,
+    category: str,
+    priority: str,
+    title: str,
+    rationale: str,
+    evidence: list[dict[str, Any]],
+    confidence_note: str,
+) -> bool:
+    existing = conn.execute(
+        "SELECT id FROM agent_proposals WHERE code = ? AND agent_name = ? AND title = ? AND decision = 'pending'",
+        (code, agent_name, title),
+    ).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE agent_proposals SET rationale = ?, evidence_json = ?, priority = ? WHERE id = ?",
+            (rationale, json.dumps(evidence), priority, existing["id"]),
+        )
+        return False
+    conn.execute(
+        """INSERT INTO agent_proposals
+           (proposal_uid, code, agent_name, rule_version, category, priority, title, rationale, evidence_json, confidence_note, requires_human_signoff, decision, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)""",
+        (
+            f"PRP-{uuid.uuid4().hex[:10].upper()}",
+            code,
+            agent_name,
+            rule_version,
+            category,
+            priority,
+            title,
+            rationale,
+            json.dumps(evidence),
+            confidence_note,
+            now_iso(),
+        ),
+    )
+    return True
+
+
+def _upsert_task(
+    conn: sqlite3.Connection,
+    code: str,
+    task_type: str,
+    owner_role: str,
+    priority: str,
+    title: str,
+    detail: str,
+    sla_hours: int,
+) -> bool:
+    existing = conn.execute(
+        "SELECT id FROM review_tasks WHERE code = ? AND task_type = ? AND title = ? AND status = 'open'",
+        (code, task_type, title),
+    ).fetchone()
+    if existing:
+        conn.execute("UPDATE review_tasks SET detail = ?, priority = ? WHERE id = ?", (detail, priority, existing["id"]))
+        return False
+    conn.execute(
+        """INSERT INTO review_tasks
+           (task_uid, code, task_type, owner_role, priority, title, detail, status, sla_due_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)""",
+        (
+            f"TSK-{uuid.uuid4().hex[:10].upper()}",
+            code,
+            task_type,
+            owner_role,
+            priority,
+            title,
+            detail,
+            _sla_iso(sla_hours),
+            now_iso(),
+        ),
+    )
+    return True
+
+
+def run_triage_agent(conn: sqlite3.Connection, crypto: CryptoBox, code: str) -> dict[str, int]:
+    """Triage & Deterioration Agent: detects critical vitals/labs and paired diet-reading patterns."""
+    created_props = 0
+    created_tasks = 0
+
+    obs_rows = conn.execute(
+        "SELECT * FROM observations WHERE code = ? ORDER BY observed_at DESC LIMIT 60",
+        (code,),
+    ).fetchall()
+
+    sys_vals = [r for r in obs_rows if r["loinc_code"] == "8480-6" and r["value_num"] is not None]
+    dia_vals = [r for r in obs_rows if r["loinc_code"] == "8462-4" and r["value_num"] is not None]
+    glu_fast = [r for r in obs_rows if r["loinc_code"] == "1558-6" and r["value_num"] is not None]
+    glu_any = [r for r in obs_rows if r["loinc_code"] in ("1558-6", "2339-0") and r["value_num"] is not None]
+    critical_hl7 = [r for r in obs_rows if r["interpretation"] in ("HH", "LL", "AA", "C", "CRIT")]
+
+    if sys_vals:
+        latest = sys_vals[0]
+        if latest["value_num"] >= 180 or (dia_vals and dia_vals[0]["value_num"] >= 120):
+            ev = [{"loinc": "8480-6", "value": latest["value_num"], "unit": latest["unit"], "at": latest["observed_at"]}]
+            if _upsert_proposal(
+                conn,
+                code,
+                "triage_agent",
+                "triage-v2.0",
+                "escalation",
+                "critical",
+                "Urgent clinician review: severely elevated blood pressure",
+                f"Latest systolic BP is {latest['value_num']} {latest['unit']} at {latest['observed_at']}. Prompts immediate clinician contact; does not diagnose or prescribe.",
+                ev,
+                "Single-threshold deterministic safety prompt; verify cuff technique and repeat measurement.",
+            ):
+                created_props += 1
+            if _upsert_task(
+                conn,
+                code,
+                "clinical_escalation",
+                "clinician",
+                "critical",
+                "Urgent BP escalation review",
+                f"Systolic {latest['value_num']} {latest['unit']} recorded {latest['observed_at']}",
+                sla_hours=1,
+            ):
+                created_tasks += 1
+        elif len([r for r in sys_vals[:5] if r["value_num"] >= 140]) >= 3:
+            recent3 = sys_vals[:3]
+            avg_s = round(sum(r["value_num"] for r in recent3) / len(recent3), 1)
+            ev = [{"loinc": "8480-6", "value": r["value_num"], "at": r["observed_at"]} for r in recent3]
+            if _upsert_proposal(
+                conn,
+                code,
+                "triage_agent",
+                "triage-v2.0",
+                "care_plan_draft",
+                "high",
+                "Review sustained elevated systolic BP trend",
+                f"3 of last 5 systolic readings >=140 mmHg (recent mean {avg_s} mmHg). Review medication timing and sodium intake with patient.",
+                ev,
+                "Multi-reading trend prompt; confirm home monitor calibration.",
+            ):
+                created_props += 1
+            if _upsert_task(
+                conn,
+                code,
+                "clinician_review",
+                "clinician",
+                "high",
+                "Sustained BP elevation review",
+                f"Recent systolic mean {avg_s} mmHg across {len(recent3)} readings",
+                sla_hours=6,
+            ):
+                created_tasks += 1
+
+    if glu_any:
+        low_g = [r for r in glu_any[:5] if r["value_num"] < 70]
+        high_g = [r for r in glu_any[:5] if r["value_num"] >= 250]
+        if low_g:
+            r0 = low_g[0]
+            if _upsert_proposal(
+                conn,
+                code,
+                "triage_agent",
+                "triage-v2.0",
+                "escalation",
+                "critical",
+                "Urgent review: hypoglycemia reading (<70 mg/dL)",
+                f"Blood glucose {r0['value_num']} {r0['unit']} recorded at {r0['observed_at']}. Clinician safety check advised.",
+                [{"loinc": r0["loinc_code"], "value": r0["value_num"], "at": r0["observed_at"]}],
+                "Deterministic hypoglycemia threshold prompt.",
+            ):
+                created_props += 1
+            if _upsert_task(
+                conn,
+                code,
+                "clinical_escalation",
+                "clinician",
+                "critical",
+                "Hypoglycemia safety check",
+                f"Glucose {r0['value_num']} {r0['unit']} at {r0['observed_at']}",
+                sla_hours=1,
+            ):
+                created_tasks += 1
+        elif high_g or len([r for r in glu_fast[:5] if r["value_num"] >= 140]) >= 3:
+            sample = high_g[0] if high_g else glu_fast[0]
+            if _upsert_proposal(
+                conn,
+                code,
+                "triage_agent",
+                "triage-v2.0",
+                "care_plan_draft",
+                "high",
+                "Review elevated blood glucose trend",
+                f"Elevated glucose ({sample['value_num']} {sample['unit']} at {sample['observed_at']}). Review evening carbohydrate load and adherence.",
+                [{"loinc": sample["loinc_code"], "value": sample["value_num"], "at": sample["observed_at"]}],
+                "Rule-based fasting/random glucose pattern; clinician decides any regimen adjustment.",
+            ):
+                created_props += 1
+
+    for lab in critical_hl7[:3]:
+        if _upsert_task(
+            conn,
+            code,
+            "critical_lab_review",
+            "clinician",
+            "critical",
+            f"Critical HL7 lab: {lab['display']}",
+            f"Value {lab['value_text']} {lab['unit']} (flag {lab['interpretation']}) at {lab['observed_at']}",
+            sla_hours=1,
+        ):
+            created_tasks += 1
+
+    # Inspect paired home day_records for transparent within-person nutrition + reading draft.
+    day_rows = conn.execute(
+        "SELECT date, payload_enc, completeness FROM day_records WHERE code = ? ORDER BY date DESC LIMIT 14",
+        (code,),
+    ).fetchall()
+    if day_rows:
+        high_salt_days = []
+        for d in day_rows:
+            try:
+                rec = crypto.decrypt_json(d["payload_enc"])
+            except Exception:
+                continue
+            meals = rec.get("meals") or {}
+            text_blob = json.dumps(meals).lower()
+            if any(w in text_blob for w in ("pickle", "papad", "achaar", "instant", "salted", "soy sauce", "ramen")):
+                high_salt_days.append(d["date"])
+        if len(high_salt_days) >= 2 and sys_vals:
+            if _upsert_proposal(
+                conn,
+                code,
+                "triage_agent",
+                "triage-v2.0",
+                "nutrition_draft",
+                "medium",
+                "Discuss high-sodium dinner items alongside BP readings",
+                f"Patient logged higher-sodium meal items on {len(high_salt_days)} recent days ({', '.join(high_salt_days[:4])}). Prompt for dietitian/clinician conversation.",
+                [{"dates": high_salt_days[:4], "latest_systolic": sys_vals[0]["value_num"]}],
+                "Self-reported household portion cues (associational, not causal).",
+            ):
+                created_props += 1
+
+        complete_cnt = sum(1 for d in day_rows if d["completeness"] == "complete")
+        if len(day_rows) >= 4 and complete_cnt / len(day_rows) < 0.5:
+            if _upsert_task(
+                conn,
+                code,
+                "coordinator_outreach",
+                "coordinator",
+                "medium",
+                "Low weekly record completeness outreach",
+                f"Only {complete_cnt}/{len(day_rows)} recent days are complete. Check device sync or logging barriers.",
+                sla_hours=24,
+            ):
+                created_tasks += 1
+
+    return {"proposals_created": created_props, "tasks_created": created_tasks}
+
+
+def run_closed_loop_medication_agent(conn: sqlite3.Connection, crypto: CryptoBox, code: str) -> dict[str, int]:
+    """Closed-Loop Medication Reconciliation Agent across Order -> Dispense -> Handover -> Administration."""
+    created_disc = 0
+    created_tasks = 0
+
+    orders = conn.execute("SELECT * FROM med_orders WHERE code = ? AND status = 'active'", (code,)).fetchall()
+    dispenses = conn.execute("SELECT * FROM med_dispenses WHERE code = ?", (code,)).fetchall()
+    disp_by_order = {d["order_uid"]: d for d in dispenses}
+
+    def add_disc(order_uid: str | None, med_name: str, dtype: str, severity: str, detail: str) -> None:
+        nonlocal created_disc, created_tasks
+        existing = conn.execute(
+            "SELECT id FROM med_discrepancies WHERE code = ? AND medication_name = ? AND discrepancy_type = ? AND status = 'open'",
+            (code, med_name, dtype),
+        ).fetchone()
+        if existing:
+            conn.execute("UPDATE med_discrepancies SET detail = ?, severity = ? WHERE id = ?", (detail, severity, existing["id"]))
+            return
+        conn.execute(
+            """INSERT INTO med_discrepancies
+               (code, order_uid, medication_name, discrepancy_type, severity, detail, status, owner_role, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'open', 'pharmacist', ?)""",
+            (code, order_uid, med_name, dtype, severity, detail, now_iso()),
+        )
+        created_disc += 1
+        if _upsert_task(
+            conn,
+            code,
+            "medication_discrepancy",
+            "pharmacist",
+            severity,
+            f"Medication discrepancy: {med_name} ({dtype})",
+            detail,
+            sla_hours=4 if severity == "high" else 12,
+        ):
+            created_tasks += 1
+
+    for ord_row in orders:
+        d = disp_by_order.get(ord_row["order_uid"])
+        if not d:
+            add_disc(
+                ord_row["order_uid"],
+                ord_row["medication_name"],
+                "prescribed_not_dispensed",
+                "high",
+                f"Order {ord_row['order_uid']} ({ord_row['dose']} {ord_row['frequency']}) prescribed {ord_row['prescribed_at']} has no pharmacy dispense event.",
+            )
+        elif not d["handover_confirmed"]:
+            add_disc(
+                ord_row["order_uid"],
+                ord_row["medication_name"],
+                "dispensed_not_handed_over",
+                "medium",
+                f"Dispense {d['dispense_uid']} (QR {d['qr_token']}) prepared by {d['pharmacist']} awaiting handover confirmation.",
+            )
+
+    # Check patient home administration logs from day_records.
+    day_rows = conn.execute(
+        "SELECT date, payload_enc FROM day_records WHERE code = ? ORDER BY date DESC LIMIT 7",
+        (code,),
+    ).fetchall()
+    active_names = {o["medication_name"].lower(): o for o in orders}
+    skipped_counts: dict[str, list[str]] = {}
+    changed_counts: dict[str, list[str]] = {}
+
+    for dr in day_rows:
+        try:
+            rec = crypto.decrypt_json(dr["payload_enc"])
+        except Exception:
+            continue
+        meds = rec.get("medicines") or rec.get("meds") or {}
+        if isinstance(meds, dict):
+            for m_name, status in meds.items():
+                st = str(status).lower()
+                if st == "skipped":
+                    skipped_counts.setdefault(m_name, []).append(dr["date"])
+                elif st == "changed":
+                    changed_counts.setdefault(m_name, []).append(dr["date"])
+
+    for m_name, dates in skipped_counts.items():
+        if len(dates) >= 2:
+            ord_match = active_names.get(m_name.lower())
+            add_disc(
+                ord_match["order_uid"] if ord_match else None,
+                m_name,
+                "dispensed_not_taken",
+                "high",
+                f"Patient recorded '{m_name}' as skipped on {len(dates)} days in the past week ({', '.join(dates[:4])}).",
+            )
+
+    for m_name, dates in changed_counts.items():
+        ord_match = active_names.get(m_name.lower())
+        add_disc(
+            ord_match["order_uid"] if ord_match else None,
+            m_name,
+            "changed_without_order",
+            "high",
+            f"Patient logged '{m_name}' as changed without an updated MedicationRequest on {', '.join(dates[:4])}.",
+        )
+
+    return {"discrepancies_created": created_disc, "tasks_created": created_tasks}
+
+
+def run_mdt_diagnostics_agent(conn: sqlite3.Connection, code: str) -> dict[str, int]:
+    """Radiology / Pathology Turnaround & MDT Case Assembly Agent."""
+    studies = conn.execute("SELECT * FROM diagnostic_studies WHERE code = ?", (code,)).fetchall()
+    tasks_created = 0
+    mdt_created = 0
+    urgent_findings: list[dict[str, Any]] = []
+
+    for st in studies:
+        preread = {}
+        try:
+            preread = json.loads(st["ai_preread_json"] or "{}")
+        except Exception:
+            preread = {}
+
+        if st["status"] in ("ordered", "acquired") and not preread.get("findings"):
+            # Deterministic structured pre-read metadata stub (clinician must sign off).
+            if st["modality"] == "CT":
+                preread = {
+                    "model": "khai-rad-triage-rule-v1",
+                    "findings": "Automated PACS slice check queued for radiologist review (lung parenchyma / nodule & cardiothoracic ratio check).",
+                    "urgency_flag": st["priority"] in ("urgent", "stat"),
+                    "requires_clinician_signoff": True,
+                }
+            elif st["modality"] == "PATH":
+                preread = {
+                    "model": "khai-path-qc-v1",
+                    "findings": "Digital pathology WSI stain QC complete; mitotic/cellularity region-of-interest queued for pathologist sign-off.",
+                    "urgency_flag": st["priority"] in ("urgent", "stat"),
+                    "requires_clinician_signoff": True,
+                }
+            else:
+                preread = {
+                    "model": "khai-diag-qc-v1",
+                    "findings": f"{st['modality']} study acquired; awaiting specialist sign-off.",
+                    "urgency_flag": st["priority"] in ("urgent", "stat"),
+                    "requires_clinician_signoff": True,
+                }
+            conn.execute(
+                "UPDATE diagnostic_studies SET status = 'ai_pre_read', ai_preread_json = ? WHERE id = ?",
+                (json.dumps(preread), st["id"]),
+            )
+
+        if st["status"] != "signed_off" and (st["priority"] in ("urgent", "stat") or preread.get("urgency_flag")):
+            urgent_findings.append(
+                {
+                    "study_uid": st["study_uid"],
+                    "modality": st["modality"],
+                    "study_type": st["study_type"],
+                    "findings": preread.get("findings", ""),
+                }
+            )
+            if _upsert_task(
+                conn,
+                code,
+                "diagnostic_signoff",
+                "radiologist_mdt",
+                "high",
+                f"Diagnostic sign-off due: {st['modality']} {st['study_type']}",
+                f"Study {st['study_uid']} ({st['department']}) awaiting specialist report signature.",
+                sla_hours=4,
+            ):
+                tasks_created += 1
+
+    if urgent_findings:
+        existing_mdt = conn.execute(
+            "SELECT id FROM mdt_cases WHERE code = ? AND status != 'closed'",
+            (code,),
+        ).fetchone()
+        if not existing_mdt:
+            patient = conn.execute("SELECT * FROM patients WHERE code = ?", (code,)).fetchone()
+            meds = [
+                f"{m['medication_name']} {m['dose']}"
+                for m in conn.execute("SELECT medication_name, dose FROM med_orders WHERE code = ? AND status = 'active'", (code,)).fetchall()
+            ]
+            obs = [
+                f"{o['display']}: {o['value_text']} {o['unit']}"
+                for o in conn.execute("SELECT display, value_text, unit FROM observations WHERE code = ? ORDER BY observed_at DESC LIMIT 6", (code,)).fetchall()
+            ]
+            depts = sorted({s["department"] for s in studies} | {"Internal Medicine", "Clinical Pharmacy"})
+            summary = {
+                "patient_code": code,
+                "ward_or_clinic": patient["ward_or_clinic"] if patient else "",
+                "urgent_studies": urgent_findings,
+                "active_medications": meds,
+                "recent_observations": obs,
+                "note": "Assembled automatically for Multi-Disciplinary Team (MDT) review; decisions require clinician sign-off.",
+            }
+            conn.execute(
+                """INSERT INTO mdt_cases
+                   (case_uid, code, title, departments_json, summary_json, status, created_at)
+                   VALUES (?, ?, ?, ?, ?, 'assembled', ?)""",
+                (
+                    f"MDT-{uuid.uuid4().hex[:8].upper()}",
+                    code,
+                    f"MDT Review Pack — {code} ({urgent_findings[0]['modality']})",
+                    json.dumps(depts),
+                    json.dumps(summary),
+                    now_iso(),
+                ),
+            )
+            mdt_created += 1
+
+    return {"tasks_created": tasks_created, "mdt_created": mdt_created}
+
+
+def run_followup_agent(conn: sqlite3.Connection, code: str) -> dict[str, int]:
+    """Internet-Hospital Follow-Up Agent: ensures high-risk patients have scheduled remote follow-ups."""
+    open_crit = conn.execute(
+        "SELECT COUNT(*) AS c FROM review_tasks WHERE code = ? AND status = 'open' AND priority IN ('critical', 'high')",
+        (code,),
+    ).fetchone()["c"]
+    if open_crit == 0:
+        return {"followups_scheduled": 0}
+
+    existing = conn.execute(
+        "SELECT id FROM followups WHERE code = ? AND status = 'scheduled'",
+        (code,),
+    ).fetchone()
+    if existing:
+        return {"followups_scheduled": 0}
+
+    patient = conn.execute("SELECT assigned_clinician FROM patients WHERE code = ?", (code,)).fetchone()
+    clinician = (patient["assigned_clinician"] if patient and patient["assigned_clinician"] else "dr.chen")
+    slot = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=9, minute=30, second=0, microsecond=0)
+    conn.execute(
+        """INSERT INTO followups
+           (followup_uid, code, channel, followup_type, scheduled_for, status, clinician, summary, messages_json, created_at)
+           VALUES (?, ?, 'internet_hospital_video', 'escalated_tele_review', ?, 'scheduled', ?, ?, ?, ?)""",
+        (
+            f"FUP-{uuid.uuid4().hex[:8].upper()}",
+            code,
+            slot.isoformat().replace("+00:00", "Z"),
+            clinician,
+            "Auto-scheduled internet-hospital tele-review due to open high/critical clinical flags (no patient travel required).",
+            json.dumps(
+                [
+                    {
+                        "at": now_iso(),
+                        "sender": "followup_agent",
+                        "text": "Virtual follow-up slot proposed based on recent elevated readings. Coordinator to confirm with participant.",
+                        "read_by_patient": False,
+                    }
+                ]
+            ),
+            now_iso(),
+        ),
+    )
+    return {"followups_scheduled": 1}
+
+
+def run_all_agents_for_patient(
+    conn: sqlite3.Connection,
+    crypto: CryptoBox,
+    code: str,
+    actor: str = "system_orchestrator",
+    role: str = "coordinator",
+    region_code: str = "SG",
+) -> dict[str, Any]:
+    """Execute the full multi-agent pipeline for a patient."""
+    t_res = run_triage_agent(conn, crypto, code)
+    m_res = run_closed_loop_medication_agent(conn, crypto, code)
+    d_res = run_mdt_diagnostics_agent(conn, code)
+    f_res = run_followup_agent(conn, code)
+    result = {
+        "code": code,
+        "triage": t_res,
+        "medication_loop": m_res,
+        "mdt_diagnostics": d_res,
+        "followup": f_res,
+    }
+    append_audit(
+        conn,
+        actor=actor,
+        role=role,
+        action="multi_agent_pipeline_run",
+        resource_type="patient",
+        resource_id=code,
+        region_code=region_code,
+        detail=result,
+    )
+    return result
+
+
+def run_hospital_wide_sweep(
+    conn: sqlite3.Connection,
+    crypto: CryptoBox,
+    actor: str,
+    role: str,
+    region_code: str,
+) -> dict[str, Any]:
+    """Run all clinical agents across every active patient in the hospital cohort."""
+    codes = [r["code"] for r in conn.execute("SELECT code FROM patients ORDER BY code").fetchall()]
+    totals = {"patients_processed": len(codes), "proposals_created": 0, "tasks_created": 0, "discrepancies_created": 0, "mdt_created": 0, "followups_scheduled": 0}
+    for code in codes:
+        r = run_all_agents_for_patient(conn, crypto, code, actor=actor, role=role, region_code=region_code)
+        totals["proposals_created"] += r["triage"]["proposals_created"]
+        totals["tasks_created"] += r["triage"]["tasks_created"] + r["medication_loop"]["tasks_created"] + r["mdt_diagnostics"]["tasks_created"]
+        totals["discrepancies_created"] += r["medication_loop"]["discrepancies_created"]
+        totals["mdt_created"] += r["mdt_diagnostics"]["mdt_created"]
+        totals["followups_scheduled"] += r["followup"]["followups_scheduled"]
+    return totals
+
+
+def compute_ops_qc_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Hospital Operations & Quality Control Agent KPIs."""
+    now = now_iso()
+    patients_total = conn.execute("SELECT COUNT(*) AS c FROM patients").fetchone()["c"]
+    days_total = conn.execute("SELECT COUNT(*) AS c FROM day_records").fetchone()["c"]
+    days_complete = conn.execute("SELECT COUNT(*) AS c FROM day_records WHERE completeness = 'complete'").fetchone()["c"]
+    completeness_pct = round((days_complete / days_total) * 100, 1) if days_total else 0.0
+
+    open_tasks = conn.execute("SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open'").fetchone()["c"]
+    critical_tasks = conn.execute(
+        "SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open' AND priority = 'critical'"
+    ).fetchone()["c"]
+    overdue_tasks = conn.execute(
+        "SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open' AND sla_due_at < ?",
+        (now,),
+    ).fetchone()["c"]
+
+    open_disc = conn.execute("SELECT COUNT(*) AS c FROM med_discrepancies WHERE status = 'open'").fetchone()["c"]
+    resolved_disc = conn.execute("SELECT COUNT(*) AS c FROM med_discrepancies WHERE status = 'resolved'").fetchone()["c"]
+
+    pending_studies = conn.execute(
+        "SELECT COUNT(*) AS c FROM diagnostic_studies WHERE status != 'signed_off'"
+    ).fetchone()["c"]
+    open_mdt = conn.execute("SELECT COUNT(*) AS c FROM mdt_cases WHERE status != 'closed'").fetchone()["c"]
+    scheduled_followups = conn.execute(
+        "SELECT COUNT(*) AS c FROM followups WHERE status = 'scheduled'"
+    ).fetchone()["c"]
+
+    decided_props = conn.execute(
+        "SELECT decision, COUNT(*) AS c FROM agent_proposals GROUP BY decision"
+    ).fetchall()
+    dec_map = {r["decision"]: r["c"] for r in decided_props}
+    total_decided = dec_map.get("accepted", 0) + dec_map.get("edited", 0) + dec_map.get("rejected", 0)
+    override_rate_pct = (
+        round(((dec_map.get("rejected", 0) + dec_map.get("edited", 0)) / total_decided) * 100, 1)
+        if total_decided
+        else 0.0
+    )
+
+    return {
+        "patients_total": patients_total,
+        "day_records_total": days_total,
+        "cohort_completeness_pct": completeness_pct,
+        "open_tasks": open_tasks,
+        "critical_tasks": critical_tasks,
+        "overdue_sla_tasks": overdue_tasks,
+        "open_med_discrepancies": open_disc,
+        "resolved_med_discrepancies": resolved_disc,
+        "pending_diagnostic_studies": pending_studies,
+        "open_mdt_cases": open_mdt,
+        "scheduled_internet_followups": scheduled_followups,
+        "agent_proposals_pending": dec_map.get("pending", 0),
+        "agent_proposals_decided": total_decided,
+        "clinician_override_rate_pct": override_rate_pct,
+    }

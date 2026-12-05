@@ -1,0 +1,285 @@
+"""SQLite WAL database layer for KHAI Hospital OS."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timezone
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def connect(db_path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=15, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS site_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT 'General Medicine',
+    password_hash TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS patients (
+    code TEXT PRIMARY KEY,
+    age_band TEXT NOT NULL,
+    sex TEXT NOT NULL DEFAULT 'unknown',
+    ward_or_clinic TEXT NOT NULL DEFAULT 'Outpatient Chronic Care',
+    region_code TEXT NOT NULL DEFAULT 'SG',
+    conditions_json TEXT NOT NULL DEFAULT '[]',
+    assigned_clinician TEXT,
+    risk_tier TEXT NOT NULL DEFAULT 'standard',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS identity_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    system_type TEXT NOT NULL,
+    external_id_enc BLOB NOT NULL,
+    external_id_last4 TEXT NOT NULL,
+    consent_id INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    linked_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_identity_code ON identity_links(code);
+
+CREATE TABLE IF NOT EXISTS consents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    region_code TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    consent_version TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'en',
+    status TEXT NOT NULL DEFAULT 'active',
+    granted_at TEXT NOT NULL,
+    revoked_at TEXT,
+    recorded_by TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_consents_code ON consents(code);
+
+CREATE TABLE IF NOT EXISTS sync_devices (
+    token_digest TEXT PRIMARY KEY,
+    token_id TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    consent_version TEXT NOT NULL,
+    consent_at TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS day_records (
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    payload_enc BLOB NOT NULL,
+    completeness TEXT NOT NULL DEFAULT 'partial',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (code, date)
+);
+CREATE INDEX IF NOT EXISTS idx_days_updated ON day_records(updated_at);
+
+CREATE TABLE IF NOT EXISTS observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    loinc_code TEXT NOT NULL,
+    display TEXT NOT NULL,
+    value_num REAL,
+    value_text TEXT,
+    unit TEXT NOT NULL DEFAULT '',
+    interpretation TEXT NOT NULL DEFAULT 'N',
+    observed_at TEXT NOT NULL,
+    raw_ref TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_obs_code_at ON observations(code, observed_at);
+
+CREATE TABLE IF NOT EXISTS diagnostic_studies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    study_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    modality TEXT NOT NULL,
+    study_type TEXT NOT NULL,
+    department TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ordered',
+    priority TEXT NOT NULL DEFAULT 'routine',
+    ordered_at TEXT NOT NULL,
+    acquired_at TEXT,
+    ai_preread_json TEXT NOT NULL DEFAULT '{}',
+    clinician_report TEXT NOT NULL DEFAULT '',
+    signed_by TEXT,
+    signed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_studies_code ON diagnostic_studies(code);
+
+CREATE TABLE IF NOT EXISTS mdt_cases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    departments_json TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'assembled',
+    chair_clinician TEXT,
+    decision_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS med_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    medication_name TEXT NOT NULL,
+    rxnorm_or_code TEXT NOT NULL DEFAULT '',
+    dose TEXT NOT NULL,
+    frequency TEXT NOT NULL,
+    prescriber TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    prescribed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_orders_code ON med_orders(code);
+
+CREATE TABLE IF NOT EXISTS med_dispenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dispense_uid TEXT NOT NULL UNIQUE,
+    order_uid TEXT NOT NULL REFERENCES med_orders(order_uid) ON DELETE CASCADE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    qr_token TEXT NOT NULL,
+    quantity TEXT NOT NULL,
+    pharmacist TEXT NOT NULL,
+    dispensed_at TEXT NOT NULL,
+    handover_confirmed INTEGER NOT NULL DEFAULT 0,
+    handover_at TEXT,
+    handover_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_dispenses_code ON med_dispenses(code);
+
+CREATE TABLE IF NOT EXISTS med_discrepancies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    order_uid TEXT,
+    medication_name TEXT NOT NULL,
+    discrepancy_type TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'medium',
+    detail TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    owner_role TEXT NOT NULL DEFAULT 'pharmacist',
+    resolution_note TEXT NOT NULL DEFAULT '',
+    resolved_by TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_disc_status ON med_discrepancies(status);
+
+CREATE TABLE IF NOT EXISTS agent_proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposal_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    agent_name TEXT NOT NULL,
+    rule_version TEXT NOT NULL,
+    category TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    title TEXT NOT NULL,
+    rationale TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    confidence_note TEXT NOT NULL,
+    requires_human_signoff INTEGER NOT NULL DEFAULT 1,
+    decision TEXT NOT NULL DEFAULT 'pending',
+    decision_note TEXT NOT NULL DEFAULT '',
+    decided_by TEXT,
+    decided_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prop_code ON agent_proposals(code);
+
+CREATE TABLE IF NOT EXISTS review_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    task_type TEXT NOT NULL,
+    owner_role TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    sla_due_at TEXT NOT NULL,
+    assigned_to TEXT,
+    resolved_by TEXT,
+    resolution_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON review_tasks(status);
+
+CREATE TABLE IF NOT EXISTS followups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    followup_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    channel TEXT NOT NULL,
+    followup_type TEXT NOT NULL,
+    scheduled_for TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'scheduled',
+    clinician TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_followups_code ON followups(code);
+
+CREATE TABLE IF NOT EXISTS hl7_inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_control_id TEXT NOT NULL,
+    message_type TEXT NOT NULL,
+    sending_app TEXT NOT NULL,
+    code TEXT,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    raw_enc BLOB NOT NULL,
+    received_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    region_code TEXT NOT NULL,
+    detail_json TEXT NOT NULL,
+    prev_hash TEXT NOT NULL,
+    entry_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
+"""
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA_SQL)
+    conn.commit()
