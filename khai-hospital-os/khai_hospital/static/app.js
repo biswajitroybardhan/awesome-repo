@@ -219,6 +219,17 @@
         <div class="small-txt">${h.summary}</div>
       </div>
     `).join('') || '<p class="muted">No HL7 messages ingested yet.</p>';
+
+    const pilot = await api('/api/pilot/metrics');
+    const pk = pilot.kpis;
+    const pt = pilot.pilot_targets;
+    $('pilot-kpi-strip').innerHTML = `
+      <strong>Completeness:</strong> ${pk.weekly_record_completeness_pct}% (target ≥${pt.completeness_target_pct}%) ·
+      <strong>Median Review Time:</strong> ${pk.median_time_to_review_hours}h (SLA ≤${pt.median_review_sla_hours}h) ·
+      <strong>Med Discrepancy Resolution:</strong> ${pk.medication_discrepancy_resolution_pct}% (${pk.medication_discrepancies_total} total, target ≥${pt.discrepancy_resolution_target_pct}%) ·
+      <strong>Remote Follow-ups:</strong> ${pk.internet_hospital_followups_total} scheduled (${pk.internet_hospital_followups_completed} completed) ·
+      <strong>Clinician Override Rate:</strong> ${pk.clinician_override_rate_pct}% (alert-fatigue limit &lt;${pt.override_rate_warning_threshold_pct}%)
+    `;
   }
 
   async function loadPatientDetail(code) {
@@ -807,6 +818,34 @@
       $('fhir-result').textContent = JSON.stringify(res, null, 2);
       $('fhir-result').classList.remove('hidden');
       showToast(`FHIR Bundle ingested for ${res.code}`);
+      await refreshAll();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-validate-rail').addEventListener('click', async () => {
+    try {
+      const reg = $('region-select').value || 'SG';
+      const res = await api(`/api/interop/validate-rail/${state.selectedPatient}?region=${encodeURIComponent(reg)}`);
+      $('fhir-result').textContent = JSON.stringify(res, null, 2);
+      $('fhir-result').classList.remove('hidden');
+      showToast(`Rail validation (${res.region_code}): ${res.valid ? 'VALID' : 'ISSUES FOUND'}`);
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-ingest-dicomweb').addEventListener('click', async () => {
+    try {
+      const sample = {
+        '0020000D': { vr: 'UI', Value: ['1.2.840.113619.2.55.3.604688119.969.20261206'] },
+        '00100020': { vr: 'LO', Value: [state.selectedPatient || 'CHN02'] },
+        '00080060': { vr: 'CS', Value: ['CT'] },
+        '00081030': { vr: 'LO', Value: ['Orthanc PACS Chest CT Follow-Up'] },
+        '00080020': { vr: 'DA', Value: ['20261206'] },
+        priority: 'urgent',
+      };
+      const res = await api('/api/dicomweb/studies', { method: 'POST', body: JSON.stringify(sample) });
+      $('dicomweb-result').textContent = JSON.stringify(res, null, 2);
+      $('dicomweb-result').classList.remove('hidden');
+      showToast(`DICOMweb study ingested for ${res.code}`);
       await refreshAll();
     } catch (e) { showToast(e.message); }
   });

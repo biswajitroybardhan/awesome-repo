@@ -34,7 +34,10 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
    - Generates a downloadable 1-page clinician brief PDF (`GET /api/patients/<code>/one-pager.pdf`).
    - Zero-hallucination deterministic Guide with hard medical-advice refusal and Web Speech API read-aloud.
 6. **B2B Monetisation Plans & Entitlement Engine (`khai_hospital/billing.py`)**
-   - 4 regionalized B2B tiers (`COMMUNITY_OPEN`, `CLINIC_PRO`, `HOSPITAL_ENTERPRISE`, `CLUSTER_NATIONAL`) across 6 currencies (`USD`, `SGD`, `AUD`, `CNY`, `INR`, `EUR`) plus integration add-ons, live quota/feature enforcement (`402 entitlement_required`), and an audited Purchase Order invoice ledger. See [`docs/MONETISATION_AND_GO_TO_MARKET.md`](docs/MONETISATION_AND_GO_TO_MARKET.md).
+   - 4 regionalized B2B tiers (`COMMUNITY_OPEN`, `CLINIC_PRO`, `HOSPITAL_ENTERPRISE`, `CLUSTER_NATIONAL`) across 6 currencies (`USD`, `SGD`, `AUD`, `CNY`, `INR`, `EUR`), integration add-ons, runtime quota/feature enforcement (`402 entitlement_required`), HMAC-SHA256 signed payment webhook settlement (`POST /api/billing/webhooks/payment`), and an audited Purchase Order invoice ledger.
+7. **Production Readiness, Interop & Pilot Kit**
+   - Multi-worker WSGI (`wsgi.py`, `waitress-serve`), non-root `Dockerfile` with `/readyz`, `deploy/nginx-tls.conf.example`, admin/backup CLI (`python -m khai_hospital.cli`), MLLP/GB18030 HL7 + `ACK`, DICOMweb PACS ingest (`POST /api/dicomweb/studies`), FHIR rail conformance validator, and live Pilot KPI telemetry (`GET /api/pilot/metrics`).
+   - Docs: [`MONETISATION_AND_GO_TO_MARKET.md`](docs/MONETISATION_AND_GO_TO_MARKET.md), [`PILOT_PLAYBOOK_AND_ROI.md`](docs/PILOT_PLAYBOOK_AND_ROI.md), [`B2B_MSA_DPA_SLA_TEMPLATE.md`](docs/B2B_MSA_DPA_SLA_TEMPLATE.md), [`PRODUCTION_DEPLOYMENT_CHECKLIST.md`](docs/PRODUCTION_DEPLOYMENT_CHECKLIST.md).
 
 ---
 

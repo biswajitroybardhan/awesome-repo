@@ -640,3 +640,47 @@ def compute_ops_qc_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
         "agent_proposals_decided": total_decided,
         "clinician_override_rate_pct": override_rate_pct,
     }
+
+
+def compute_pilot_outcome_report(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Compute the 5 concrete pilot evaluation KPIs for clinic/hospital leadership."""
+    m = compute_ops_qc_metrics(conn)
+    total_disc = m["open_med_discrepancies"] + m["resolved_med_discrepancies"]
+    disc_res_rate = round((m["resolved_med_discrepancies"] / total_disc) * 100, 1) if total_disc else 100.0
+
+    resolved_tasks = conn.execute(
+        "SELECT created_at, resolved_at FROM review_tasks WHERE status = 'resolved' AND resolved_at IS NOT NULL"
+    ).fetchall()
+    review_hours: list[float] = []
+    for r in resolved_tasks:
+        try:
+            t0 = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
+            t1 = datetime.fromisoformat(r["resolved_at"].replace("Z", "+00:00"))
+            review_hours.append(max(0.0, (t1 - t0).total_seconds() / 3600.0))
+        except Exception:
+            pass
+    review_hours.sort()
+    median_review_h = round(review_hours[len(review_hours) // 2], 2) if review_hours else 0.0
+
+    total_fu = conn.execute("SELECT COUNT(*) AS c FROM followups").fetchone()["c"]
+    completed_fu = conn.execute("SELECT COUNT(*) AS c FROM followups WHERE status = 'completed'").fetchone()["c"]
+
+    return {
+        "generated_at": now_iso(),
+        "cohort_size": m["patients_total"],
+        "kpis": {
+            "weekly_record_completeness_pct": m["cohort_completeness_pct"],
+            "median_time_to_review_hours": median_review_h,
+            "medication_discrepancies_total": total_disc,
+            "medication_discrepancy_resolution_pct": disc_res_rate,
+            "internet_hospital_followups_total": total_fu,
+            "internet_hospital_followups_completed": completed_fu,
+            "clinician_override_rate_pct": m["clinician_override_rate_pct"],
+        },
+        "pilot_targets": {
+            "completeness_target_pct": 70.0,
+            "median_review_sla_hours": 12.0,
+            "discrepancy_resolution_target_pct": 90.0,
+            "override_rate_warning_threshold_pct": 35.0,
+        },
+    }

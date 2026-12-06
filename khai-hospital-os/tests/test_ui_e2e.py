@@ -87,11 +87,16 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#nav-mdt")
             page.wait_for_selector("#studies-list .item-box")
 
-            # 6. HL7 v2 / FHIR R4 Workbench
+            # 6. HL7 v2 / FHIR R4 / DICOMweb Workbench
             page.click("#nav-interop")
             page.click("#btn-ingest-hl7")
             page.wait_for_selector("#hl7-result:not(.hidden)")
             self.assertIn("MRN9001", page.inner_text("#hl7-result"))
+            page.click("#btn-validate-rail")
+            page.wait_for_function("() => document.getElementById('fhir-result').textContent.includes('fhir_profile')")
+            page.click("#btn-ingest-dicomweb")
+            page.wait_for_selector("#dicomweb-result:not(.hidden)")
+            self.assertIn("study_uid", page.inner_text("#dicomweb-result"))
 
             # 7. Governance, Grounded Guide & Hash-Chain Audit
             page.click("#nav-gov")

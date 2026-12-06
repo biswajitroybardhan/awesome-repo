@@ -307,6 +307,16 @@ CREATE TABLE IF NOT EXISTS invoices (
     issued_at TEXT NOT NULL,
     paid_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS payment_events (
+    event_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    invoice_uid TEXT NOT NULL,
+    status TEXT NOT NULL,
+    amount REAL NOT NULL,
+    currency TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
 """
 
 

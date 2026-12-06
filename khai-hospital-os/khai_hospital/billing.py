@@ -7,6 +7,8 @@ from selling patient health records or displaying advertising.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import sqlite3
 import uuid
@@ -338,3 +340,67 @@ def get_billing_workspace(conn: sqlite3.Connection, region_code: str, annual: bo
         "invoices": invoices,
         "ethical_policy": "B2B hospital/clinic SaaS licensing & integration SLAs only — zero sale of patient data, zero advertising.",
     }
+
+
+def sign_webhook_payload(raw_body: bytes, secret: str) -> str:
+    """Compute HMAC-SHA256 signature for payment webhook verification."""
+    return hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+
+def verify_webhook_signature(raw_body: bytes, header_sig: str, secret: str) -> bool:
+    if not header_sig or not secret:
+        return False
+    expected = sign_webhook_payload(raw_body, secret)
+    provided = header_sig.strip()
+    if provided.startswith("sha256="):
+        provided = provided[7:]
+    return hmac.compare_digest(expected, provided)
+
+
+def process_payment_webhook(
+    conn: sqlite3.Connection,
+    raw_body: bytes,
+    signature: str,
+    webhook_secret: str,
+) -> dict[str, Any]:
+    """Verify HMAC signature, deduplicate event_id, settle invoice, and activate subscription."""
+    if not verify_webhook_signature(raw_body, signature, webhook_secret):
+        raise PermissionError("Invalid webhook signature")
+
+    payload = json.loads(raw_body.decode("utf-8"))
+    event_id = str(payload.get("event_id") or "").strip()
+    invoice_uid = str(payload.get("invoice_uid") or "").strip()
+    provider = str(payload.get("provider") or "stripe_or_razorpay").strip()
+    event_type = str(payload.get("event_type") or "payment.succeeded").strip()
+    if not event_id or not invoice_uid:
+        raise ValueError("event_id and invoice_uid are required")
+
+    dup = conn.execute("SELECT event_id, status FROM payment_events WHERE event_id = ?", (event_id,)).fetchone()
+    if dup:
+        return {"ok": True, "idempotent_replay": True, "event_id": event_id, "invoice_uid": invoice_uid}
+
+    inv = conn.execute("SELECT * FROM invoices WHERE invoice_uid = ?", (invoice_uid,)).fetchone()
+    if not inv:
+        raise KeyError(f"Invoice {invoice_uid} not found")
+
+    ts = now_iso()
+    conn.execute(
+        """INSERT INTO payment_events (event_id, provider, invoice_uid, status, amount, currency, received_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (event_id, provider, invoice_uid, event_type, inv["amount"], inv["currency"], ts),
+    )
+
+    if event_type in ("payment.succeeded", "invoice.paid"):
+        conn.execute("UPDATE invoices SET status = 'paid', paid_at = ? WHERE invoice_uid = ?", (ts, invoice_uid))
+        conn.execute("UPDATE subscriptions SET status = 'active_paid', updated_at = ? WHERE sub_uid = ?", (ts, inv["sub_uid"]))
+        append_audit(
+            conn,
+            actor=f"webhook:{provider}",
+            role="billing_gateway",
+            action="invoice_settled_webhook",
+            resource_type="invoice",
+            resource_id=invoice_uid,
+            region_code="GLOBAL",
+            detail={"event_id": event_id, "amount": inv["amount"], "currency": inv["currency"]},
+        )
+    return {"ok": True, "idempotent_replay": False, "event_id": event_id, "invoice_uid": invoice_uid, "status": "paid"}

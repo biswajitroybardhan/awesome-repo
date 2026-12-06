@@ -1,0 +1,30 @@
+# Production Deployment & External Sign-Off Checklist
+
+## A. Server & Container Deployment (Automated Here)
+
+1. Generate strong secrets and configure `.env`:
+   ```powershell
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+   Set `KHAI_ENV=production`, `KHAI_SEED_DEMO=0`, `KHAI_DATA_KEY`, `KHAI_JWT_SECRET`, and `KHAI_PAYMENT_WEBHOOK_SECRET`.
+2. Provision the initial production administrator:
+   ```powershell
+   python -m khai_hospital.cli create-admin --username hosp.admin --password "<12+ char strong password>"
+   ```
+3. Run via Docker (`Dockerfile` uses non-root user + `waitress-serve` + `/readyz` healthcheck) behind `deploy/nginx-tls.conf.example` with HTTPS/TLS 1.2+.
+4. Schedule daily WAL-safe encrypted database snapshots:
+   ```powershell
+   python -m khai_hospital.cli backup-db --output /backups/khai-$(date +%F).db
+   ```
+5. Connect Mirth Connect / Rhapsody to `POST /api/hl7/ingest` (accepts raw MLLP + UTF-8/GB18030 and returns standard HL7 `ACK`) and Orthanc/PACS to `POST /api/dicomweb/studies`.
+6. Point Stripe/Razorpay/PayNow webhooks to `POST /api/billing/webhooks/payment` signed with `X-Khai-Signature` (HMAC-SHA256).
+
+## B. External Real-World Actions Required From Your Team / Partners
+
+These cannot be automated in source code and must be completed before onboarding real patients:
+- **Live Hosting, Domain & Monitored Mailboxes:** Provision VPS/cloud VPC in the customer's legal jurisdiction, configure DNS + TLS certs, and monitor `privacy@` / `security@`.
+- **Payment Merchant Accounts:** Configure real Stripe / Razorpay / PayNow merchant keys and bank settlement accounts.
+- **Third-Party Penetration Test & Signed DPIA:** Execute an independent security audit and sign the DPIA per hospital deployment.
+- **Native-Speaker Clinical Translation QA:** Have native-speaking clinicians verify consent and medical strings for all draft locales (`zh-SG`, `ms`, `ta`, `ar`, `fr`, `de`, `ja`, `ko`, `id`, and Android draft locales).
+- **Physical Android Device & Play Store Release:** Run hardware QA, sign `khai-tracker-android` with a production upload key, and submit Google Play Health App + Data Safety declarations.
+- **Regulatory Assessment & Signed Pilot Contract:** Confirm local SaMD status (NMPA / HSA / TGA / CDSCO / EU MDR / FDA) and execute the MSA/DPA with your first pilot clinic.

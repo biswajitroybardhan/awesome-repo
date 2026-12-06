@@ -13,6 +13,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, gen
 
 from .agents import (
     compute_ops_qc_metrics,
+    compute_pilot_outcome_report,
     run_all_agents_for_patient,
     run_closed_loop_medication_agent,
     run_hospital_wide_sweep,
@@ -22,6 +23,7 @@ from .billing import (
     check_entitlement,
     ensure_default_subscription,
     get_billing_workspace,
+    process_payment_webhook,
     switch_subscription,
 )
 from .config import load_config
@@ -29,16 +31,21 @@ from .db import connect, init_db, now_iso
 from .i18n import get_i18n_bundle
 from .interoperability import (
     build_fhir_everything,
+    decode_hl7_bytes,
+    ingest_dicomweb_study,
     ingest_fhir_bundle,
     ingest_khai_sync_v2,
     parse_and_ingest_hl7,
+    validate_fhir_rail,
 )
 from .regions import get_region, list_regions
 from .reports import answer_grounded_guide, generate_clinician_one_pager_pdf
 from .security import (
+    ROLES,
     CryptoBox,
     append_audit,
     authenticate_sync_device,
+    hash_password,
     issue_jwt,
     require_roles,
     sha256_hex,
@@ -108,11 +115,22 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 "status": "ok",
                 "app": cfg["APP_NAME"],
                 "version": cfg["VERSION"],
+                "env": cfg["ENV"],
                 "owner": cfg["OWNER"],
                 "active_region": reg,
                 "data_key_source": cfg["DATA_KEY_SOURCE"],
             }
         )
+
+    @app.get("/readyz")
+    def readyz():
+        try:
+            g.db.execute("SELECT 1").fetchone()
+            token = g.crypto.encrypt_text("probe")
+            assert g.crypto.decrypt_text(token) == "probe"
+            return jsonify({"ready": True, "env": cfg["ENV"]})
+        except Exception as exc:
+            return jsonify({"ready": False, "error": str(exc)}), 503
 
     @app.get("/metrics")
     def metrics():
@@ -171,6 +189,81 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         )
         g.db.commit()
         return jsonify({"token": token, "user": user_dict})
+
+    @app.post("/api/auth/change-password")
+    @require_roles()
+    def change_password():
+        body = request.get_json(silent=True) or {}
+        cur_pw = body.get("current_password") or ""
+        new_pw = body.get("new_password") or ""
+        if len(new_pw) < 12:
+            return jsonify({"error": "weak_password", "message": "New password must be at least 12 characters"}), 400
+        row = g.db.execute("SELECT password_hash FROM users WHERE username = ?", (g.user["username"],)).fetchone()
+        if not row or not verify_password(cur_pw, row["password_hash"]):
+            return jsonify({"error": "invalid_credentials", "message": "Current password is incorrect"}), 401
+        g.db.execute("UPDATE users SET password_hash = ? WHERE username = ?", (hash_password(new_pw), g.user["username"]))
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="password_rotated",
+            resource_type="user",
+            resource_id=g.user["username"],
+            region_code=active_region_code(g.db),
+        )
+        g.db.commit()
+        return jsonify({"ok": True})
+
+    @app.get("/api/admin/users")
+    @require_roles("admin")
+    def list_users():
+        rows = [
+            dict(r)
+            for r in g.db.execute(
+                "SELECT username, display_name, role, department, active, created_at FROM users ORDER BY username ASC"
+            ).fetchall()
+        ]
+        return jsonify({"users": rows})
+
+    @app.post("/api/admin/users")
+    @require_roles("admin")
+    def upsert_user():
+        body = request.get_json(silent=True) or {}
+        uname = (body.get("username") or "").strip()
+        dname = (body.get("display_name") or "").strip()
+        role = (body.get("role") or "").strip()
+        dept = (body.get("department") or "General Medicine").strip()
+        pw = body.get("password") or ""
+        if not uname or not dname or role not in ROLES or len(pw) < 12:
+            return (
+                jsonify(
+                    {
+                        "error": "invalid_user",
+                        "message": f"username, display_name, valid role {sorted(ROLES)}, and 12+ char password required",
+                    }
+                ),
+                400,
+            )
+        g.db.execute(
+            """INSERT INTO users (username, display_name, role, department, password_hash, active, created_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?)
+               ON CONFLICT(username) DO UPDATE SET
+               display_name = excluded.display_name, role = excluded.role,
+               department = excluded.department, password_hash = excluded.password_hash, active = 1""",
+            (uname, dname, role, dept, hash_password(pw), now_iso()),
+        )
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="staff_account_provisioned",
+            resource_type="user",
+            resource_id=uname,
+            region_code=active_region_code(g.db),
+            detail={"assigned_role": role, "department": dept},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "username": uname, "role": role}), 201
 
     @app.post("/api/site/region")
     @require_roles("admin", "coordinator")
@@ -809,8 +902,11 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         allowed, reason = check_entitlement(g.db, feature="hl7_bridge")
         if not allowed:
             return jsonify({"error": "entitlement_required", "message": reason}), 402
-        body = request.get_json(silent=True) or {}
-        raw_hl7 = body.get("message") or ""
+        if request.is_json:
+            body = request.get_json(silent=True) or {}
+            raw_hl7 = decode_hl7_bytes(body.get("message") or "")
+        else:
+            raw_hl7 = decode_hl7_bytes(request.get_data())
         reg = active_region_code(g.db)
         try:
             res = parse_and_ingest_hl7(g.db, g.crypto, raw_hl7, actor=g.user["username"], role=g.user["role"], region_code=reg)
@@ -820,6 +916,39 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         g.db.commit()
         res["agents"] = agent_res
         return jsonify(res), 201
+
+    @app.post("/api/dicomweb/studies")
+    @require_roles("admin", "radiologist_mdt", "clinician")
+    def dicomweb_ingest():
+        allowed, reason = check_entitlement(g.db, feature="mdt_orchestrator")
+        if not allowed:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
+        payload = request.get_json(silent=True) or {}
+        reg = active_region_code(g.db)
+        try:
+            res = ingest_dicomweb_study(g.db, payload, actor=g.user["username"], role=g.user["role"], region_code=reg)
+        except ValueError as exc:
+            return jsonify({"error": "invalid_dicomweb", "message": str(exc)}), 400
+        agent_res = run_all_agents_for_patient(g.db, g.crypto, res["code"], actor=g.user["username"], role=g.user["role"], region_code=reg)
+        g.db.commit()
+        res["agents"] = agent_res
+        return jsonify(res), 201
+
+    @app.get("/api/interop/validate-rail/<code>")
+    @require_roles()
+    def validate_patient_rail(code: str):
+        code = code.upper()
+        reg = (request.args.get("region") or active_region_code(g.db)).strip().upper()
+        try:
+            bundle = build_fhir_everything(g.db, code)
+        except KeyError:
+            return jsonify({"error": "not_found"}), 404
+        return jsonify(validate_fhir_rail(bundle, reg))
+
+    @app.get("/api/pilot/metrics")
+    @require_roles()
+    def pilot_metrics():
+        return jsonify(compute_pilot_outcome_report(g.db))
 
     @app.post("/fhir/Bundle")
     @require_roles("admin", "coordinator", "clinician")
@@ -973,5 +1102,20 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         )
         g.db.commit()
         return jsonify({"ok": True, "invoice_uid": invoice_uid, "status": "paid"})
+
+    @app.post("/api/billing/webhooks/payment")
+    def billing_payment_webhook():
+        sig = request.headers.get("X-Khai-Signature", "")
+        raw_body = request.get_data()
+        try:
+            res = process_payment_webhook(g.db, raw_body, sig, cfg["PAYMENT_WEBHOOK_SECRET"])
+        except PermissionError as exc:
+            return jsonify({"error": "invalid_signature", "message": str(exc)}), 401
+        except KeyError as exc:
+            return jsonify({"error": "not_found", "message": str(exc)}), 404
+        except (ValueError, Exception) as exc:
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
+        g.db.commit()
+        return jsonify(res)
 
     return app

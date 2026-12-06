@@ -94,6 +94,13 @@
         </div>
 
         <div class="kpi-grid" id="kpi-grid"></div>
+        <section class="card" style="margin-bottom:16px">
+          <div class="item-head">
+            <h3>90-Day Pilot Outcome &amp; Safety Telemetry</h3>
+            <span class="badge ok">Live Evaluation KPIs</span>
+          </div>
+          <div id="pilot-kpi-strip" class="small-txt" style="margin-top:8px">Loading pilot metrics...</div>
+        </section>
 
         <div class="split-2">
           <section class="card">
@@ -224,14 +231,21 @@
           </section>
 
           <section class="card">
-            <h3>Greenfield FHIR R4 Bundle Ingestion</h3>
+            <h3>Greenfield FHIR R4 Bundle Ingestion &amp; Rail Conformance</h3>
             <p class="muted">Push a FHIR R4 Bundle (Patient, Observation, MedicationRequest, DiagnosticReport, Consent).</p>
             <textarea id="fhir-input" rows="8"></textarea>
             <div class="actions-row" style="margin-top:8px">
               <button type="button" class="btn primary small" id="btn-ingest-fhir">Ingest FHIR R4 Bundle</button>
               <button type="button" class="btn ghost small" id="btn-sample-fhir">Load AU Core Sample Bundle</button>
+              <button type="button" class="btn ghost small" id="btn-validate-rail">Validate Active Rail ($everything)</button>
             </div>
             <div id="fhir-result" class="code-box hidden"></div>
+            <hr>
+            <h4>DICOMweb / Orthanc PACS Study Ingest</h4>
+            <div class="actions-row">
+              <button type="button" class="btn primary small" id="btn-ingest-dicomweb">Ingest Sample Orthanc CT Study</button>
+            </div>
+            <div id="dicomweb-result" class="code-box hidden"></div>
           </section>
         </div>
       </section>

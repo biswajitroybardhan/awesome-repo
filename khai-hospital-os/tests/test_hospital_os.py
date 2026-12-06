@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -9,6 +10,8 @@ import unittest
 from cryptography.fernet import Fernet
 
 from khai_hospital import create_app
+from khai_hospital.billing import sign_webhook_payload
+from khai_hospital.config import load_config
 from khai_hospital.db import connect
 from khai_hospital.seed import DEFAULT_STAFF_PASSWORD, DEMO_SYNC_TOKEN
 
@@ -23,6 +26,7 @@ class HospitalOSTestCase(unittest.TestCase):
                 "DB_PATH": self.db_path,
                 "DATA_KEY": Fernet.generate_key().decode("ascii"),
                 "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
                 "DEFAULT_REGION": "SG",
                 "SEED_DEMO": True,
             }
@@ -309,6 +313,112 @@ class HospitalOSTestCase(unittest.TestCase):
 
         # Audit chain remains cryptographically intact after billing events
         self.assertTrue(self.client.get("/api/audit/verify", headers=self._auth(admin_tok)).get_json()["valid"])
+
+    def test_production_guards_webhooks_dicomweb_mllp_cjk_and_pilot_metrics(self):
+        # 1. Production mode refuses missing keys
+        with self.assertRaises(RuntimeError):
+            load_config({"ENV": "production", "DATA_DIR": self.tmpdir.name})
+
+        # 2. Readiness probe & Pilot KPIs
+        self.assertEqual(self.client.get("/readyz").status_code, 200)
+        admin_tok = self._login("admin")
+        clin_tok = self._login("dr.chen")
+
+        pilot = self.client.get("/api/pilot/metrics", headers=self._auth(clin_tok)).get_json()
+        self.assertIn("weekly_record_completeness_pct", pilot["kpis"])
+
+        # 3. Admin creates a new clinician & clinician rotates password
+        r_usr = self.client.post(
+            "/api/admin/users",
+            headers=self._auth(admin_tok),
+            json={
+                "username": "dr.tan",
+                "display_name": "Dr. Tan SG",
+                "role": "clinician",
+                "department": "Endocrinology",
+                "password": "StrongHospitalPassword#2026",
+            },
+        )
+        self.assertEqual(r_usr.status_code, 201)
+        r_rot = self.client.post(
+            "/api/auth/change-password",
+            headers=self._auth(self._login("dr.chen")),
+            json={"current_password": DEFAULT_STAFF_PASSWORD, "new_password": "RotatedStrongPass#2026"},
+        )
+        self.assertEqual(r_rot.status_code, 200)
+
+        # 4. Signed Payment Webhook settles an issued PO invoice and rejects bad signatures / deduplicates replays
+        sub = self.client.post(
+            "/api/billing/subscribe",
+            headers=self._auth(admin_tok),
+            json={"plan_code": "CLINIC_PRO", "billing_cycle": "monthly", "region_code": "SG"},
+        ).get_json()
+        inv_uid = sub["invoice_uid"]
+        hook_body = json.dumps(
+            {"event_id": "evt_pay_001", "provider": "stripe", "event_type": "payment.succeeded", "invoice_uid": inv_uid}
+        ).encode("utf-8")
+
+        r_bad_sig = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=hook_body,
+            headers={"Content-Type": "application/json", "X-Khai-Signature": "deadbeef"},
+        )
+        self.assertEqual(r_bad_sig.status_code, 401)
+
+        sig = sign_webhook_payload(hook_body, "test-webhook-secret-32-bytes")
+        r_ok = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=hook_body,
+            headers={"Content-Type": "application/json", "X-Khai-Signature": f"sha256={sig}"},
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertFalse(r_ok.get_json()["idempotent_replay"])
+
+        r_replay = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=hook_body,
+            headers={"Content-Type": "application/json", "X-Khai-Signature": sig},
+        )
+        self.assertEqual(r_replay.status_code, 200)
+        self.assertTrue(r_replay.get_json()["idempotent_replay"])
+
+        # 5. Raw MLLP + GB18030 CJK HL7 ingestion returns valid HL7 ACK
+        # Re-upgrade first since CLINIC_PRO has hl7_bridge=True, let's verify HL7 + ACK
+        hl7_gb = (
+            "\x0b"
+            "MSH|^~\\&|ZHONGSHAN_HIS|WARD_CN|KHAI_OS|CORE|202612061200||ORU^R01|CN888|P|2.5\r"
+            "PID|1||CN888^^^HIS||张^伟||19650101|M\r"
+            "OBX|1|NM|8480-6^收缩压||165|mm[Hg]|90-140|H|||F|||202612061150\x1c\r"
+        ).encode("gb18030")
+        r_hl7 = self.client.post(
+            "/api/hl7/ingest",
+            data=hl7_gb,
+            headers={**self._auth(admin_tok), "Content-Type": "application/hl7-v2"},
+        )
+        self.assertEqual(r_hl7.status_code, 201, r_hl7.get_data(as_text=True))
+        self.assertIn("MSA|AA|CN888|Accepted", r_hl7.get_json()["hl7_ack"])
+
+        # 6. Upgrade to HOSPITAL_ENTERPRISE -> DICOMweb PACS ingest + FHIR Rail Validator
+        self.client.post(
+            "/api/billing/subscribe",
+            headers=self._auth(admin_tok),
+            json={"plan_code": "HOSPITAL_ENTERPRISE", "billing_cycle": "monthly", "region_code": "AU"},
+        )
+        r_dcm = self.client.post(
+            "/api/dicomweb/studies",
+            headers=self._auth(admin_tok),
+            json={
+                "0020000D": {"vr": "UI", "Value": ["1.2.840.9999.2026"]},
+                "00100020": {"vr": "LO", "Value": ["AUS03"]},
+                "00080060": {"vr": "CS", "Value": ["CT"]},
+                "00081030": {"vr": "LO", "Value": ["Abdominal CT"]},
+            },
+        )
+        self.assertEqual(r_dcm.status_code, 201)
+
+        r_rail = self.client.get("/api/interop/validate-rail/SGP01?region=AU", headers=self._auth(admin_tok))
+        self.assertEqual(r_rail.status_code, 200)
+        self.assertTrue(r_rail.get_json()["valid"])
 
 
 if __name__ == "__main__":

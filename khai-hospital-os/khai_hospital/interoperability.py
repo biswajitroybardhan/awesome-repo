@@ -27,6 +27,30 @@ LOINC_MAP = {
 }
 
 
+def decode_hl7_bytes(raw: bytes | str) -> str:
+    """Decode MLLP-framed or plain HL7 bytes supporting UTF-8, GB18030 (CN), and Latin-1."""
+    if isinstance(raw, bytes):
+        raw = raw.lstrip(b"\x0b").rstrip(b"\x1c\r\n")
+        for enc in ("utf-8", "gb18030", "latin-1"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
+    return raw.lstrip("\x0b").rstrip("\x1c\r\n")
+
+
+def build_hl7_ack(control_id: str, receiving_app: str = "LEGACY_HIS", ack_code: str = "AA", text: str = "Accepted") -> str:
+    """Build a standard HL7 v2 ACK message for Mirth Connect / Rhapsody interface engines."""
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    return "\r".join(
+        [
+            f"MSH|^~\\&|KHAI_OS|CENTRAL|{receiving_app}|HIS|{ts}||ACK|{control_id}|P|2.5",
+            f"MSA|{ack_code}|{control_id}|{text}",
+        ]
+    )
+
+
 def _hl7_ts_to_iso(raw: str) -> str:
     digits = re.sub(r"\D", "", raw or "")
     if len(digits) >= 14:
@@ -242,6 +266,7 @@ def parse_and_ingest_hl7(
         "observations_ingested": created_obs,
         "orders_ingested": created_orders,
         "studies_ingested": created_studies,
+        "hl7_ack": build_hl7_ack(control_id, receiving_app=sending_app),
     }
 
 
@@ -602,4 +627,102 @@ def build_fhir_everything(conn: sqlite3.Connection, code: str) -> dict[str, Any]
         "total": len(entries),
         "meta": {"tag": [{"system": "https://khai.hospital/region", "code": region["code"], "display": region["fhir_profile"]}]},
         "entry": entries,
+    }
+
+
+def _dicom_val(obj: dict[str, Any], tag: str, fallback_key: str, default: str = "") -> str:
+    if fallback_key in obj and obj[fallback_key]:
+        return str(obj[fallback_key]).strip()
+    entry = obj.get(tag)
+    if isinstance(entry, dict):
+        vals = entry.get("Value") or []
+        if vals:
+            v = vals[0]
+            if isinstance(v, dict):
+                return str(v.get("Alphabetic") or "").strip()
+            return str(v).strip()
+    return default
+
+
+def ingest_dicomweb_study(
+    conn: sqlite3.Connection,
+    payload: dict[str, Any],
+    actor: str,
+    role: str,
+    region_code: str,
+) -> dict[str, Any]:
+    """Ingest DICOMweb QIDO-RS / Orthanc PACS JSON metadata into diagnostic_studies."""
+    study_uid = _dicom_val(payload, "0020000D", "study_uid") or f"STD-{uuid.uuid4().hex[:10].upper()}"
+    raw_pid = _dicom_val(payload, "00100020", "patient_code")
+    code = re.sub(r"[^A-Z0-9_-]", "", raw_pid.upper())[:16]
+    if not code or len(code) < 3:
+        raise ValueError("DICOMweb PatientID (00100020) or patient_code (3-16 chars) is required")
+
+    modality = _dicom_val(payload, "00080060", "modality", "CT").upper()
+    study_type = _dicom_val(payload, "00081030", "study_type", f"{modality} PACS Study")
+    priority = str(payload.get("priority") or "urgent").lower()
+    dept = "Pathology" if modality in ("SM", "PATH") else "Radiology"
+    study_date = _dicom_val(payload, "00080020", "study_date")
+    ordered_at = _hl7_ts_to_iso(study_date) if study_date else now_iso()
+
+    _ensure_patient(conn, code, region_code, ward_or_clinic=f"{dept} PACS Feed")
+    conn.execute(
+        """INSERT INTO diagnostic_studies
+           (study_uid, code, modality, study_type, department, status, priority, ordered_at, acquired_at, ai_preread_json)
+           VALUES (?, ?, ?, ?, ?, 'acquired', ?, ?, ?, ?)
+           ON CONFLICT(study_uid) DO UPDATE SET acquired_at = excluded.acquired_at""",
+        (
+            study_uid,
+            code,
+            "PATH" if modality == "SM" else modality,
+            study_type,
+            dept,
+            priority,
+            ordered_at,
+            now_iso(),
+            json.dumps({"source": "dicomweb_pacs", "dicom_study_uid": study_uid}),
+        ),
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        role=role,
+        action="dicomweb_study_ingested",
+        resource_type="diagnostic_study",
+        resource_id=study_uid,
+        region_code=region_code,
+        detail={"code": code, "modality": modality, "study_type": study_type},
+    )
+    return {"ok": True, "code": code, "study_uid": study_uid, "modality": modality, "study_type": study_type}
+
+
+def validate_fhir_rail(bundle: dict[str, Any], region_code: str) -> dict[str, Any]:
+    """Run structural conformance checks on a FHIR R4 Bundle for target national rails."""
+    reg = get_region(region_code)
+    entries = bundle.get("entry") or []
+    rtypes = [((e.get("resource") or {}).get("resourceType")) for e in entries]
+    checks = {
+        "is_bundle": bundle.get("resourceType") == "Bundle",
+        "has_patient": "Patient" in rtypes,
+        "has_consent": "Consent" in rtypes,
+        "has_provenance": "Provenance" in rtypes,
+        "observations_use_loinc_and_ucum": True,
+    }
+    for e in entries:
+        res = e.get("resource") or {}
+        if res.get("resourceType") == "Observation":
+            codings = (res.get("code") or {}).get("coding") or []
+            if not any(c.get("system") == "http://loinc.org" and c.get("code") for c in codings):
+                checks["observations_use_loinc_and_ucum"] = False
+            vq = res.get("valueQuantity")
+            if vq and vq.get("system") != "http://unitsofmeasure.org":
+                checks["observations_use_loinc_and_ucum"] = False
+
+    passed = all(checks.values())
+    return {
+        "valid": passed,
+        "region_code": reg["code"],
+        "fhir_profile": reg["fhir_profile"],
+        "resource_count": len(entries),
+        "checks": checks,
     }
