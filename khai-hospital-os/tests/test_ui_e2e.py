@@ -55,6 +55,24 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}") if res.status >= 400 else None)
 
             page.goto(f"http://127.0.0.1:{self.port}/", wait_until="networkidle")
+
+            # 0. Public Consumer Storefront Purchase Flow (no login required)
+            page.wait_for_selector("#store-plans-grid .plan-card")
+            self.assertEqual(page.locator("#store-plans-grid .plan-card").count(), 3)
+            page.select_option("#store-region-select", "IN")
+            page.wait_for_function("() => document.getElementById('store-plans-grid').textContent.includes('₹499')")
+            page.locator("#store-plans-grid .plan-card button", has_text="Buy Personal Care Plus").click()
+            page.wait_for_selector("#store-checkout-box:not(.hidden)")
+            page.fill("#co-name", "Aarav Sharma")
+            page.fill("#co-email", "aarav@example.com")
+            page.check("#co-terms")
+            page.click("#btn-submit-checkout")
+            page.wait_for_selector("#btn-confirm-sandbox")
+            page.click("#btn-confirm-sandbox")
+            page.wait_for_function("() => document.getElementById('store-order-result').textContent.includes('Order Activated')")
+            self.assertIn("License Key:", page.inner_text("#store-order-result"))
+
+            # Sign in as Admin for hospital command center checks
             page.click("button[data-user='admin']")
             page.get_by_role("button", name="Sign In to Command Center").click()
             page.wait_for_selector("#app-shell:not(.hidden)")

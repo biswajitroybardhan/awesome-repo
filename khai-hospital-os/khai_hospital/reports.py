@@ -128,6 +128,59 @@ def generate_clinician_one_pager_pdf(conn: sqlite3.Connection, crypto: CryptoBox
     return buf.getvalue()
 
 
+def generate_purchase_receipt_pdf(order: dict[str, Any]) -> bytes:
+    """Render a consumer/buyer PDF purchase receipt and activation certificate."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=32, rightMargin=32, topMargin=30, bottomMargin=30)
+    styles = getSampleStyleSheet()
+    h1 = styles["Heading2"]
+    body = styles["BodyText"]
+    body.fontSize = 10
+    body.leading = 14
+
+    story = [
+        Paragraph("<b>KHAI — Official Purchase Receipt &amp; Activation Certificate</b>", h1),
+        Paragraph(f"Seller: Biswajit Roy Bardhan / Khai Foods Pvt Ltd · Order: <b>{order['order_uid']}</b> · Invoice: <b>{order['invoice_uid']}</b>", body),
+        Spacer(1, 10),
+    ]
+    rows = [
+        ["Field", "Detail"],
+        ["Buyer", f"{order['buyer_name']} ({order['buyer_email']})"],
+        ["Plan", f"{order['plan_code']} ({order['billing_cycle']})"],
+        ["Region / Currency", f"{order['region_code']} / {order['currency']}"],
+        ["Subtotal", f"{order['currency']} {order['subtotal']:.2f}"],
+        ["Tax", f"{order['currency']} {order['tax_amount']:.2f}"],
+        ["Total Paid", f"{order['currency']} {order['total_amount']:.2f}"],
+        ["Order Status", f"{order['status']} (Mode: {order['provider_mode']})"],
+        ["License Key", order.get("license_key") or "Pending settlement"],
+        ["Participant Code", order.get("participant_code") or "Pending settlement"],
+        ["Issued / Paid At", order.get("paid_at") or order.get("created_at")],
+    ]
+    tbl = Table(rows, colWidths=[150, 360])
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#14534d")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cccccc")),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+    story.append(tbl)
+    story.append(Spacer(1, 12))
+    story.append(
+        Paragraph(
+            "<i>Important: KHAI is a personal health-logging and clinician-review platform, not a medical device. "
+            "14-day refund available on annual plans; cancel monthly plans anytime.</i>",
+            body,
+        )
+    )
+    doc.build(story)
+    return buf.getvalue()
+
+
 GUIDE_INTENTS: list[dict[str, Any]] = [
     {
         "id": "medical_refusal",

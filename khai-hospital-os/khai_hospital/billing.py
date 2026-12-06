@@ -11,19 +11,105 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import urllib.parse
+import urllib.request
 import uuid
 from typing import Any
 
 from .db import now_iso
-from .security import append_audit
+from .security import append_audit, sha256_hex
 
 CURRENCY_BY_REGION: dict[str, dict[str, Any]] = {
-    "US": {"code": "USD", "symbol": "$", "rate": 1.0},
-    "SG": {"code": "SGD", "symbol": "S$", "rate": 1.34},
-    "AU": {"code": "AUD", "symbol": "A$", "rate": 1.52},
-    "CN": {"code": "CNY", "symbol": "¥", "rate": 7.20},
-    "IN": {"code": "INR", "symbol": "₹", "rate": 84.0},
-    "EU": {"code": "EUR", "symbol": "€", "rate": 0.93},
+    "US": {"code": "USD", "symbol": "$", "rate": 1.0, "tax_name": "Sales Tax (est.)", "tax_rate": 0.0},
+    "SG": {"code": "SGD", "symbol": "S$", "rate": 1.34, "tax_name": "GST (9%)", "tax_rate": 0.09},
+    "AU": {"code": "AUD", "symbol": "A$", "rate": 1.52, "tax_name": "GST (10%)", "tax_rate": 0.10},
+    "CN": {"code": "CNY", "symbol": "¥", "rate": 7.20, "tax_name": "VAT (6%)", "tax_rate": 0.06},
+    "IN": {"code": "INR", "symbol": "₹", "rate": 84.0, "tax_name": "GST (18%)", "tax_rate": 0.18},
+    "EU": {"code": "EUR", "symbol": "€", "rate": 0.93, "tax_name": "VAT (20%)", "tax_rate": 0.20},
+}
+
+CONSUMER_PLANS: dict[str, dict[str, Any]] = {
+    "CONSUMER_FREE": {
+        "code": "CONSUMER_FREE",
+        "audience": "consumer",
+        "name": "Personal Health Log",
+        "tagline": "Offline-first daily food, medication & vital tracking for individuals",
+        "monthly_usd": 0,
+        "local_monthly": {"USD": 0, "SGD": 0, "AUD": 0, "CNY": 0, "INR": 0, "EUR": 0},
+        "members_limit": 1,
+        "patient_limit": 1,
+        "seat_limit": 1,
+        "features": {
+            "mobile_sync_v2": True,
+            "clinician_pdf": True,
+            "fhir_everything": False,
+            "closed_loop_meds": False,
+            "hl7_bridge": False,
+            "mdt_orchestrator": False,
+            "internet_hospital": False,
+            "prometheus_metrics": False,
+        },
+        "highlights": [
+            "1 personal profile & 1 encrypted Android/web device",
+            "Daily food, blood pressure, glucose, weight & medicine log",
+            "1-Page Clinician Summary PDF export",
+            "Grounded multilingual Guide with read-aloud",
+        ],
+    },
+    "CONSUMER_CARE_PRO": {
+        "code": "CONSUMER_CARE_PRO",
+        "audience": "consumer",
+        "name": "Personal Care Plus",
+        "tagline": "Encrypted cloud sync, within-person pattern insights & portable FHIR health record",
+        "monthly_usd": 9,
+        "local_monthly": {"USD": 9, "SGD": 12, "AUD": 14, "CNY": 65, "INR": 499, "EUR": 8},
+        "members_limit": 1,
+        "patient_limit": 1,
+        "seat_limit": 1,
+        "features": {
+            "mobile_sync_v2": True,
+            "clinician_pdf": True,
+            "fhir_everything": True,
+            "closed_loop_meds": True,
+            "hl7_bridge": False,
+            "mdt_orchestrator": False,
+            "internet_hospital": True,
+            "prometheus_metrics": False,
+        },
+        "highlights": [
+            "Up to 3 synced devices with encrypted backup (AES/Fernet)",
+            "Automated nutrition & vital trend prompts for your doctor",
+            "Portable FHIR R4 $everything record & QR medication tracking",
+            "Internet-Hospital virtual follow-up & renewal requests",
+        ],
+    },
+    "FAMILY_CARE_CIRCLE": {
+        "code": "FAMILY_CARE_CIRCLE",
+        "audience": "consumer",
+        "name": "Family & Elderly Care Circle",
+        "tagline": "Monitor up to 5 parents/dependents with missed-dose & critical-reading caregiver alerts",
+        "monthly_usd": 19,
+        "local_monthly": {"USD": 19, "SGD": 25, "AUD": 29, "CNY": 139, "INR": 999, "EUR": 18},
+        "members_limit": 5,
+        "patient_limit": 5,
+        "seat_limit": 5,
+        "features": {
+            "mobile_sync_v2": True,
+            "clinician_pdf": True,
+            "fhir_everything": True,
+            "closed_loop_meds": True,
+            "hl7_bridge": False,
+            "mdt_orchestrator": False,
+            "internet_hospital": True,
+            "prometheus_metrics": False,
+        },
+        "highlights": [
+            "Covers up to 5 family members / elderly dependents",
+            "Caregiver escalation alerts for missed medicines or high BP/sugar",
+            "Pharmacy QR handover verification & medication discrepancy log",
+            "Shared 1-Page Clinician PDF & FHIR R4 export per member",
+        ],
+    },
 }
 
 PLANS: dict[str, dict[str, Any]] = {
@@ -157,17 +243,34 @@ ADDONS: list[dict[str, Any]] = [
 ]
 
 
-def convert_price(usd_amount: float, region_code: str, annual: bool = False) -> dict[str, Any]:
+def convert_price(usd_amount: float, region_code: str, annual: bool = False, local_monthly_map: dict[str, int] | None = None) -> dict[str, Any]:
     cur = CURRENCY_BY_REGION.get((region_code or "US").upper(), CURRENCY_BY_REGION["US"])
-    base = usd_amount * (0.85 if annual else 1.0)
-    converted = round(base * cur["rate"])
+    if local_monthly_map and cur["code"] in local_monthly_map:
+        raw_mo = local_monthly_map[cur["code"]]
+        converted = round(raw_mo * (0.85 if annual else 1.0))
+    else:
+        base = usd_amount * (0.85 if annual else 1.0)
+        converted = round(base * cur["rate"])
     return {
         "currency": cur["code"],
         "symbol": cur["symbol"],
+        "tax_name": cur["tax_name"],
+        "tax_rate": cur["tax_rate"],
         "monthly_equivalent": converted,
-        "annual_total": converted * 12 if annual else converted * 12,
-        "formatted": f"{cur['symbol']}{converted:,}/mo" if usd_amount > 0 else f"{cur['symbol']}0/mo",
+        "annual_total": converted * 12,
+        "formatted": f"{cur['symbol']}{converted:,}/mo" if converted > 0 else f"{cur['symbol']}0/mo",
     }
+
+
+def all_plans_map() -> dict[str, dict[str, Any]]:
+    merged = {}
+    for k, v in CONSUMER_PLANS.items():
+        merged[k] = v
+    for k, v in PLANS.items():
+        entry = dict(v)
+        entry.setdefault("audience", "hospital")
+        merged[k] = entry
+    return merged
 
 
 def ensure_default_subscription(conn: sqlite3.Connection, region_code: str = "SG") -> None:
@@ -393,6 +496,7 @@ def process_payment_webhook(
     if event_type in ("payment.succeeded", "invoice.paid"):
         conn.execute("UPDATE invoices SET status = 'paid', paid_at = ? WHERE invoice_uid = ?", (ts, invoice_uid))
         conn.execute("UPDATE subscriptions SET status = 'active_paid', updated_at = ? WHERE sub_uid = ?", (ts, inv["sub_uid"]))
+        provision_consumer_order_access(conn, invoice_uid, paid_at=ts)
         append_audit(
             conn,
             actor=f"webhook:{provider}",
@@ -404,3 +508,244 @@ def process_payment_webhook(
             detail={"event_id": event_id, "amount": inv["amount"], "currency": inv["currency"]},
         )
     return {"ok": True, "idempotent_replay": False, "event_id": event_id, "invoice_uid": invoice_uid, "status": "paid"}
+
+
+def get_public_store_catalog(region_code: str = "SG", annual: bool = False) -> dict[str, Any]:
+    """Return consumer + hospital self-serve plans localized for public storefront checkout."""
+    reg = (region_code or "SG").upper()
+    if reg not in CURRENCY_BY_REGION:
+        reg = "SG"
+    consumer_list = []
+    for p in CONSUMER_PLANS.values():
+        item = dict(p)
+        item["pricing"] = convert_price(p["monthly_usd"], reg, annual=annual, local_monthly_map=p.get("local_monthly"))
+        consumer_list.append(item)
+
+    hospital_list = []
+    for p in PLANS.values():
+        item = dict(p)
+        item["audience"] = "hospital"
+        item["pricing"] = convert_price(p["monthly_usd"], reg, annual=annual)
+        hospital_list.append(item)
+
+    return {
+        "region_code": reg,
+        "currency_info": CURRENCY_BY_REGION[reg],
+        "annual": annual,
+        "consumer_plans": consumer_list,
+        "hospital_plans": hospital_list,
+        "payment_methods": [
+            {"id": "stripe_card", "label": "Credit / Debit Card (Stripe)"},
+            {"id": "razorpay_upi", "label": "UPI / Cards / NetBanking (Razorpay)"},
+            {"id": "paynow_sg", "label": "PayNow QR (Singapore)"},
+            {"id": "alipay_wechat", "label": "Alipay / WeChat Pay (CN/APAC)"},
+        ],
+        "disclosures": {
+            "non_medical_device": "KHAI is a personal health-logging and clinician-review tool, not a standalone medical device and does not diagnose or prescribe.",
+            "refund_policy": "14-day full refund on annual consumer & clinic plans; cancel monthly plans anytime before renewal.",
+            "privacy_pledge": "Data encrypted at rest; zero sale of health records and zero third-party advertising.",
+        },
+    }
+
+
+def _provision_order_tokens(conn: sqlite3.Connection, order_row: sqlite3.Row, ts: str) -> dict[str, str]:
+    if order_row["license_key"] and order_row["participant_code"]:
+        return {
+            "license_key": order_row["license_key"],
+            "participant_code": order_row["participant_code"],
+            "device_sync_token": order_row["device_sync_token"],
+        }
+
+    pcode = f"KHAI{uuid.uuid4().hex[:6].upper()}"
+    lkey = f"KHAI-{uuid.uuid4().hex[:4].upper()}-{uuid.uuid4().hex[:4].upper()}-{uuid.uuid4().hex[:4].upper()}"
+    dev_token = f"khai-user-{uuid.uuid4().hex}"
+    tok_id = f"DEVTOK-{uuid.uuid4().hex[:8].upper()}"
+
+    conn.execute(
+        """INSERT OR IGNORE INTO patients (code, age_band, sex, ward_or_clinic, region_code, conditions_json, assigned_clinician, risk_tier, created_at, updated_at)
+           VALUES (?, '40_49', 'unknown', 'Self-Serve Consumer Care', ?, '[]', 'dr.chen', 'standard', ?, ?)""",
+        (pcode, order_row["region_code"], ts, ts),
+    )
+    conn.execute(
+        """INSERT INTO consents (code, region_code, purpose, consent_version, language, status, granted_at, recorded_by)
+           VALUES (?, ?, 'consumer_self_serve_sync', '2.0', 'en', 'active', ?, ?)""",
+        (pcode, order_row["region_code"], ts, order_row["buyer_email"]),
+    )
+    conn.execute(
+        """INSERT INTO sync_devices (token_digest, token_id, code, device_id, label, consent_version, consent_at, active, created_at)
+           VALUES (?, ?, ?, ?, ?, '2.0', ?, 1, ?)""",
+        (sha256_hex(dev_token), tok_id, pcode, f"consumer-{pcode.lower()}", f"{order_row['buyer_name']} Primary Device", ts, ts),
+    )
+    return {"license_key": lkey, "participant_code": pcode, "device_sync_token": dev_token}
+
+
+def provision_consumer_order_access(conn: sqlite3.Connection, invoice_uid: str, paid_at: str | None = None) -> dict[str, Any] | None:
+    order = conn.execute("SELECT * FROM consumer_orders WHERE invoice_uid = ?", (invoice_uid,)).fetchone()
+    if not order:
+        return None
+    ts = paid_at or now_iso()
+    prov = _provision_order_tokens(conn, order, ts)
+    conn.execute(
+        """UPDATE consumer_orders
+           SET status = 'active', paid_at = ?, license_key = ?, participant_code = ?, device_sync_token = ?
+           WHERE invoice_uid = ?""",
+        (ts, prov["license_key"], prov["participant_code"], prov["device_sync_token"], invoice_uid),
+    )
+    return prov
+
+
+def _create_stripe_checkout_session(
+    stripe_key: str,
+    order_uid: str,
+    invoice_uid: str,
+    plan_name: str,
+    currency: str,
+    total_amount: float,
+    buyer_email: str,
+    public_base_url: str,
+) -> tuple[str, str]:
+    unit_amount = int(round(total_amount * 100))
+    form = urllib.parse.urlencode(
+        {
+            "mode": "payment",
+            "customer_email": buyer_email,
+            "success_url": f"{public_base_url}/?order={order_uid}&status=success",
+            "cancel_url": f"{public_base_url}/?order={order_uid}&status=cancelled",
+            "line_items[0][price_data][currency]": currency.lower(),
+            "line_items[0][price_data][product_data][name]": f"KHAI — {plan_name}",
+            "line_items[0][price_data][unit_amount]": str(unit_amount),
+            "line_items[0][quantity]": "1",
+            "metadata[invoice_uid]": invoice_uid,
+            "metadata[order_uid]": order_uid,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.stripe.com/v1/checkout/sessions",
+        data=form,
+        headers={"Authorization": f"Bearer {stripe_key}", "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return data["id"], data["url"]
+
+
+def create_consumer_checkout(
+    conn: sqlite3.Connection,
+    cfg: dict[str, Any],
+    buyer_name: str,
+    buyer_email: str,
+    plan_code: str,
+    billing_cycle: str,
+    region_code: str,
+    payment_method: str,
+    accepted_terms: bool,
+) -> dict[str, Any]:
+    """Create a consumer or self-serve clinic order, invoice, and gateway checkout session."""
+    if not accepted_terms:
+        raise ValueError("You must accept the Terms, Privacy Policy, and Non-Medical-Device disclosure.")
+    buyer_name = (buyer_name or "").strip()
+    buyer_email = (buyer_email or "").strip().lower()
+    if len(buyer_name) < 2 or "@" not in buyer_email:
+        raise ValueError("Valid buyer_name and buyer_email are required.")
+
+    all_plans = all_plans_map()
+    plan_code = (plan_code or "").strip().upper()
+    if plan_code not in all_plans:
+        raise ValueError(f"Unknown plan_code: {plan_code}")
+    plan = all_plans[plan_code]
+    cycle = "annual" if (billing_cycle or "").lower() == "annual" else "monthly"
+    reg = (region_code or "SG").strip().upper()
+    if reg not in CURRENCY_BY_REGION:
+        reg = "SG"
+
+    pricing = convert_price(plan["monthly_usd"], reg, annual=(cycle == "annual"), local_monthly_map=plan.get("local_monthly"))
+    subtotal = float(pricing["monthly_equivalent"] * (12 if cycle == "annual" else 1))
+    tax_amount = round(subtotal * pricing["tax_rate"], 2)
+    total_amount = round(subtotal + tax_amount, 2)
+
+    order_uid = f"ORD-{uuid.uuid4().hex[:8].upper()}"
+    inv_uid = f"INV-{uuid.uuid4().hex[:8].upper()}"
+    sub_uid = f"SUB-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_iso()
+
+    conn.execute(
+        """INSERT INTO invoices (invoice_uid, sub_uid, plan_code, billing_cycle, currency, amount, status, line_items_json, issued_by, issued_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            inv_uid,
+            sub_uid,
+            plan_code,
+            cycle,
+            pricing["currency"],
+            total_amount,
+            "paid" if total_amount == 0 else "pending_checkout",
+            json.dumps(
+                [
+                    {"item": f"{plan['name']} ({cycle})", "amount": subtotal},
+                    {"item": pricing["tax_name"], "amount": tax_amount},
+                ]
+            ),
+            buyer_email,
+            ts,
+        ),
+    )
+
+    provider_mode = "free" if total_amount == 0 else "sandbox"
+    provider_session_id = ""
+    checkout_url = ""
+    if total_amount > 0 and payment_method == "stripe_card" and cfg.get("STRIPE_SECRET_KEY"):
+        provider_session_id, checkout_url = _create_stripe_checkout_session(
+            cfg["STRIPE_SECRET_KEY"],
+            order_uid,
+            inv_uid,
+            plan["name"],
+            pricing["currency"],
+            total_amount,
+            buyer_email,
+            cfg.get("PUBLIC_BASE_URL", "http://127.0.0.1:8080"),
+        )
+        provider_mode = "stripe_live"
+
+    conn.execute(
+        """INSERT INTO consumer_orders
+           (order_uid, invoice_uid, buyer_name, buyer_email, audience, plan_code, billing_cycle, region_code, currency, subtotal, tax_amount, total_amount, payment_method, provider_mode, provider_session_id, checkout_url, status, accepted_terms_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            order_uid,
+            inv_uid,
+            buyer_name,
+            buyer_email,
+            plan.get("audience", "consumer"),
+            plan_code,
+            cycle,
+            reg,
+            pricing["currency"],
+            subtotal,
+            tax_amount,
+            total_amount,
+            payment_method or "stripe_card",
+            provider_mode,
+            provider_session_id,
+            checkout_url,
+            "active" if total_amount == 0 else "pending_payment",
+            ts,
+            ts,
+        ),
+    )
+
+    if total_amount == 0:
+        provision_consumer_order_access(conn, inv_uid, paid_at=ts)
+
+    append_audit(
+        conn,
+        actor=buyer_email,
+        role="consumer_buyer",
+        action="consumer_checkout_created",
+        resource_type="consumer_order",
+        resource_id=order_uid,
+        region_code=reg,
+        detail={"plan_code": plan_code, "cycle": cycle, "total": total_amount, "currency": pricing["currency"], "mode": provider_mode},
+    )
+    row = dict(conn.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone())
+    return row

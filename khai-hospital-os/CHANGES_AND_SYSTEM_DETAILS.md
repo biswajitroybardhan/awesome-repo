@@ -79,8 +79,14 @@
 
 ## 3. Complete Endpoint Reference
 
+### Public Storefront & Self-Serve Consumer Checkout (`No Staff Login Required`)
+- `GET /api/store/catalog` — Localized Consumer (`CONSUMER_FREE`, `CONSUMER_CARE_PRO`, `FAMILY_CARE_CIRCLE`) and Hospital plans with regional tax rates and disclosures
+- `POST /api/store/checkout` — Creates `consumer_orders` + itemized `invoices`, activates `$0` plans immediately, or launches Stripe Live / Sandbox checkout
+- `POST /api/store/checkout/<order_uid>/confirm-sandbox` — Settles Sandbox test checkout via HMAC-SHA256 webhook and provisions `license_key`, `participant_code`, and `khai-sync-v2` device token
+- `GET /api/store/orders/<order_uid>` — Order & activation status lookup
+- `GET /api/store/orders/<order_uid>/receipt.pdf` — Downloadable PDF purchase receipt & activation certificate
 ### Public / Operational / Auth
-- `GET /` — Command Center UI
+- `GET /` — Public Consumer & Hospital Storefront + Staff Sign-In + Command Center UI
 - `GET /healthz` — Liveness & active region metadata
 - `GET /readyz` — SQLite + Fernet crypto readiness probe
 - `GET /metrics` — Prometheus exposition metrics
@@ -135,7 +141,7 @@
 ## 4. Verification Results Observed
 
 1. **`python -m unittest discover -s tests -v`** (executed in both `e:\khai` and `C:\Users\hp\Documents\Default Project\khai-hospital-os`):
-   - **9/9 tests passed (`OK`)**, including 8 backend/security/interoperability/billing tests and 1 full headless Microsoft Edge Playwright UI E2E test with zero console/page errors and zero HTTP `>=400` responses.
+   - **10/10 tests passed (`OK`)**, including 9 backend/security/interoperability/billing/consumer-storefront tests and 1 full headless Microsoft Edge Playwright UI E2E test covering the public consumer checkout flow + all 7 hospital tabs with zero console/page errors and zero HTTP `>=400` responses.
 2. **`python khai-tracker-android\tools\check.py`** (in `C:\Users\hp\Documents\Default Project`):
    - **clean (0 warning(s))**.
 3. **`python khai-sync-server\test_sync.py`** (in `C:\Users\hp\Documents\Default Project`):

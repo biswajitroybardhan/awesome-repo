@@ -6,7 +6,17 @@ Owner: **Biswajit Roy Bardhan / KHAI**
 
 KHAI monetises **B2B hospital/clinic workflow automation, interoperability infrastructure, and enterprise SLAs**—**never** by selling identifiable or raw patient data and **never** via third-party advertising. This aligns cleanly with China's PIPL, Singapore's PDPA/HCSA, Australia's Privacy Act (APP), India's DPDP Act 2023, the EU's GDPR/EHDS, and US HIPAA.
 
-## 2. Subscription Tiers (Multi-Currency)
+## 2. Consumer & Family Self-Serve Tiers (`B2C`, Public Storefront `/api/store/*`)
+
+| Tier | Code | USD / mo | SGD / mo | AUD / mo | CNY / mo | INR / mo | EUR / mo | Capacity & Core Capabilities |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Personal Health Log** | `CONSUMER_FREE` | \$0 | S\$0 | A\$0 | ¥0 | ₹0 | €0 | 1 profile, 1 synced device, daily food/BP/glucose/medicine log, 1-page Clinician PDF, grounded read-aloud Guide |
+| **Personal Care Plus** | `CONSUMER_CARE_PRO` | \$9 | S\$12 | A\$14 | ¥65 | ₹499 | €8 | Up to 3 synced devices, encrypted backup, automated trend prompts, portable FHIR R4 `$everything`, QR medication tracking, virtual follow-ups |
+| **Family & Elderly Care Circle** | `FAMILY_CARE_CIRCLE` | \$19 | S\$25 | A\$29 | ¥139 | ₹999 | €18 | Up to **5 family members**, caregiver escalation alerts for missed doses/critical vitals, pharmacy QR handover verification, shared clinician PDFs |
+
+Public checkout calculates regional tax (`SG` 9% GST, `AU` 10% GST, `IN` 18% GST, `CN` 6% VAT, `EU` 20% VAT), routes to Stripe Checkout when `STRIPE_SECRET_KEY` is configured (or Sandbox Test Mode otherwise), automatically provisions a `license_key`, `participant_code`, and `khai-sync-v2` device token upon settlement, and issues a downloadable PDF receipt (`/api/store/orders/<order_uid>/receipt.pdf`).
+
+## 3. Hospital & Clinic Subscription Tiers (`B2B`)
 
 | Tier | Code | USD / mo | SGD / mo | AUD / mo | CNY / mo | INR / mo | EUR / mo | Capacity & Core Capabilities |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

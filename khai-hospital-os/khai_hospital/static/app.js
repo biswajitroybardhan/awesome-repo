@@ -7,6 +7,8 @@
     meta: null,
     lang: localStorage.getItem('khai_hosp_lang') || 'en',
     selectedPatient: 'SGP01',
+    storeAudience: 'consumer',
+    selectedStorePlan: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -900,9 +902,145 @@
   $('billing-region-select').addEventListener('change', refreshBilling);
   $('billing-cycle-select').addEventListener('change', refreshBilling);
 
+  // ── Public Consumer & Hospital Storefront ─────────────────────────────────
+
+  function renderOrderResult(order) {
+    const box = $('store-order-result');
+    box.classList.remove('hidden');
+    if (order.status === 'active') {
+      box.innerHTML = `
+        <div class="item-head">
+          <strong>Order Activated: ${order.order_uid} (${order.plan_code})</strong>
+          <span class="badge ok">Active</span>
+        </div>
+        <div class="small-txt" style="margin-top:6px">
+          <strong>Buyer:</strong> ${order.buyer_name} (${order.buyer_email}) ·
+          <strong>Paid:</strong> ${order.currency} ${Number(order.total_amount).toFixed(2)} (incl. tax ${order.currency} ${Number(order.tax_amount).toFixed(2)})<br>
+          <strong>License Key:</strong> <code>${order.license_key}</code> ·
+          <strong>Participant Code:</strong> <code>${order.participant_code}</code><br>
+          ${order.device_sync_token ? `<strong>Mobile Sync Token (save now):</strong> <code>${order.device_sync_token}</code><br>` : ''}
+        </div>
+        <div class="actions-row" style="margin-top:8px">
+          <a class="btn primary small" href="/api/store/orders/${order.order_uid}/receipt.pdf" target="_blank" rel="noopener">Download Receipt PDF</a>
+        </div>
+      `;
+      return;
+    }
+
+    if (order.checkout_url) {
+      box.innerHTML = `
+        <strong>Redirecting to Live Payment Gateway...</strong><br>
+        <a class="btn primary small" href="${order.checkout_url}" target="_blank" rel="noopener">Open Stripe Checkout</a>
+      `;
+      return;
+    }
+
+    box.innerHTML = `
+      <div class="item-head">
+        <strong>Checkout Ready: ${order.order_uid} (${order.plan_code})</strong>
+        <span class="badge medium">Sandbox Test Mode</span>
+      </div>
+      <div class="small-txt" style="margin-top:6px">
+        Subtotal: ${order.currency} ${Number(order.subtotal).toFixed(2)} + Tax: ${order.currency} ${Number(order.tax_amount).toFixed(2)} =
+        <strong>${order.currency} ${Number(order.total_amount).toFixed(2)}</strong> via <code>${order.payment_method}</code>.<br>
+        <em>Live merchant keys (STRIPE_SECRET_KEY / RAZORPAY) are not set in this local environment; use Sandbox Confirm below to test full activation &amp; receipt generation.</em>
+      </div>
+      <div class="actions-row" style="margin-top:8px">
+        <button type="button" class="btn primary small" id="btn-confirm-sandbox">Complete Sandbox Payment &amp; Activate</button>
+      </div>
+    `;
+    $('btn-confirm-sandbox').addEventListener('click', async () => {
+      try {
+        const res = await api(`/api/store/checkout/${order.order_uid}/confirm-sandbox`, { method: 'POST', body: '{}' });
+        renderOrderResult(res.order);
+        showToast('Purchase complete — license & sync token activated!');
+      } catch (e) { showToast(e.message); }
+    });
+  }
+
+  async function loadPublicStorefront() {
+    const reg = $('store-region-select').value || 'SG';
+    const annual = $('store-cycle-select').value === 'annual' ? 1 : 0;
+    const cat = await api(`/api/store/catalog?region=${encodeURIComponent(reg)}&annual=${annual}`);
+    const list = state.storeAudience === 'consumer' ? cat.consumer_plans : cat.hospital_plans;
+    const grid = $('store-plans-grid');
+    grid.innerHTML = '';
+    list.forEach((p) => {
+      const card = document.createElement('div');
+      card.className = 'plan-card';
+      card.innerHTML = `
+        <div>
+          <div class="item-head"><strong>${p.name}</strong><span class="badge muted">${p.code}</span></div>
+          <div class="plan-price" style="margin-top:6px">${p.pricing.formatted}</div>
+          <div class="small-txt muted">${p.tagline}</div>
+          <ul class="plan-features" style="margin-top:8px">${p.highlights.map((h) => `<li>${h}</li>`).join('')}</ul>
+        </div>
+      `;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn primary small';
+      btn.textContent = p.pricing.monthly_equivalent === 0 ? 'Start Free Plan' : `Buy ${p.name}`;
+      btn.addEventListener('click', () => {
+        state.selectedStorePlan = p;
+        $('store-checkout-box').classList.remove('hidden');
+        $('store-order-result').classList.add('hidden');
+        const cycle = $('store-cycle-select').value;
+        const base = p.pricing.monthly_equivalent * (cycle === 'annual' ? 12 : 1);
+        const tax = (base * p.pricing.tax_rate).toFixed(2);
+        $('checkout-plan-title').textContent = `Checkout — ${p.name} (${cycle})`;
+        $('checkout-price-summary').textContent =
+          `Subtotal: ${p.pricing.symbol}${base.toLocaleString()} + ${p.pricing.tax_name}: ${p.pricing.symbol}${tax} · Region: ${cat.region_code}`;
+      });
+      card.appendChild(btn);
+      grid.appendChild(card);
+    });
+  }
+
+  $('store-aud-consumer').addEventListener('click', () => {
+    state.storeAudience = 'consumer';
+    $('store-aud-consumer').className = 'btn primary small';
+    $('store-aud-hospital').className = 'btn ghost small';
+    loadPublicStorefront();
+  });
+  $('store-aud-hospital').addEventListener('click', () => {
+    state.storeAudience = 'hospital';
+    $('store-aud-hospital').className = 'btn primary small';
+    $('store-aud-consumer').className = 'btn ghost small';
+    loadPublicStorefront();
+  });
+  $('store-region-select').addEventListener('change', loadPublicStorefront);
+  $('store-cycle-select').addEventListener('change', loadPublicStorefront);
+  $('btn-close-checkout').addEventListener('click', () => $('store-checkout-box').classList.add('hidden'));
+
+  $('store-checkout-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    $('checkout-error').classList.add('hidden');
+    if (!state.selectedStorePlan) return;
+    try {
+      const res = await api('/api/store/checkout', {
+        method: 'POST',
+        body: JSON.stringify({
+          buyer_name: $('co-name').value,
+          buyer_email: $('co-email').value,
+          plan_code: state.selectedStorePlan.code,
+          billing_cycle: $('store-cycle-select').value,
+          region_code: $('store-region-select').value,
+          payment_method: $('co-method').value,
+          accepted_terms: $('co-terms').checked,
+        }),
+      });
+      $('store-checkout-box').classList.add('hidden');
+      renderOrderResult(res.order);
+    } catch (e) {
+      $('checkout-error').textContent = e.message;
+      $('checkout-error').classList.remove('hidden');
+    }
+  });
+
   // Boot
   (async function init() {
     await loadMeta();
+    await loadPublicStorefront();
     if (state.token && state.user) {
       try {
         await enterApp();

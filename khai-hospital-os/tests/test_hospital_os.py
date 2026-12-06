@@ -420,6 +420,88 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r_rail.status_code, 200)
         self.assertTrue(r_rail.get_json()["valid"])
 
+    def test_consumer_storefront_checkout_sync_provisioning_and_receipt_pdf(self):
+        # 1. Public catalog accessible without staff login
+        cat = self.client.get("/api/store/catalog?region=IN&annual=0").get_json()
+        self.assertEqual(len(cat["consumer_plans"]), 3)
+        self.assertEqual(cat["consumer_plans"][1]["pricing"]["currency"], "INR")
+        self.assertEqual(cat["consumer_plans"][1]["pricing"]["monthly_equivalent"], 499)
+
+        # 2. Must accept terms
+        r_no_terms = self.client.post(
+            "/api/store/checkout",
+            json={
+                "buyer_name": "Aarav Sharma",
+                "buyer_email": "aarav@example.com",
+                "plan_code": "CONSUMER_CARE_PRO",
+                "billing_cycle": "monthly",
+                "region_code": "IN",
+                "accepted_terms": False,
+            },
+        )
+        self.assertEqual(r_no_terms.status_code, 400)
+
+        # 3. Free plan activates immediately and provisions real khai-sync-v2 token
+        r_free = self.client.post(
+            "/api/store/checkout",
+            json={
+                "buyer_name": "Meera Nair",
+                "buyer_email": "meera@example.com",
+                "plan_code": "CONSUMER_FREE",
+                "billing_cycle": "monthly",
+                "region_code": "IN",
+                "accepted_terms": True,
+            },
+        )
+        self.assertEqual(r_free.status_code, 201)
+        free_ord = r_free.get_json()["order"]
+        self.assertEqual(free_ord["status"], "active")
+        self.assertTrue(free_ord["license_key"].startswith("KHAI-"))
+
+        # Provisioned token works on /api/sync immediately
+        pcode = free_ord["participant_code"]
+        r_sync = self.client.post(
+            "/api/sync",
+            headers={"Authorization": f"Bearer {free_ord['device_sync_token']}"},
+            json={
+                "schema": "khai-sync-v2",
+                "code": pcode,
+                "device_id": f"consumer-{pcode.lower()}",
+                "days": {"2026-12-06": {"date": "2026-12-06", "vitals": {"bp_sys": 122, "bp_dia": 80}}},
+            },
+        )
+        self.assertEqual(r_sync.status_code, 200, r_sync.get_data(as_text=True))
+
+        # 4. Paid Consumer Care Plus checkout -> sandbox confirm -> PDF receipt
+        r_paid = self.client.post(
+            "/api/store/checkout",
+            json={
+                "buyer_name": "Aarav Sharma",
+                "buyer_email": "aarav@example.com",
+                "plan_code": "CONSUMER_CARE_PRO",
+                "billing_cycle": "monthly",
+                "region_code": "IN",
+                "payment_method": "razorpay_upi",
+                "accepted_terms": True,
+            },
+        )
+        self.assertEqual(r_paid.status_code, 201)
+        ord_data = r_paid.get_json()["order"]
+        self.assertEqual(ord_data["status"], "pending_payment")
+        self.assertAlmostEqual(ord_data["subtotal"], 499.0)
+        self.assertAlmostEqual(ord_data["tax_amount"], round(499 * 0.18, 2))
+
+        r_conf = self.client.post(f"/api/store/checkout/{ord_data['order_uid']}/confirm-sandbox", json={})
+        self.assertEqual(r_conf.status_code, 200)
+        act_ord = r_conf.get_json()["order"]
+        self.assertEqual(act_ord["status"], "active")
+        self.assertTrue(act_ord["license_key"].startswith("KHAI-"))
+
+        r_pdf = self.client.get(f"/api/store/orders/{ord_data['order_uid']}/receipt.pdf")
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertEqual(r_pdf.mimetype, "application/pdf")
+        self.assertTrue(r_pdf.data.startswith(b"%PDF-"))
+
 
 if __name__ == "__main__":
     unittest.main()

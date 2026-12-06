@@ -317,6 +317,34 @@ CREATE TABLE IF NOT EXISTS payment_events (
     currency TEXT NOT NULL,
     received_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS consumer_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_uid TEXT NOT NULL UNIQUE,
+    invoice_uid TEXT NOT NULL UNIQUE,
+    buyer_name TEXT NOT NULL,
+    buyer_email TEXT NOT NULL,
+    audience TEXT NOT NULL DEFAULT 'consumer',
+    plan_code TEXT NOT NULL,
+    billing_cycle TEXT NOT NULL,
+    region_code TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    subtotal REAL NOT NULL,
+    tax_amount REAL NOT NULL DEFAULT 0,
+    total_amount REAL NOT NULL,
+    payment_method TEXT NOT NULL,
+    provider_mode TEXT NOT NULL DEFAULT 'sandbox',
+    provider_session_id TEXT NOT NULL DEFAULT '',
+    checkout_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending_payment',
+    license_key TEXT NOT NULL DEFAULT '',
+    participant_code TEXT NOT NULL DEFAULT '',
+    device_sync_token TEXT NOT NULL DEFAULT '',
+    accepted_terms_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    paid_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_consumer_orders_email ON consumer_orders(buyer_email);
 """
 
 

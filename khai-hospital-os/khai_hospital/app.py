@@ -21,9 +21,12 @@ from .agents import (
 )
 from .billing import (
     check_entitlement,
+    create_consumer_checkout,
     ensure_default_subscription,
     get_billing_workspace,
+    get_public_store_catalog,
     process_payment_webhook,
+    sign_webhook_payload,
     switch_subscription,
 )
 from .config import load_config
@@ -39,7 +42,7 @@ from .interoperability import (
     validate_fhir_rail,
 )
 from .regions import get_region, list_regions
-from .reports import answer_grounded_guide, generate_clinician_one_pager_pdf
+from .reports import answer_grounded_guide, generate_clinician_one_pager_pdf, generate_purchase_receipt_pdf
 from .security import (
     ROLES,
     CryptoBox,
@@ -1117,5 +1120,80 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             return jsonify({"error": "bad_request", "message": str(exc)}), 400
         g.db.commit()
         return jsonify(res)
+
+    # ── Public Consumer & Self-Serve Storefront ───────────────────────────────
+
+    @app.get("/api/store/catalog")
+    def public_store_catalog():
+        reg = (request.args.get("region") or active_region_code(g.db)).strip().upper()
+        annual = request.args.get("annual", "0") in ("1", "true", "True")
+        return jsonify(get_public_store_catalog(reg, annual=annual))
+
+    @app.post("/api/store/checkout")
+    def public_store_checkout():
+        body = request.get_json(silent=True) or {}
+        try:
+            order = create_consumer_checkout(
+                g.db,
+                cfg,
+                buyer_name=body.get("buyer_name") or "",
+                buyer_email=body.get("buyer_email") or "",
+                plan_code=body.get("plan_code") or "",
+                billing_cycle=body.get("billing_cycle") or "monthly",
+                region_code=body.get("region_code") or active_region_code(g.db),
+                payment_method=body.get("payment_method") or "stripe_card",
+                accepted_terms=bool(body.get("accepted_terms")),
+            )
+        except ValueError as exc:
+            return jsonify({"error": "invalid_checkout", "message": str(exc)}), 400
+        g.db.commit()
+        return jsonify({"ok": True, "order": order}), 201
+
+    @app.post("/api/store/checkout/<order_uid>/confirm-sandbox")
+    def public_store_confirm_sandbox(order_uid: str):
+        order = g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        if not order:
+            return jsonify({"error": "not_found", "message": "Order not found"}), 404
+        if order["provider_mode"] != "sandbox":
+            return jsonify({"error": "not_sandbox", "message": "Live gateway orders must settle via payment webhook"}), 400
+        if order["status"] == "active":
+            return jsonify({"ok": True, "order": dict(order)})
+        hook_payload = json.dumps(
+            {
+                "event_id": f"sandbox_{order['order_uid']}",
+                "provider": order["payment_method"],
+                "event_type": "payment.succeeded",
+                "invoice_uid": order["invoice_uid"],
+            }
+        ).encode("utf-8")
+        sig = sign_webhook_payload(hook_payload, cfg["PAYMENT_WEBHOOK_SECRET"])
+        process_payment_webhook(g.db, hook_payload, sig, cfg["PAYMENT_WEBHOOK_SECRET"])
+        g.db.commit()
+        updated = dict(g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone())
+        return jsonify({"ok": True, "order": updated})
+
+    @app.get("/api/store/orders/<order_uid>")
+    def public_store_order_status(order_uid: str):
+        row = g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found"}), 404
+        data = dict(row)
+        # Redact device_sync_token on subsequent polling reads; shown at activation time and in setup export.
+        if data.get("device_sync_token"):
+            data["device_sync_token_masked"] = data["device_sync_token"][:12] + "..." + data["device_sync_token"][-4:]
+            data.pop("device_sync_token", None)
+        return jsonify({"order": data})
+
+    @app.get("/api/store/orders/<order_uid>/receipt.pdf")
+    def public_store_receipt_pdf(order_uid: str):
+        row = g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found"}), 404
+        pdf_bytes = generate_purchase_receipt_pdf(dict(row))
+        return Response(
+            pdf_bytes,
+            mimetype="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="khai-receipt-{order_uid}.pdf"'},
+        )
 
     return app

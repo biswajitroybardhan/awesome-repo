@@ -37,11 +37,76 @@
     Clinician-in-the-loop middleware: every automated triage flag, imaging pre-read, and care-plan draft requires human sign-off. Not a standalone diagnostic device.
   </div>
 
-  <!-- Login View -->
-  <main id="login-view" class="login-wrap">
+  <!-- Public Landing: Consumer Storefront + Hospital Staff Sign-In -->
+  <main id="login-view" class="public-landing">
+    <section class="card storefront-panel" id="public-storefront">
+      <div class="section-head">
+        <div>
+          <h1>KHAI Plans — Ready for Consumers, Families &amp; Hospitals</h1>
+          <p class="muted">Offline-first chronic care, medication loop &amp; clinician briefs. Zero ads, zero data resale.</p>
+        </div>
+        <div class="actions-row">
+          <button type="button" class="btn primary small" id="store-aud-consumer">Consumers &amp; Families</button>
+          <button type="button" class="btn ghost small" id="store-aud-hospital">Clinics &amp; Hospitals</button>
+          <select id="store-region-select" aria-label="Store Currency">
+            <option value="SG">SG · SGD (S$)</option>
+            <option value="IN">IN · INR (₹)</option>
+            <option value="AU">AU · AUD (A$)</option>
+            <option value="CN">CN · CNY (¥)</option>
+            <option value="EU">EU · EUR (€)</option>
+            <option value="US">US · USD ($)</option>
+          </select>
+          <select id="store-cycle-select" aria-label="Store Billing Cycle">
+            <option value="monthly">Monthly</option>
+            <option value="annual">Annual (15% off)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="store-plans-grid" class="plans-grid"></div>
+
+      <!-- Self-Serve Checkout Box -->
+      <section id="store-checkout-box" class="callout hidden" style="margin-top:16px">
+        <div class="item-head">
+          <h3 id="checkout-plan-title" style="margin:0">Complete Purchase</h3>
+          <button type="button" class="btn ghost small" id="btn-close-checkout">Close</button>
+        </div>
+        <p class="small-txt muted" id="checkout-price-summary"></p>
+        <form id="store-checkout-form" class="stack small-gap">
+          <div class="row-2">
+            <label>Full Name
+              <input type="text" id="co-name" placeholder="e.g. Aarav Sharma" required>
+            </label>
+            <label>Email Address (for receipt &amp; activation)
+              <input type="email" id="co-email" placeholder="you@example.com" required>
+            </label>
+          </div>
+          <label>Payment Method
+            <select id="co-method">
+              <option value="stripe_card">Credit / Debit Card (Stripe)</option>
+              <option value="razorpay_upi">UPI / Cards / NetBanking (Razorpay)</option>
+              <option value="paynow_sg">PayNow QR (Singapore)</option>
+              <option value="alipay_wechat">Alipay / WeChat Pay (CN/APAC)</option>
+            </select>
+          </label>
+          <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:400">
+            <input type="checkbox" id="co-terms" style="width:auto;margin-top:3px" required>
+            <span class="small-txt">I accept the Terms, 14-day Refund Policy, Privacy Pledge (zero PHI resale), and understand KHAI is not a medical device.</span>
+          </label>
+          <div class="actions-row">
+            <button type="submit" class="btn primary small" id="btn-submit-checkout">Proceed to Checkout</button>
+          </div>
+        </form>
+        <div id="checkout-error" class="alert error hidden"></div>
+      </section>
+
+      <!-- Order Confirmation & Activation Box -->
+      <section id="store-order-result" class="callout hidden" style="margin-top:16px"></section>
+    </section>
+
     <section class="card login-card">
-      <h1 id="ui-login-title">Hospital Role Sign-In</h1>
-      <p class="muted">Select a reference hospital role or enter staff credentials to operate the clinical &amp; interoperability command center.</p>
+      <h2 id="ui-login-title" style="margin-top:0">Hospital Role Sign-In</h2>
+      <p class="muted">For clinic &amp; hospital staff operating the command center.</p>
       <form id="login-form" class="stack">
         <label>Username
           <input type="text" id="login-user" value="dr.chen" required autocomplete="username">

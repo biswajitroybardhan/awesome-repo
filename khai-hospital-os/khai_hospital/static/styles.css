@@ -67,6 +67,12 @@ body {
 }
 
 .login-wrap { max-width: 520px; margin: 48px auto; padding: 0 16px; }
+.public-landing {
+  max-width: 1320px; margin: 24px auto; padding: 0 20px 40px;
+  display: grid; grid-template-columns: 1fr 360px; gap: 20px; align-items: start;
+}
+@media (max-width: 1020px) { .public-landing { grid-template-columns: 1fr; } }
+.storefront-panel h1 { margin: 0; font-size: 20px; }
 .login-card h1 { margin-top: 0; font-size: 20px; }
 .role-quick-picks { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
