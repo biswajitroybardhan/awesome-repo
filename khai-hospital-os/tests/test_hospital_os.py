@@ -47,6 +47,31 @@ class HospitalOSTestCase(unittest.TestCase):
     def _auth(self, token: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {token}"}
 
+    def test_security_headers_strict_csp(self):
+        """Every response must carry the hardened security headers (no unsafe-inline styles)."""
+        responses = [self.client.get("/"), self.client.get("/api/meta")]
+        try:
+            for resp in responses:
+                # Consume body so file-backed responses (index.html) release their handle.
+                body = resp.get_data(as_text=True)
+                self.assertIn(resp.status_code, (200, 201), body)
+                self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+                self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer")
+                self.assertTrue(resp.headers.get("Permissions-Policy"))
+                csp = resp.headers.get("Content-Security-Policy", "")
+                self.assertIn("default-src 'self'", csp)
+                self.assertIn("script-src 'self'", csp)
+                self.assertIn("style-src 'self'", csp)
+                self.assertNotIn("unsafe-inline", csp)
+                self.assertIn("object-src 'none'", csp)
+                self.assertIn("frame-ancestors 'none'", csp)
+            # API responses must never be cached by browsers or intermediaries.
+            self.assertEqual(responses[1].headers.get("Cache-Control"), "no-store")
+        finally:
+            for resp in responses:
+                resp.close()
+
     def test_health_meta_and_metrics(self):
         r1 = self.client.get("/healthz")
         self.assertEqual(r1.status_code, 200)

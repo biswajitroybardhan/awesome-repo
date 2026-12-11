@@ -59,6 +59,14 @@ Open `http://127.0.0.1:8080`. Reference synthetic staff accounts (default passwo
 
 ---
 
+## Security headers (application layer)
+
+The Flask app sets response security headers on every response (via `after_request`), including: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy` (restricting powerful browser features), and a strict `Content-Security-Policy` (default `self`, `script-src 'self'`, `style-src 'self'` with **no `unsafe-inline`**, `frame-ancestors 'none'`, `object-src 'none'`, `upgrade-insecure-requests`). API/FHIR paths use `Cache-Control: no-store`; other paths may use a conservative cache policy.
+
+Because the CSP forbids inline styles, the UI must keep styling in `static/styles.css` (use CSS classes/utilities such as `mt-8`, `mb-16`, `m-0`) and must not emit `style="..."` attributes or set `element.style.*` from JavaScript. `tests/test_hospital_os.py::test_security_headers_strict_csp` asserts the headers and the absence of `unsafe-inline`, and the UI end-to-end test fails on any CSP console error.
+
+**Important:** `Strict-Transport-Security` (HSTS) is **not** set by the app. Configure HSTS and TLS termination at your reverse proxy/load balancer (see `deploy/nginx-tls.conf.example`) and always serve production over HTTPS (TLS 1.2+).
+
 ## Verification
 
 ```powershell

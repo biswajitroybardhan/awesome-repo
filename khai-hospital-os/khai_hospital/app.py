@@ -97,10 +97,18 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Permissions-Policy"] = (
+            "accelerometer=(), autoplay=(), camera=(), cross-origin-isolated=(), display-capture=(), "
+            "encrypted-media=(), fullscreen=(self), geolocation=(), gyroscope=(), keyboard-map=(), "
+            "magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), "
+            "publickey-credentials-get=(), screen-wake-lock=(), usb=(), xr-spatial-tracking=()"
+        )
         resp.headers["Cache-Control"] = "no-store" if request.path.startswith(("/api/", "/fhir/")) else resp.headers.get("Cache-Control", "no-cache")
         resp.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'"
+            "default-src 'self'; base-uri 'self'; form-action 'self'; "
+            "script-src 'self'; style-src 'self'; "
+            "img-src 'self' data:; font-src 'self'; "
+            "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
         )
         return resp
 

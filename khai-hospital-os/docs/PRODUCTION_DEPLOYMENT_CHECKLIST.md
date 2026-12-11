@@ -11,7 +11,7 @@
    ```powershell
    python -m khai_hospital.cli create-admin --username hosp.admin --password "<12+ char strong password>"
    ```
-3. Run via Docker (`Dockerfile` uses non-root user + `waitress-serve` + `/readyz` healthcheck) behind `deploy/nginx-tls.conf.example` with HTTPS/TLS 1.2+.
+3. Run via Docker (`Dockerfile` uses non-root user + `waitress-serve` + `/readyz` healthcheck) behind `deploy/nginx-tls.conf.example` with HTTPS/TLS 1.2+. The app sets security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, strict CSP); configure **HSTS** and TLS at the reverse proxy/load balancer (not set by the app).
 4. Schedule daily WAL-safe encrypted database snapshots:
    ```powershell
    python -m khai_hospital.cli backup-db --output /backups/khai-$(date +%F).db

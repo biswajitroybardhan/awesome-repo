@@ -158,7 +158,7 @@
       if (t.status === 'open') {
         const btn = document.createElement('button');
         btn.className = 'btn ghost small';
-        btn.style.marginTop = '6px';
+        btn.classList.add('mt-6');
         btn.textContent = 'Mark Reviewed / Resolve';
         btn.addEventListener('click', async () => {
           try {
@@ -192,7 +192,7 @@
       if (p.decision === 'pending') {
         const row = document.createElement('div');
         row.className = 'actions-row';
-        row.style.marginTop = '6px';
+        row.classList.add('mt-6');
         ['accepted', 'edited', 'rejected'].forEach((dec) => {
           const b = document.createElement('button');
           b.className = dec === 'accepted' ? 'btn primary small' : 'btn ghost small';
@@ -249,13 +249,13 @@
     const linkInfo = d.identity_links.map((l) => `${l.system_type}: ***${l.external_id_last4} (${l.active ? 'active' : 'revoked'})`).join(', ') || 'Pseudonymous only (no MRN linked)';
 
     $('pd-content').innerHTML = `
-      <div class="callout" style="margin-bottom:12px">
+      <div class="callout mb-12">
         <strong>Consent:</strong> ${consentStatus} · <strong>Identity Links:</strong> ${linkInfo}
-        <div class="actions-row" style="margin-top:8px">
+        <div class="actions-row mt-8">
           <button type="button" class="btn ghost small" id="btn-grant-consent">Record Consent</button>
           <button type="button" class="btn danger small" id="btn-revoke-consent">Revoke Consent &amp; Unlink MRN</button>
         </div>
-        <form id="link-mrn-form" class="row-form" style="margin-top:8px;margin-bottom:0">
+        <form id="link-mrn-form" class="row-form mt-8 mb-0">
           <input type="text" id="mrn-sys" value="HIS_MRN" placeholder="System (HIS_MRN / ABHA / IHI)">
           <input type="text" id="mrn-val" placeholder="External ID (encrypted at rest)" required>
           <button type="submit" class="btn primary small">Link Consent-Gated ID</button>
@@ -263,7 +263,7 @@
       </div>
       <h4>Recent Clinical &amp; Home Observations (LOINC / Measured)</h4>
       <table><thead><tr><th>Time</th><th>Observation</th><th>Value</th><th>Source</th><th>Flag</th></tr></thead><tbody>${obsRows}</tbody></table>
-      <h4 style="margin-top:14px">Home Day Logs (${d.days.length} days encrypted at rest)</h4>
+      <h4 class="mt-14">Home Day Logs (${d.days.length} days encrypted at rest)</h4>
       <div class="list-stack">
         ${d.days.slice(0, 5).map((day) => `<div class="item-box"><div class="item-head"><strong>${day.date}</strong><span class="badge ${day.completeness === 'complete' ? 'ok' : 'medium'}">${day.completeness}</span></div><div class="small-txt">Medicines: ${JSON.stringify(day.record.medicines || {})} · Note: ${day.record.note || '-'}</div></div>`).join('') || '<p class="muted">No synced day logs.</p>'}
       </div>
@@ -334,7 +334,7 @@
       if (d.status === 'open') {
         const row = document.createElement('div');
         row.className = 'row-form';
-        row.style.marginTop = '6px';
+        row.classList.add('mt-6');
         const inp = document.createElement('input');
         inp.placeholder = 'Resolution note (e.g. Counselled patient & verified)';
         const btn = document.createElement('button');
@@ -374,7 +374,7 @@
       if (!dp) {
         const b = document.createElement('button');
         b.className = 'btn primary small';
-        b.style.marginTop = '6px';
+        b.classList.add('mt-6');
         b.textContent = 'Dispense + Generate QR';
         b.addEventListener('click', async () => {
           try {
@@ -391,7 +391,7 @@
       } else if (!dp.handover_confirmed) {
         const b = document.createElement('button');
         b.className = 'btn primary small';
-        b.style.marginTop = '6px';
+        b.classList.add('mt-6');
         b.textContent = 'Confirm QR Handover';
         b.addEventListener('click', async () => {
           try {
@@ -422,7 +422,7 @@
       if (s.status !== 'signed_off') {
         const row = document.createElement('div');
         row.className = 'row-form';
-        row.style.marginTop = '6px';
+        row.classList.add('mt-6');
         const inp = document.createElement('input');
         inp.placeholder = 'Specialist signed report...';
         const btn = document.createElement('button');
@@ -459,7 +459,7 @@
       if (c.status !== 'decided') {
         const row = document.createElement('div');
         row.className = 'row-form';
-        row.style.marginTop = '6px';
+        row.classList.add('mt-6');
         const inp = document.createElement('input');
         inp.placeholder = 'MDT consensus plan...';
         const btn = document.createElement('button');
@@ -534,9 +534,9 @@
       card.innerHTML = `
         <div>
           <div class="item-head"><strong>${p.name}</strong><span class="badge ${isCurrent ? 'ok' : 'muted'}">${isCurrent ? 'Active' : p.code}</span></div>
-          <div class="plan-price" style="margin-top:6px">${p.pricing.formatted}</div>
+          <div class="plan-price mt-6">${p.pricing.formatted}</div>
           <div class="small-txt muted">${p.tagline}</div>
-          <ul class="plan-features" style="margin-top:8px">${p.highlights.map((h) => `<li>${h}</li>`).join('')}</ul>
+          <ul class="plan-features mt-8">${p.highlights.map((h) => `<li>${h}</li>`).join('')}</ul>
         </div>
       `;
       const btn = document.createElement('button');
@@ -571,8 +571,8 @@
       const checked = addonsSelected.includes(a.code) ? 'checked' : '';
       box.innerHTML = `
         <div class="item-head">
-          <label style="flex-direction:row;align-items:center;gap:8px;cursor:pointer">
-            <input type="checkbox" class="addon-check" value="${a.code}" style="width:auto" ${checked}>
+          <label class="label-row-inline">
+            <input type="checkbox" class="addon-check" value="${a.code}" ${checked}>
             <strong>${a.name}</strong>
           </label>
           <span class="badge muted">${a.symbol}${a.local_amount.toLocaleString()} (${a.billing})</span>
@@ -601,7 +601,7 @@
       if (inv.status === 'issued_po') {
         const b = document.createElement('button');
         b.className = 'btn primary small';
-        b.style.marginTop = '6px';
+        b.classList.add('mt-6');
         b.textContent = 'Mark PO Paid';
         b.addEventListener('click', async () => {
           try {
@@ -913,14 +913,14 @@
           <strong>Order Activated: ${order.order_uid} (${order.plan_code})</strong>
           <span class="badge ok">Active</span>
         </div>
-        <div class="small-txt" style="margin-top:6px">
+        <div class="small-txt mt-6">
           <strong>Buyer:</strong> ${order.buyer_name} (${order.buyer_email}) ·
           <strong>Paid:</strong> ${order.currency} ${Number(order.total_amount).toFixed(2)} (incl. tax ${order.currency} ${Number(order.tax_amount).toFixed(2)})<br>
           <strong>License Key:</strong> <code>${order.license_key}</code> ·
           <strong>Participant Code:</strong> <code>${order.participant_code}</code><br>
           ${order.device_sync_token ? `<strong>Mobile Sync Token (save now):</strong> <code>${order.device_sync_token}</code><br>` : ''}
         </div>
-        <div class="actions-row" style="margin-top:8px">
+        <div class="actions-row mt-8">
           <a class="btn primary small" href="/api/store/orders/${order.order_uid}/receipt.pdf" target="_blank" rel="noopener">Download Receipt PDF</a>
         </div>
       `;
@@ -940,12 +940,12 @@
         <strong>Checkout Ready: ${order.order_uid} (${order.plan_code})</strong>
         <span class="badge medium">Sandbox Test Mode</span>
       </div>
-      <div class="small-txt" style="margin-top:6px">
+      <div class="small-txt mt-6">
         Subtotal: ${order.currency} ${Number(order.subtotal).toFixed(2)} + Tax: ${order.currency} ${Number(order.tax_amount).toFixed(2)} =
         <strong>${order.currency} ${Number(order.total_amount).toFixed(2)}</strong> via <code>${order.payment_method}</code>.<br>
         <em>Live merchant keys (STRIPE_SECRET_KEY / RAZORPAY) are not set in this local environment; use Sandbox Confirm below to test full activation &amp; receipt generation.</em>
       </div>
-      <div class="actions-row" style="margin-top:8px">
+      <div class="actions-row mt-8">
         <button type="button" class="btn primary small" id="btn-confirm-sandbox">Complete Sandbox Payment &amp; Activate</button>
       </div>
     `;
@@ -971,9 +971,9 @@
       card.innerHTML = `
         <div>
           <div class="item-head"><strong>${p.name}</strong><span class="badge muted">${p.code}</span></div>
-          <div class="plan-price" style="margin-top:6px">${p.pricing.formatted}</div>
+          <div class="plan-price mt-6">${p.pricing.formatted}</div>
           <div class="small-txt muted">${p.tagline}</div>
-          <ul class="plan-features" style="margin-top:8px">${p.highlights.map((h) => `<li>${h}</li>`).join('')}</ul>
+          <ul class="plan-features mt-8">${p.highlights.map((h) => `<li>${h}</li>`).join('')}</ul>
         </div>
       `;
       const btn = document.createElement('button');

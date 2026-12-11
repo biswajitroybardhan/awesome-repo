@@ -75,6 +75,10 @@ requires PIN-derived encryption, sync must move to a foreground, unlocked-only m
 - **Still required on the server:** token issue/revocation, strict per-participant authorisation,
   retention and erasure controls, audit logs without clinical values, DPIA and penetration testing.
   See `docs/SECURE_SYNC.md` for the full contract.
+- The paired Hospital OS sync server hardens HTTP responses in code: strict `Content-Security-Policy`
+  (no inline styles), `Referrer-Policy: no-referrer`, `Permissions-Policy`, `X-Frame-Options: DENY`,
+  and `Cache-Control: no-store` on API paths. TLS 1.2+ and HSTS are terminated at the reverse proxy.
+  See `../khai-hospital-os/khai_hospital/app.py` and `../khai-hospital-os/deploy/nginx-tls.conf.example`.
 - Sync happens on a background thread with no visible progress; a future version should use a job
   scheduler with exponential backoff and a network constraint.
 

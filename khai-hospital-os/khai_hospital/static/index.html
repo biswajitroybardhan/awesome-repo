@@ -66,9 +66,9 @@
       <div id="store-plans-grid" class="plans-grid"></div>
 
       <!-- Self-Serve Checkout Box -->
-      <section id="store-checkout-box" class="callout hidden" style="margin-top:16px">
+      <section id="store-checkout-box" class="callout hidden mt-16">
         <div class="item-head">
-          <h3 id="checkout-plan-title" style="margin:0">Complete Purchase</h3>
+          <h3 id="checkout-plan-title" class="m-0">Complete Purchase</h3>
           <button type="button" class="btn ghost small" id="btn-close-checkout">Close</button>
         </div>
         <p class="small-txt muted" id="checkout-price-summary"></p>
@@ -89,8 +89,8 @@
               <option value="alipay_wechat">Alipay / WeChat Pay (CN/APAC)</option>
             </select>
           </label>
-          <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:400">
-            <input type="checkbox" id="co-terms" style="width:auto;margin-top:3px" required>
+          <label class="co-terms-label">
+            <input type="checkbox" id="co-terms" class="co-terms-input" required>
             <span class="small-txt">I accept the Terms, 14-day Refund Policy, Privacy Pledge (zero PHI resale), and understand KHAI is not a medical device.</span>
           </label>
           <div class="actions-row">
@@ -101,11 +101,11 @@
       </section>
 
       <!-- Order Confirmation & Activation Box -->
-      <section id="store-order-result" class="callout hidden" style="margin-top:16px"></section>
+      <section id="store-order-result" class="callout hidden mt-16"></section>
     </section>
 
     <section class="card login-card">
-      <h2 id="ui-login-title" style="margin-top:0">Hospital Role Sign-In</h2>
+      <h2 id="ui-login-title" class="mt-0">Hospital Role Sign-In</h2>
       <p class="muted">For clinic &amp; hospital staff operating the command center.</p>
       <form id="login-form" class="stack">
         <label>Username
@@ -159,12 +159,12 @@
         </div>
 
         <div class="kpi-grid" id="kpi-grid"></div>
-        <section class="card" style="margin-bottom:16px">
+        <section class="card mb-16">
           <div class="item-head">
             <h3>90-Day Pilot Outcome &amp; Safety Telemetry</h3>
             <span class="badge ok">Live Evaluation KPIs</span>
           </div>
-          <div id="pilot-kpi-strip" class="small-txt" style="margin-top:8px">Loading pilot metrics...</div>
+          <div id="pilot-kpi-strip" class="small-txt mt-8">Loading pilot metrics...</div>
         </section>
 
         <div class="split-2">
@@ -285,7 +285,7 @@
             <h3>Brownfield HL7 v2 Bridge (ADT / ORU / ORM)</h3>
             <p class="muted">Paste any HL7 v2 pipe-delimited message from a legacy HIS/LIS/RIS to parse, store, and trigger clinical agents.</p>
             <textarea id="hl7-input" rows="8"></textarea>
-            <div class="actions-row" style="margin-top:8px">
+            <div class="actions-row mt-8">
               <button type="button" class="btn primary small" id="btn-ingest-hl7">Ingest HL7 v2 Message</button>
               <button type="button" class="btn ghost small" id="btn-sample-hl7-lab">Load Critical Lab + CT Sample</button>
             </div>
@@ -299,7 +299,7 @@
             <h3>Greenfield FHIR R4 Bundle Ingestion &amp; Rail Conformance</h3>
             <p class="muted">Push a FHIR R4 Bundle (Patient, Observation, MedicationRequest, DiagnosticReport, Consent).</p>
             <textarea id="fhir-input" rows="8"></textarea>
-            <div class="actions-row" style="margin-top:8px">
+            <div class="actions-row mt-8">
               <button type="button" class="btn primary small" id="btn-ingest-fhir">Ingest FHIR R4 Bundle</button>
               <button type="button" class="btn ghost small" id="btn-sample-fhir">Load AU Core Sample Bundle</button>
               <button type="button" class="btn ghost small" id="btn-validate-rail">Validate Active Rail ($everything)</button>
@@ -340,7 +340,7 @@
           <section class="card">
             <h3>Regional Compliance &amp; Hash-Chained Audit Trail</h3>
             <div id="region-detail-box" class="callout"></div>
-            <div class="actions-row" style="margin:10px 0">
+            <div class="actions-row my-10-0">
               <button type="button" class="btn primary small" id="btn-verify-audit">Verify Hash-Chain Audit</button>
               <button type="button" class="btn ghost small" id="btn-load-audit">Reload Audit Log</button>
             </div>
@@ -379,11 +379,11 @@
           </div>
         </div>
 
-        <div id="billing-active-summary" class="card" style="margin-bottom:16px"></div>
+        <div id="billing-active-summary" class="card mb-16"></div>
 
         <div id="billing-plans-grid" class="plans-grid"></div>
 
-        <div class="split-2" style="margin-top:16px">
+        <div class="split-2 mt-16">
           <section class="card">
             <h3>Enterprise Add-Ons &amp; Integration Packs</h3>
             <div id="billing-addons-list" class="list-stack"></div>
