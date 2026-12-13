@@ -1,0 +1,158 @@
+{
+  "resourceType": "Bundle",
+  "id": "abdm-fixture-0001",
+  "meta": {
+    "profile": [
+      "https://nrces.in/ndhm/fhir/r4/StructureDefinition/Bundle"
+    ]
+  },
+  "identifier": {
+    "system": "https://abdm.gov.in/consent",
+    "value": "CONSENT-DEMO-0001"
+  },
+  "type": "collection",
+  "timestamp": "2026-12-13T09:03:00Z",
+  "total": 4,
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:Patient-SGP01",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "SGP01",
+        "meta": {
+          "profile": [
+            "https://nrces.in/ndhm/fhir/r4/StructureDefinition/Patient"
+          ]
+        },
+        "identifier": [
+          {
+            "system": "https://healthid.ndhm.gov.in",
+            "value": "sgp01.demo@sbx"
+          },
+          {
+            "system": "https://khai.hospital/participant-code",
+            "value": "SGP01"
+          }
+        ],
+        "name": [
+          {
+            "text": "SGP01"
+          }
+        ],
+        "gender": "male"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Encounter-enc-cc-0001",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "enc-cc-0001",
+        "meta": {
+          "profile": [
+            "https://nrces.in/ndhm/fhir/r4/StructureDefinition/Encounter"
+          ]
+        },
+        "identifier": [
+          {
+            "system": "https://khai.hospital/fhir/care-context",
+            "value": "CC-6f1f0c8d2f7a4b6e9c3d1a2b"
+          }
+        ],
+        "status": "finished",
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB",
+          "display": "ambulatory"
+        },
+        "subject": {
+          "reference": "Patient/SGP01"
+        },
+        "period": {
+          "start": "2026-12-12T08:00:00Z",
+          "end": "2026-12-12T08:30:00Z"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Observation-obs-1001",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-1001",
+        "meta": {
+          "profile": [
+            "https://nrces.in/ndhm/fhir/r4/StructureDefinition/Observation"
+          ]
+        },
+        "status": "final",
+        "code": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "8480-6",
+              "display": "Systolic blood pressure"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/SGP01"
+        },
+        "effectiveDateTime": "2026-12-12T08:05:00Z",
+        "valueQuantity": {
+          "value": 148,
+          "unit": "mm[Hg]",
+          "system": "http://unitsofmeasure.org",
+          "code": "mm[Hg]"
+        }
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:MedicationRequest-ORD-SGP01-2",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "ORD-SGP01-2",
+        "meta": {
+          "profile": [
+            "https://nrces.in/ndhm/fhir/r4/StructureDefinition/MedicationRequest"
+          ]
+        },
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {
+          "text": "Metformin 500mg",
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "860975"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/SGP01"
+        },
+        "authoredOn": "2026-12-10T10:00:00Z",
+        "dosageInstruction": [
+          {
+            "text": "500 mg oral BD (after food)",
+            "route": {
+              "text": "oral"
+            },
+            "timing": {
+              "code": {
+                "text": "after food"
+              },
+              "repeat": {
+                "frequency": 2,
+                "period": 1,
+                "periodUnit": "d",
+                "timeOfDay": [
+                  "08:00",
+                  "20:00"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

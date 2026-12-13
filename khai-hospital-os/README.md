@@ -56,6 +56,14 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
    - Records Taken / Skipped / Held with attribution and reasons, blocks pre-charting of future doses, and runs a sweep that escalates high-alert misses, repeated misses/skips, food-timing deviations, and refill risk to human owners.
    - Reports 7-day adherence/on-time/food-timing metrics in the Meds tab, dashboard, and Prometheus; exports structured `dosageInstruction` plus `MedicationAdministration` in FHIR `$everything`.
    - Doc: [`MEDICATION_ADHERENCE_LAYER.md`](docs/MEDICATION_ADHERENCE_LAYER.md).
+13. **ABDM / ABHA HIP Adapter — Sandbox Reference (`khai_hospital/abdm.py`)**
+    - Implements the HIE-CM **Health Information Provider** flow: care-context discovery, consent initiation/notification, consent-scoped data request, and encrypted data-push queue.
+    - Links an ABHA address or 14-digit ABHA number only after local consent; stores a SHA-256 lookup hash, encrypted value, and masked display — never plaintext.
+    - Builds minimum-necessary NRCeS/ABDM-aligned FHIR R4 collection bundles filtered by consent HI types, date range, and care contexts.
+    - Encrypts each care-context push with X25519 ECDH + HKDF-SHA256 + AES-256-GCM and queues the ciphertext in a durable delivery outbox.
+    - Callbacks require either a shared `X-ABDM-Callback-Token` or a staff JWT in development; production refuses to start ABDM without the token.
+    - **Status:** reference/sandbox adapter, **not certified**. No gateway registration, consent-manager signature, or government approval is claimed.
+    - Doc: [`ABDM_HIP_ADAPTER.md`](docs/ABDM_HIP_ADAPTER.md).
 
 ---
 
@@ -90,6 +98,15 @@ Because the CSP forbids inline styles, the UI must keep styling in `static/style
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+Validate the ABDM adapter fixtures and the ECDH/HKDF/AES-GCM round-trip:
+
+```powershell
+python -m khai_hospital.cli abdm-conformance
+python -m khai_hospital.cli abdm-outbox --status queued
+```
+
+ABDM is enabled by default outside production; set `KHAI_ABDM_ENABLED=0` to disable it, or configure `KHAI_ABDM_ENV`, `KHAI_ABDM_HIP_ID`, `KHAI_ABDM_CALLBACK_TOKEN`, and optional gateway credentials for a real deployment.
 
 Preview data retention without deleting anything:
 

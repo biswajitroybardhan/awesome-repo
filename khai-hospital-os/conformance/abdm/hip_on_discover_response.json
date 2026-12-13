@@ -1,0 +1,25 @@
+{
+  "requestId": "REQ-DISC-0001",
+  "timestamp": "2026-12-13T09:00:01Z",
+  "transactionId": "TX-DISC-0001",
+  "patient": {
+    "referenceNumber": "SGP01",
+    "display": "SGP01",
+    "careContexts": [
+      {
+        "referenceNumber": "CC-6f1f0c8d2f7a4b6e9c3d1a2b",
+        "display": "Outpatient record — Cardiometabolic Clinic · SG"
+      },
+      {
+        "referenceNumber": "CC-9a2b4c6d8e0f1a3b5c7d9e1f",
+        "display": "Medication — Metformin 500mg (500 mg)"
+      }
+    ],
+    "matchedBy": [
+      "ABHA_ADDRESS"
+    ]
+  },
+  "resp": {
+    "requestId": "REQ-DISC-0001"
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "version": "1.0",
+  "spec": "ABDM Health Data Interchange 1.0 (NRCeS FHIR IG 6.5 baseline)",
+  "notes": "Reference fixtures for the KHAI ABDM HIP adapter. Identifiers are synthetic. Signatures, ciphertext and care-context IDs are placeholders and are not valid production artefacts.",
+  "fixtures": [
+    {
+      "file": "hip_on_discover_request.json",
+      "kind": "discover_request",
+      "direction": "hie-cm-to-hip",
+      "required": ["requestId", "transactionId", "patient"]
+    },
+    {
+      "file": "hip_on_discover_response.json",
+      "kind": "discover_response",
+      "direction": "hip-to-hie-cm",
+      "required": ["requestId", "transactionId", "patient", "resp"]
+    },
+    {
+      "file": "hip_on_init_request.json",
+      "kind": "consent_request",
+      "direction": "hie-cm-to-hip",
+      "required": ["consentId", "requestId", "consent"]
+    },
+    {
+      "file": "hip_on_init_response.json",
+      "kind": "consent_response",
+      "direction": "hip-to-hie-cm",
+      "required": ["consentId", "requestId", "acknowledgement", "resp"]
+    },
+    {
+      "file": "hip_on_request.json",
+      "kind": "data_request",
+      "direction": "hie-cm-to-hip",
+      "required": ["transactionId", "requestId", "hiRequest"]
+    },
+    {
+      "file": "hip_data_push.json",
+      "kind": "data_push",
+      "direction": "hip-to-hiu",
+      "required": ["transactionId", "entries", "keyMaterial"]
+    },
+    {
+      "file": "fhir_abdm_bundle.json",
+      "kind": "fhir_bundle",
+      "direction": "hip-to-hiu",
+      "required": ["resourceType", "entry"]
+    },
+    {
+      "file": "hip_on_notify.json",
+      "kind": "notify",
+      "direction": "hie-cm-to-hip",
+      "required": ["requestId", "notification"]
+    }
+  ]
+}

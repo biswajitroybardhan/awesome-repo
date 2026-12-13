@@ -1,0 +1,28 @@
+{
+  "transactionId": "TX-DATA-0001",
+  "requestId": "REQ-DATA-0001",
+  "timestamp": "2026-12-13T09:02:00Z",
+  "hiRequest": {
+    "consent": {
+      "id": "CONSENT-DEMO-0001"
+    },
+    "dateRange": {
+      "from": "2025-12-13T00:00:00Z",
+      "to": "2026-12-13T23:59:59Z"
+    },
+    "dataPushUrl": "https://hiu.example.in/api/v3/data-flow/health-information",
+    "keyMaterial": {
+      "cryptoAlg": "ECDH",
+      "curve": "Curve25519",
+      "dhPublicKey": {
+        "keyValue": "MCowBQYDK2VuAyEA4bMFAghF+bdZx/GLo2x3VFlTM+t/rU5C6i/OVt7KzAM=",
+        "expiry": "2026-12-14T09:02:00Z",
+        "parameters": "Curve25519"
+      },
+      "nonce": "ni41ImiSfjAwnAdSaXpY9h6fxogtnIDpzzjgJlAkSHI="
+    }
+  },
+  "resp": {
+    "requestId": "REQ-DATA-0001"
+  }
+}

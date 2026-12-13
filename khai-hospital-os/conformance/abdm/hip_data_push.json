@@ -1,0 +1,23 @@
+{
+  "transactionId": "TX-DATA-0001",
+  "entries": [
+    {
+      "careContextReference": "CC-6f1f0c8d2f7a4b6e9c3d1a2b",
+      "content": "RklYVFVSRS1DSVBIRVJURVhULU5PVC1SRUFMLUJBU0U2NA==",
+      "media": "application/fhir+json",
+      "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "keyMaterial": {
+    "cryptoAlg": "ECDH",
+    "curve": "Curve25519",
+    "dhPublicKey": {
+      "keyValue": "MCowBQYDK2VuAyEA4bMFAghF+bdZx/GLo2x3VFlTM+t/rU5C6i/OVt7KzAM=",
+      "expiry": "2026-12-14T09:03:00Z",
+      "parameters": "Curve25519"
+    },
+    "nonce": "ni41ImiSfjAwnAdSaXpY9h6fxogtnIDpzzjgJlAkSHI="
+  },
+  "pageNumber": 1,
+  "pageCount": 1
+}

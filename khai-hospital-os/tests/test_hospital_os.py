@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -9,7 +10,7 @@ import unittest
 
 from cryptography.fernet import Fernet
 
-from khai_hospital import create_app
+from khai_hospital import abdm, create_app
 from khai_hospital.billing import sign_webhook_payload
 from khai_hospital.config import load_config
 from khai_hospital.db import connect
@@ -333,6 +334,224 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(dosage["route"]["text"], "oral")
         self.assertIn("after food", dosage["timing"]["code"]["text"])
         self.assertEqual(len(dosage["timing"]["repeat"]["timeOfDay"]), 2)
+
+    def test_abdm_hip_discovery_consent_encrypted_transfer_and_conformance(self):
+        coord_tok = self._login("coord.lin")
+        admin_tok = self._login("admin")
+
+        # Callbacks are never anonymous in development either.
+        self.assertEqual(self.client.post("/api/abdm/hip/on-discover", json={}).status_code, 401)
+
+        r_link = self.client.post(
+            "/api/abdm/patients/SGP01/link-abha",
+            headers=self._auth(coord_tok),
+            json={"abha": "sgp01.demo@sbx"},
+        )
+        self.assertEqual(r_link.status_code, 201, r_link.get_data(as_text=True))
+        self.assertIn("***@sbx", r_link.get_json()["abha_masked"])
+
+        r_ctx = self.client.get("/api/abdm/care-contexts/SGP01", headers=self._auth(coord_tok))
+        self.assertEqual(r_ctx.status_code, 200)
+        contexts = r_ctx.get_json()["care_contexts"]
+        self.assertGreaterEqual(len(contexts), 2)
+        self.assertTrue(any(c["reference"].startswith("MedicationRequest/") for c in contexts))
+
+        r_disc = self.client.post(
+            "/api/abdm/hip/on-discover",
+            headers=self._auth(coord_tok),
+            json={
+                "requestId": "REQ-DISC-T1",
+                "transactionId": "TX-DISC-T1",
+                "patient": {"id": "sgp01.demo@sbx"},
+            },
+        )
+        self.assertEqual(r_disc.status_code, 200, r_disc.get_data(as_text=True))
+        discovered = r_disc.get_json()
+        self.assertGreaterEqual(len(discovered["patient"]["careContexts"]), 2)
+        self.assertEqual(discovered["patient"]["matchedBy"], ["ABHA_ADDRESS"])
+
+        range_from = "2020-01-01T00:00:00Z"
+        range_to = "2030-01-01T00:00:00Z"
+        r_init = self.client.post(
+            "/api/abdm/hip/on-init",
+            headers=self._auth(coord_tok),
+            json={
+                "consentId": "CONSENT-T1",
+                "requestId": "REQ-INIT-T1",
+                "transactionId": "TX-INIT-T1",
+                "consent": {
+                    "patient": {"id": "sgp01.demo@sbx"},
+                    "purpose": {"code": "CAREMGT", "text": "Care Management"},
+                    "hiTypes": ["OPConsultation", "Prescription", "DiagnosticReport", "WellnessRecord"],
+                    "permission": {
+                        "accessMode": "VIEW",
+                        "dateRange": {"from": range_from, "to": range_to},
+                        "dataEraseAt": "2031-01-01T00:00:00Z",
+                    },
+                },
+                "signature": "fixture-signature",
+            },
+        )
+        self.assertEqual(r_init.status_code, 200, r_init.get_data(as_text=True))
+        self.assertEqual(r_init.get_json()["acknowledgement"]["status"], "GRANTED")
+
+        receiver = abdm.generate_key_material()
+
+        def data_request(date_from: str, date_to: str):
+            return self.client.post(
+                "/api/abdm/hip/on-request",
+                headers=self._auth(coord_tok),
+                json={
+                    "transactionId": "TX-DATA-T1",
+                    "requestId": "REQ-DATA-T1",
+                    "hiRequest": {
+                        "consent": {"id": "CONSENT-T1"},
+                        "dateRange": {"from": date_from, "to": date_to},
+                        "dataPushUrl": "https://hiu.example.in/api/v3/data-flow/health-information",
+                        "keyMaterial": {
+                            "cryptoAlg": "ECDH",
+                            "curve": "Curve25519",
+                            "dhPublicKey": {
+                                "keyValue": receiver["x509_public_key"],
+                                "expiry": "2030-01-01T00:00:00Z",
+                                "parameters": "Curve25519",
+                            },
+                            "nonce": receiver["nonce"],
+                        },
+                    },
+                },
+            )
+
+        r_data = data_request(range_from, range_to)
+        self.assertEqual(r_data.status_code, 200, r_data.get_data(as_text=True))
+        data = r_data.get_json()
+        self.assertGreater(data["delivery"]["queued"], 0)
+        self.assertEqual(data["hiRequest"]["sessionStatus"], "QUEUED")
+        self.assertTrue(data["transfers"])
+
+        r_out = self.client.get("/api/abdm/outbox", headers=self._auth(admin_tok))
+        self.assertEqual(r_out.status_code, 200)
+        messages = [
+            m for m in r_out.get_json()["messages"]
+            if m["transaction_id"] == "TX-DATA-T1" and m["action"] == "data_push"
+        ]
+        self.assertGreaterEqual(len(messages), len(data["transfers"]))
+
+        # Decrypt one queued push exactly as an HIU would.
+        message = messages[0]
+        push = message["payload"]
+        entry = push["entries"][0]
+        plaintext = abdm.decrypt_bundle_from_transfer(
+            entry["content"],
+            receiver["private_key"],
+            push["keyMaterial"]["dhPublicKey"]["keyValue"],
+            receiver["nonce"],
+            push["keyMaterial"]["nonce"],
+        )
+        self.assertEqual(entry["checksum"], "sha256:" + hashlib.sha256(plaintext).hexdigest())
+        bundle = json.loads(plaintext)
+        self.assertEqual(bundle["resourceType"], "Bundle")
+        resources = [e["resource"] for e in bundle["entry"]]
+        patient = next(r for r in resources if r["resourceType"] == "Patient")
+        self.assertIn(
+            "https://nrces.in/ndhm/fhir/r4/StructureDefinition/Patient",
+            patient["meta"]["profile"],
+        )
+        self.assertTrue(any(
+            i["system"] == "https://healthid.ndhm.gov.in" for i in patient["identifier"]
+        ))
+        self.assertFalse(any(r["resourceType"] in {"Consent", "Provenance"} for r in resources))
+        self.assertTrue(all(
+            r.get("meta", {}).get("profile") is not None
+            for r in resources
+            if r["resourceType"] in {"Patient", "Encounter", "Observation", "MedicationRequest", "DiagnosticReport", "CarePlan"}
+        ))
+
+        r_sent = self.client.post(
+            f"/api/abdm/outbox/{message['message_id']}/mark-sent",
+            headers=self._auth(admin_tok),
+            json={},
+        )
+        self.assertEqual(r_sent.status_code, 200, r_sent.get_data(as_text=True))
+        self.assertEqual(r_sent.get_json()["status"], "sent")
+
+        # Requests outside the consent window cannot release data.
+        r_bad_range = data_request("1990-01-01T00:00:00Z", range_to)
+        self.assertEqual(r_bad_range.status_code, 403)
+
+        r_revoke = self.client.post(
+            "/api/abdm/hip/on-notify",
+            headers=self._auth(coord_tok),
+            json={
+                "requestId": "REQ-NOTIFY-T1",
+                "transactionId": "TX-NOTIFY-T1",
+                "notification": {"consentId": "CONSENT-T1", "status": "REVOKED"},
+            },
+        )
+        self.assertEqual(r_revoke.status_code, 200, r_revoke.get_data(as_text=True))
+        self.assertEqual(r_revoke.get_json()["acknowledgement"]["status"], "OK")
+        self.assertEqual(data_request(range_from, range_to).status_code, 403)
+
+        # A historical consent must not leak current data when the HIU omits dates.
+        r_hist_init = self.client.post(
+            "/api/abdm/hip/on-init",
+            headers=self._auth(coord_tok),
+            json={
+                "consentId": "CONSENT-HIST",
+                "requestId": "REQ-INIT-HIST",
+                "transactionId": "TX-INIT-HIST",
+                "consent": {
+                    "patient": {"id": "sgp01.demo@sbx"},
+                    "purpose": {"code": "CAREMGT", "text": "Care Management"},
+                    "hiTypes": ["OPConsultation", "Prescription"],
+                    "permission": {
+                        "accessMode": "VIEW",
+                        "dateRange": {
+                            "from": "2000-01-01T00:00:00Z",
+                            "to": "2001-01-01T00:00:00Z",
+                        },
+                        "dataEraseAt": "2031-01-01T00:00:00Z",
+                    },
+                },
+                "signature": "fixture-signature",
+            },
+        )
+        self.assertEqual(r_hist_init.status_code, 200, r_hist_init.get_data(as_text=True))
+        r_hist_req = self.client.post(
+            "/api/abdm/hip/on-request",
+            headers=self._auth(coord_tok),
+            json={
+                "transactionId": "TX-DATA-HIST",
+                "requestId": "REQ-DATA-HIST",
+                "hiRequest": {
+                    "consent": {"id": "CONSENT-HIST"},
+                    "dataPushUrl": "https://hiu.example.in/api/v3/data-flow/health-information",
+                    "keyMaterial": {
+                        "cryptoAlg": "ECDH",
+                        "curve": "Curve25519",
+                        "dhPublicKey": {
+                            "keyValue": receiver["x509_public_key"],
+                            "expiry": "2030-01-01T00:00:00Z",
+                            "parameters": "Curve25519",
+                        },
+                        "nonce": receiver["nonce"],
+                    },
+                },
+            },
+        )
+        self.assertEqual(r_hist_req.status_code, 404)
+        self.assertEqual(r_hist_req.get_json()["error"], "abdm_no_data_in_range")
+
+        r_conf = self.client.get("/api/abdm/conformance", headers=self._auth(admin_tok))
+        self.assertEqual(r_conf.status_code, 200)
+        self.assertTrue(r_conf.get_json()["ok"], r_conf.get_data(as_text=True))
+        self.assertTrue(r_conf.get_json()["crypto_selftest"])
+
+        status = self.client.get("/api/abdm/status", headers=self._auth(coord_tok)).get_json()
+        self.assertGreaterEqual(status["counts"]["linked_patients"], 1)
+        self.assertGreaterEqual(status["counts"]["care_contexts"], 2)
+        self.assertGreaterEqual(status["counts"]["transactions"], 3)
+        self.assertNotIn("ABDM_CLIENT_SECRET", json.dumps(status))
 
     def test_mdt_signoff_pdf_consent_revocation_and_guide(self):
         clin_tok = self._login("dr.chen")

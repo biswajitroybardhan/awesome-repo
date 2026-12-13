@@ -8,6 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from .abdm import list_outbox, run_conformance
 from .config import load_config
 from .db import connect, init_db, now_iso
 from .medication_adherence import run_adherence_sweep
@@ -89,6 +90,22 @@ def cmd_retention(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_abdm_conformance(args: argparse.Namespace) -> int:
+    res = run_conformance(args.fixtures)
+    print(json.dumps(res, indent=2, sort_keys=True))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_abdm_outbox(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    conn = connect(cfg["DB_PATH"])
+    init_db(conn)
+    rows = list_outbox(conn, status=args.status, limit=args.limit)
+    conn.close()
+    print(json.dumps({"messages": rows}, indent=2, sort_keys=True))
+    return 0
+
+
 def cmd_meds_sweep(_args: argparse.Namespace) -> int:
     cfg = load_config()
     conn = connect(cfg["DB_PATH"])
@@ -124,6 +141,15 @@ def main() -> int:
 
     p_med = sub.add_parser("meds-sweep", help="Extend schedules and escalate missed or mistimed doses")
     p_med.set_defaults(func=cmd_meds_sweep)
+
+    p_abdm = sub.add_parser("abdm-conformance", help="Validate ABDM fixtures and the ECDH/AES-GCM round-trip")
+    p_abdm.add_argument("--fixtures", default=None, help="Fixture directory (defaults to conformance/abdm)")
+    p_abdm.set_defaults(func=cmd_abdm_conformance)
+
+    p_abdm_out = sub.add_parser("abdm-outbox", help="List queued ABDM callback/data-push messages")
+    p_abdm_out.add_argument("--status", default=None, help="Filter by status: queued, sent, failed")
+    p_abdm_out.add_argument("--limit", type=int, default=100)
+    p_abdm_out.set_defaults(func=cmd_abdm_outbox)
 
     args = parser.parse_args()
     return args.func(args)

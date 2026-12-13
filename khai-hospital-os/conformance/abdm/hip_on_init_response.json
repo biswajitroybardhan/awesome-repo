@@ -1,0 +1,16 @@
+{
+  "consentId": "CONSENT-DEMO-0001",
+  "requestId": "REQ-INIT-0001",
+  "timestamp": "2026-12-13T09:01:01Z",
+  "consentArtefact": {
+    "consentId": "CONSENT-DEMO-0001",
+    "status": "GRANTED",
+    "signatureStatus": "provided"
+  },
+  "acknowledgement": {
+    "status": "GRANTED"
+  },
+  "resp": {
+    "requestId": "REQ-INIT-0001"
+  }
+}

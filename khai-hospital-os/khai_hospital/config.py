@@ -56,6 +56,18 @@ def load_config(overrides: dict | None = None) -> dict:
             raise RuntimeError("KHAI_PAYMENT_WEBHOOK_SECRET is required when KHAI_ENV=production")
         webhook_secret = "dev-webhook-secret-change-in-prod"
 
+    raw_abdm_enabled = overrides.get("ABDM_ENABLED")
+    if raw_abdm_enabled is None:
+        raw_abdm_enabled = os.environ.get("KHAI_ABDM_ENABLED", "0" if is_prod else "1")
+    abdm_enabled = str(raw_abdm_enabled).strip().lower() in {"1", "true", "yes", "on"}
+
+    abdm_callback_token = (
+        overrides.get("ABDM_CALLBACK_TOKEN")
+        or os.environ.get("KHAI_ABDM_CALLBACK_TOKEN", "")
+    ).strip()
+    if is_prod and abdm_enabled and not abdm_callback_token:
+        raise RuntimeError("KHAI_ABDM_CALLBACK_TOKEN is required when ABDM is enabled in production")
+
     default_seed = "0" if is_prod else "1"
     cfg = {
         "APP_NAME": "KHAI Hospital OS",
@@ -77,6 +89,20 @@ def load_config(overrides: dict | None = None) -> dict:
         "PUBLIC_BASE_URL": os.environ.get("KHAI_PUBLIC_BASE_URL", "http://127.0.0.1:8080").rstrip("/"),
         "DEFAULT_REGION": os.environ.get("KHAI_DEFAULT_REGION", "SG").upper(),
         "SEED_DEMO": os.environ.get("KHAI_SEED_DEMO", default_seed) == "1",
+        "ABDM_ENABLED": abdm_enabled,
+        "ABDM_ENV": (overrides.get("ABDM_ENV") or os.environ.get("KHAI_ABDM_ENV", "sandbox")).strip().lower(),
+        "ABDM_HIP_ID": (overrides.get("ABDM_HIP_ID") or os.environ.get("KHAI_ABDM_HIP_ID", "")).strip(),
+        "ABDM_CLIENT_ID": (overrides.get("ABDM_CLIENT_ID") or os.environ.get("KHAI_ABDM_CLIENT_ID", "")).strip(),
+        "ABDM_CLIENT_SECRET": (overrides.get("ABDM_CLIENT_SECRET") or os.environ.get("KHAI_ABDM_CLIENT_SECRET", "")).strip(),
+        "ABDM_CALLBACK_TOKEN": abdm_callback_token,
+        "ABDM_GATEWAY_BASE_URL": (
+            overrides.get("ABDM_GATEWAY_BASE_URL")
+            or os.environ.get("KHAI_ABDM_GATEWAY_BASE_URL", "https://sandbox.abdm.gov.in")
+        ).rstrip("/"),
+        "ABDM_FHIR_PROFILE_BASE": (
+            overrides.get("ABDM_FHIR_PROFILE_BASE")
+            or os.environ.get("KHAI_ABDM_FHIR_PROFILE_BASE", "https://nrces.in/ndhm/fhir/r4/StructureDefinition")
+        ).rstrip("/"),
     }
     cfg.update(overrides)
     return cfg

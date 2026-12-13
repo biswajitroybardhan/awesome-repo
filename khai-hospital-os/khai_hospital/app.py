@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import hmac
 import json
 import os
 import uuid
@@ -18,6 +20,21 @@ from .agents import (
     run_closed_loop_medication_agent,
     run_hospital_wide_sweep,
     run_mdt_diagnostics_agent,
+)
+from .abdm import (
+    AbdmError,
+    adapter_status,
+    handle_consent_init,
+    handle_consent_notify,
+    handle_data_request,
+    handle_discover,
+    link_care_contexts,
+    link_patient_abha,
+    list_care_contexts,
+    list_outbox,
+    mark_outbox_sent,
+    run_conformance,
+    sync_care_contexts,
 )
 from .billing import (
     check_entitlement,
@@ -70,6 +87,7 @@ from .security import (
     CryptoBox,
     append_audit,
     authenticate_sync_device,
+    decode_jwt,
     hash_password,
     issue_jwt,
     require_roles,
@@ -135,6 +153,69 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
         )
         return resp
+
+    def require_abdm_callback(fn):
+        """Authenticate an ABDM HIE-CM callback.
+
+        Production requires the shared ``X-ABDM-Callback-Token`` (set
+        ``KHAI_ABDM_CALLBACK_TOKEN``) until real gateway JWT/mTLS verification is
+        wired in. In development, a staff JWT is accepted so the flow can be
+        exercised from tests and the browser.
+        """
+
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            if not cfg.get("ABDM_ENABLED", False):
+                return jsonify({"error": "abdm_disabled", "message": "ABDM adapter is disabled"}), 503
+            configured = (cfg.get("ABDM_CALLBACK_TOKEN") or "").strip()
+            provided = request.headers.get("X-ABDM-Callback-Token", "")
+            if configured:
+                if not hmac.compare_digest(provided, configured):
+                    return jsonify({"error": "unauthorized", "message": "Invalid ABDM callback token"}), 401
+                g.user = {
+                    "username": "abdm_gateway",
+                    "display_name": "ABDM HIE-CM Gateway",
+                    "role": "system",
+                    "department": "Interoperability",
+                    "active": 1,
+                }
+            else:
+                if (cfg.get("ENV") or "").lower() == "production":
+                    return (
+                        jsonify(
+                            {
+                                "error": "abdm_not_configured",
+                                "message": "ABDM_CALLBACK_TOKEN must be configured in production",
+                            }
+                        ),
+                        503,
+                    )
+                auth_header = request.headers.get("Authorization", "")
+                token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+                claims = decode_jwt(token, cfg["JWT_SECRET"]) if token else None
+                if not claims:
+                    return (
+                        jsonify(
+                            {
+                                "error": "unauthorized",
+                                "message": "Staff JWT or X-ABDM-Callback-Token is required",
+                            }
+                        ),
+                        401,
+                    )
+                user = g.db.execute(
+                    "SELECT username, display_name, role, department, active FROM users WHERE username = ?",
+                    (claims.get("sub"),),
+                ).fetchone()
+                if not user or not user["active"] or user["role"] not in ("admin", "coordinator", "clinician"):
+                    return jsonify({"error": "forbidden", "message": "ABDM callback role is not permitted"}), 403
+                g.user = dict(user)
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    def abdm_error(exc: AbdmError):
+        return jsonify({"error": exc.code, "message": str(exc)}), exc.status
 
     # ── Public / Health / Meta / Metrics ──────────────────────────────────────
 
@@ -1278,6 +1359,163 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         )
         g.db.commit()
         return jsonify(bundle)
+
+    # ── ABDM / ABHA Health Information Provider adapter ───────────────────────
+
+    @app.get("/api/abdm/status")
+    @require_roles()
+    def abdm_status():
+        return jsonify(adapter_status(g.db, cfg))
+
+    @app.get("/api/abdm/conformance")
+    @require_roles("admin", "coordinator", "clinician")
+    def abdm_conformance():
+        return jsonify(run_conformance())
+
+    @app.get("/api/abdm/care-contexts/<code>")
+    @require_roles()
+    def abdm_care_contexts(code: str):
+        code = code.upper()
+        if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
+            return jsonify({"error": "not_found"}), 404
+        contexts = sync_care_contexts(g.db, code)
+        g.db.commit()
+        return jsonify({"code": code, "count": len(contexts), "care_contexts": contexts})
+
+    @app.post("/api/abdm/patients/<code>/link-abha")
+    @require_roles("coordinator", "admin")
+    def abdm_link_abha(code: str):
+        body = request.get_json(silent=True) or {}
+        abha = body.get("abha") or body.get("abha_address") or body.get("abhaNumber") or ""
+        try:
+            result = link_patient_abha(
+                g.db,
+                g.crypto,
+                code=code.upper(),
+                abha=str(abha),
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except AbdmError as exc:
+            return abdm_error(exc)
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.post("/api/abdm/patients/<code>/care-contexts/link")
+    @require_roles("coordinator", "clinician", "admin")
+    def abdm_link_care_contexts(code: str):
+        code = code.upper()
+        if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
+            return jsonify({"error": "not_found"}), 404
+        body = request.get_json(silent=True) or {}
+        raw = body.get("care_context_ids") or body.get("careContexts") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        ids = []
+        for item in raw:
+            if isinstance(item, str):
+                ids.append(item)
+            elif isinstance(item, dict):
+                ref = item.get("care_context_id") or item.get("careContextReference") or item.get("referenceNumber")
+                if ref:
+                    ids.append(str(ref))
+        linked = link_care_contexts(
+            g.db,
+            code=code,
+            care_context_ids=ids,
+            actor=g.user["username"],
+            role=g.user["role"],
+            region_code=active_region_code(g.db),
+        )
+        g.db.commit()
+        return jsonify({"code": code, "count": len(linked), "linked": linked})
+
+    @app.post("/api/abdm/hip/on-discover")
+    @require_abdm_callback
+    def abdm_on_discover():
+        payload = request.get_json(silent=True) or {}
+        if not payload:
+            return jsonify({"error": "invalid_payload", "message": "A JSON body is required"}), 400
+        result = handle_discover(
+            g.db, g.crypto, payload,
+            actor=g.user["username"], role=g.user["role"],
+            region_code=active_region_code(g.db),
+        )
+        g.db.commit()
+        return jsonify(result)
+
+    @app.post("/api/abdm/hip/on-init")
+    @require_abdm_callback
+    def abdm_on_init():
+        payload = request.get_json(silent=True) or {}
+        if not payload:
+            return jsonify({"error": "invalid_payload", "message": "A JSON body is required"}), 400
+        result = handle_consent_init(
+            g.db, g.crypto, payload,
+            actor=g.user["username"], role=g.user["role"],
+            region_code=active_region_code(g.db),
+        )
+        g.db.commit()
+        return jsonify(result)
+
+    @app.post("/api/abdm/hip/on-request")
+    @require_abdm_callback
+    def abdm_on_request():
+        payload = request.get_json(silent=True) or {}
+        if not payload:
+            return jsonify({"error": "invalid_payload", "message": "A JSON body is required"}), 400
+        try:
+            result = handle_data_request(
+                g.db, g.crypto, payload,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except AbdmError as exc:
+            g.db.rollback()
+            return abdm_error(exc)
+        g.db.commit()
+        return jsonify(result)
+
+    @app.post("/api/abdm/hip/on-notify")
+    @require_abdm_callback
+    def abdm_on_notify():
+        payload = request.get_json(silent=True) or {}
+        if not payload:
+            return jsonify({"error": "invalid_payload", "message": "A JSON body is required"}), 400
+        result = handle_consent_notify(
+            g.db, g.crypto, payload,
+            actor=g.user["username"], role=g.user["role"],
+            region_code=active_region_code(g.db),
+        )
+        g.db.commit()
+        return jsonify(result)
+
+    @app.get("/api/abdm/outbox")
+    @require_roles("admin", "coordinator")
+    def abdm_outbox():
+        status = (request.args.get("status") or "").strip() or None
+        try:
+            limit = int(request.args.get("limit", "100"))
+        except ValueError:
+            limit = 100
+        return jsonify({"messages": list_outbox(g.db, status=status, limit=limit)})
+
+    @app.post("/api/abdm/outbox/<message_id>/mark-sent")
+    @require_roles("admin", "coordinator")
+    def abdm_outbox_mark_sent(message_id: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = mark_outbox_sent(
+                g.db,
+                message_id,
+                success=bool(body.get("success", True)),
+                error=str(body.get("error") or ""),
+            )
+        except AbdmError as exc:
+            return abdm_error(exc)
+        g.db.commit()
+        return jsonify(result)
 
     @app.post("/api/devices/register")
     @require_roles("coordinator", "admin")

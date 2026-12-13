@@ -1,0 +1,13 @@
+{
+  "requestId": "REQ-NOTIFY-0001",
+  "timestamp": "2026-12-13T09:04:00Z",
+  "transactionId": "TX-NOTIFY-0001",
+  "notification": {
+    "consentId": "CONSENT-DEMO-0001",
+    "status": "REVOKED",
+    "eventType": "CONSENT"
+  },
+  "resp": {
+    "requestId": "REQ-NOTIFY-0001"
+  }
+}

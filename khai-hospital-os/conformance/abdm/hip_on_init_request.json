@@ -1,0 +1,38 @@
+{
+  "consentId": "CONSENT-DEMO-0001",
+  "requestId": "REQ-INIT-0001",
+  "timestamp": "2026-12-13T09:01:00Z",
+  "transactionId": "TX-INIT-0001",
+  "consent": {
+    "patient": {
+      "id": "sgp01.demo@sbx"
+    },
+    "purpose": {
+      "code": "CAREMGT",
+      "text": "Care Management"
+    },
+    "hiTypes": [
+      "OPConsultation",
+      "Prescription",
+      "DiagnosticReport",
+      "WellnessRecord"
+    ],
+    "permission": {
+      "accessMode": "VIEW",
+      "dateRange": {
+        "from": "2025-12-13T00:00:00Z",
+        "to": "2026-12-13T23:59:59Z"
+      },
+      "dataEraseAt": "2027-12-13T23:59:59Z",
+      "frequency": {
+        "unit": "HOUR",
+        "value": 1,
+        "repeats": 0
+      }
+    }
+  },
+  "signature": "sandbox-fixture-signature-not-a-real-consent-manager-signature",
+  "resp": {
+    "requestId": "REQ-INIT-0001"
+  }
+}

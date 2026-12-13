@@ -100,9 +100,9 @@ specifications and re-run conformance before every government submission.
 
 | # | Workstream | Current state | Needed | Effort (person-weeks) |
 | --- | --- | --- | --- | --- |
-| T1 | ABDM HIP/HIU adapter | `regions.py` IN profile only; generic FHIR export | `abdm.py`: consent request/artefact, health-information request, encrypted data transfer, gateway callbacks, retries, idempotency | 8–12 |
-| T2 | NRCeS/ABDM FHIR conformance | Generic R4 resources | Profile validation harness, required code systems (SNOMED CT India, LOINC, ICD-10), conformance test fixtures | 4–6 |
-| T3 | Identity and consent | Pseudonymous participant code + manual link | ABHA linking/unlinking, HPR/HFR lookup, DPDP consent receipts, revocation propagation | 4–6 |
+| T1 | ABDM HIP/HIU adapter | Reference HIP adapter in `abdm.py`: discovery, consent artefacts, consent-scoped FHIR export, encrypted outbox, callback token (uncertified; no HIU or gateway client) | Sandbox registration, HIU flow, gateway client + delivery worker, JWT/mTLS callback verification, idempotency | 8–12 |
+| T2 | NRCeS/ABDM FHIR conformance | Profile metadata overlay + fixture conformance runner | Full profile validation harness, required code systems (SNOMED CT India, LOINC, ICD-10), terminology validation | 4–6 |
+| T3 | Identity and consent | ABHA link with hash + encrypted value + masked display; consent scope/revocation enforced | HPR/HFR lookup, DPDP consent receipts, revocation propagation, consent-manager signature verification | 4–6 |
 | T4 | Scale and tenancy | Single SQLite database | PostgreSQL support, facility tenancy, migrations, backup/restore, HA runbook, load test | 8–12 |
 | T5 | Offline edge hardening | Android sync v2 | Conflict resolution policy, store-and-forward for labs/meds, low-storage mode, signed updates | 6–8 |
 | T6 | Government integrations | HL7 v2, DICOMweb, FHIR | DHIS2 aggregate/tracker push, OpenHIM/OpenHIE adapter, state HMIS ADT/ORU bridge | 6–10 |
@@ -325,9 +325,11 @@ model.
 
 ### Weeks 5–8 — ABDM vertical slice and demo
 
-- Implement `khai_hospital/abdm.py` skeleton: consent artefact store, HIP data-response
-  builder, HIU request builder, callback verification, idempotency, audit entries.
-- Wire ABHA linking behind the existing identity-link table; keep revocation tested.
+- Extend the reference `khai_hospital/abdm.py` HIP adapter into the sandbox flow: gateway
+  client and delivery worker, gateway JWT/mTLS verification, real consent-manager signature
+  checks, HIU request builder, idempotency, and audit coverage.
+- Keep ABHA linking on the hash + encrypted value + masked display model; keep revocation and
+  consent date-range enforcement tested.
 - Add DHIS2 aggregate export endpoint (`/api/interop/dhis2/export`) with a dry-run mode.
 - Produce a synthetic district demo: 4 facilities, NEWS2 escalation, bed board, meds loop,
   ABDM consent flow, DHIS2 export.

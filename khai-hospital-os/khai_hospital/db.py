@@ -419,6 +419,106 @@ CREATE TABLE IF NOT EXISTS consumer_orders (
     paid_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_consumer_orders_email ON consumer_orders(buyer_email);
+
+-- ── ABDM / ABHA HIP adapter (additive, reference implementation) ─────────────
+CREATE TABLE IF NOT EXISTS abdm_patient_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    abha_address_hash TEXT NOT NULL UNIQUE,
+    abha_address_enc BLOB NOT NULL,
+    abha_address_masked TEXT NOT NULL,
+    abha_number_enc BLOB,
+    abha_number_last4 TEXT,
+    link_status TEXT NOT NULL DEFAULT 'linked',
+    consent_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_abdm_links_code ON abdm_patient_links(code);
+
+CREATE TABLE IF NOT EXISTS abdm_care_contexts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    care_context_id TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    reference TEXT NOT NULL,
+    display TEXT NOT NULL,
+    cc_type TEXT NOT NULL DEFAULT 'OPConsultation',
+    hi_types_json TEXT NOT NULL DEFAULT '[]',
+    occurred_at TEXT,
+    linked INTEGER NOT NULL DEFAULT 0,
+    linked_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_abdm_cc_code ON abdm_care_contexts(code);
+
+CREATE TABLE IF NOT EXISTS abdm_consents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    consent_id TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'GRANTED',
+    purpose_code TEXT NOT NULL DEFAULT 'CAREMGT',
+    purpose_text TEXT NOT NULL DEFAULT 'Care Management',
+    hi_types_json TEXT NOT NULL DEFAULT '[]',
+    date_from TEXT,
+    date_to TEXT,
+    expiry_at TEXT,
+    access_mode TEXT NOT NULL DEFAULT 'VIEW',
+    consent_manager TEXT NOT NULL DEFAULT 'ABDM-HIE-CM',
+    signature TEXT NOT NULL DEFAULT '',
+    signature_status TEXT NOT NULL DEFAULT 'unverified',
+    granted_at TEXT NOT NULL,
+    revoked_at TEXT,
+    raw_enc BLOB
+);
+CREATE INDEX IF NOT EXISTS idx_abdm_consents_code ON abdm_consents(code);
+
+CREATE TABLE IF NOT EXISTS abdm_transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    transaction_id TEXT NOT NULL UNIQUE,
+    request_id TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    direction TEXT NOT NULL DEFAULT 'inbound',
+    status TEXT NOT NULL DEFAULT 'received',
+    consent_id TEXT,
+    code TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    payload_enc BLOB,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_abdm_tx_created ON abdm_transactions(created_at);
+
+CREATE TABLE IF NOT EXISTS abdm_data_transfers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    transfer_id TEXT NOT NULL UNIQUE,
+    transaction_id TEXT NOT NULL,
+    consent_id TEXT NOT NULL,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    care_context_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'prepared',
+    checksum TEXT NOT NULL,
+    resource_count INTEGER NOT NULL DEFAULT 0,
+    sender_public_key TEXT NOT NULL DEFAULT '',
+    sender_nonce TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    pushed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_abdm_transfer_tx ON abdm_data_transfers(transaction_id);
+
+CREATE TABLE IF NOT EXISTS abdm_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL UNIQUE,
+    transaction_id TEXT NOT NULL DEFAULT '',
+    endpoint TEXT NOT NULL,
+    action TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    sent_at TEXT,
+    last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_abdm_outbox_status ON abdm_outbox(status, created_at);
 """
 
 

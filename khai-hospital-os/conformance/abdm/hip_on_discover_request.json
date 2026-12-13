@@ -1,0 +1,11 @@
+{
+  "requestId": "REQ-DISC-0001",
+  "timestamp": "2026-12-13T09:00:00Z",
+  "transactionId": "TX-DISC-0001",
+  "patient": {
+    "id": "sgp01.demo@sbx"
+  },
+  "resp": {
+    "requestId": "REQ-DISC-0001"
+  }
+}
