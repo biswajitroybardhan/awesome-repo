@@ -130,6 +130,52 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#nav-mdt")
             page.wait_for_selector("#studies-list .item-box")
 
+            # 5b. Bedside Toolkit: calculators, playbooks, ECG lab, references, learning
+            page.click("#nav-toolkit")
+            page.wait_for_selector("#toolkit-view-calculators:not(.hidden)")
+            page.wait_for_selector("#toolkit-form label")
+            page.select_option("#toolkit-calculator", "bmi")
+            page.fill('[data-toolkit-field="weight_kg"]', "70")
+            page.fill('[data-toolkit-field="height_cm"]', "175")
+            page.click("#btn-toolkit-calculate")
+            page.wait_for_function("() => document.getElementById('toolkit-result').textContent.includes('22.9')")
+            self.assertIn("BMI", page.inner_text("#toolkit-result"))
+            page.wait_for_function("() => document.getElementById('toolkit-cache-status').textContent.includes('Offline reference copy saved')")
+
+            page.click('#toolkit-subnav [data-toolkit-view="playbooks"]')
+            page.wait_for_selector("#toolkit-view-playbooks:not(.hidden)")
+            page.wait_for_selector("#toolkit-playbooks .item-box")
+            self.assertGreaterEqual(page.locator("#toolkit-playbooks .item-box").count(), 1)
+            self.assertIn("Pitfalls", page.inner_text("#toolkit-playbooks"))
+            page.click('#toolkit-playbook-categories [data-toolkit-playbook-category="metabolic"]')
+            page.wait_for_function("() => document.getElementById('toolkit-playbooks').textContent.includes('Diabetic ketoacidosis')")
+
+            page.click('#toolkit-subnav [data-toolkit-view="ecg"]')
+            page.wait_for_selector("#toolkit-view-ecg:not(.hidden)")
+            page.wait_for_selector("#toolkit-ecg-drill [data-toolkit-ecg-answer]")
+            page.wait_for_selector("#toolkit-ecg-rhythms .item-box")
+            self.assertGreaterEqual(page.locator("#toolkit-ecg-rhythms .item-box").count(), 1)
+            self.assertIn("Recognition features", page.inner_text("#toolkit-ecg-rhythms"))
+            page.locator("#toolkit-ecg-drill [data-toolkit-ecg-answer]").first.click()
+            page.wait_for_function("() => document.getElementById('toolkit-ecg-drill').textContent.includes('Start a new drill')")
+            self.assertIn("Features", page.inner_text("#toolkit-ecg-drill"))
+            page.click("#btn-toolkit-ecg-new")
+            page.wait_for_selector("#toolkit-ecg-drill [data-toolkit-ecg-answer]")
+
+            page.click('#toolkit-subnav [data-toolkit-view="references"]')
+            page.wait_for_selector("#toolkit-view-references:not(.hidden)")
+            page.wait_for_selector("#toolkit-references .item-box")
+            self.assertGreaterEqual(page.locator("#toolkit-references .item-box").count(), 1)
+
+            page.click('#toolkit-subnav [data-toolkit-view="learning"]')
+            page.wait_for_selector("#toolkit-view-learning:not(.hidden)")
+            page.wait_for_selector("#toolkit-case-learning [data-toolkit-answer]")
+            page.locator("#toolkit-case-learning [data-toolkit-answer]").first.click()
+            page.wait_for_function("() => document.getElementById('toolkit-case-learning').textContent.includes('Takeaway')")
+            page.wait_for_selector("#toolkit-leaderboard-learning .item-box")
+            page.click('#toolkit-subnav [data-toolkit-view="calculators"]')
+            page.wait_for_selector("#toolkit-view-calculators:not(.hidden)")
+
             # 6. HL7 v2 / FHIR R4 / DICOMweb Workbench
             page.click("#nav-interop")
             page.click("#btn-ingest-hl7")
@@ -156,7 +202,51 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#btn-retention-preview")
             page.wait_for_function("() => document.getElementById('toast').textContent.includes('Retention dry-run')")
 
-            # 8. Monetisation Plans & Licensing tab
+            # 8. Patient portal: consent-scoped medicines, results and human-reviewed requests
+            portal = browser.new_page()
+            portal.on("pageerror", lambda err: errors.append(f"portal pageerror: {err}"))
+            portal.on("console", lambda msg: errors.append(f"portal console.{msg.type}: {msg.text}") if msg.type == "error" else None)
+            portal.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}") if res.status >= 400 else None)
+            portal.goto(f"http://127.0.0.1:{self.port}/portal", wait_until="networkidle")
+            portal.wait_for_selector("#portal-demo:not(.hidden)")
+            portal.click("#portal-demo-fill")
+            portal.click("#portal-login-form button[type='submit']")
+            portal.wait_for_selector("#portal-app:not(.hidden)")
+            portal.wait_for_function("() => document.getElementById('portal-code-display').textContent.includes('SGP01')")
+            portal.wait_for_selector("#portal-med-list .item-box")
+            self.assertGreaterEqual(portal.locator("#portal-med-list .item-box").count(), 1)
+            self.assertIn("Consent", portal.inner_text("#portal-consent-line"))
+
+            portal.check("#symptom-fever")
+            portal.fill("#portal-checkin-notes", "Fever since this morning, no chest pain.")
+            portal.click("#portal-checkin-form button[type='submit']")
+            portal.wait_for_selector("#portal-checkin-response:not(.hidden)")
+            self.assertIn("sent", portal.inner_text("#portal-checkin-response"))
+
+            portal.select_option("#portal-refill-order", index=0)
+            portal.fill("#portal-refill-note", "About one week left.")
+            portal.click("#portal-refill-form button[type='submit']")
+            portal.wait_for_selector("#portal-refill-result:not(.hidden)")
+            self.assertIn("human review", portal.inner_text("#portal-refill-result"))
+
+            portal.fill("#portal-appt-date", "2026-12-20")
+            portal.fill("#portal-appt-reason", "Blood pressure review")
+            portal.click("#portal-appointment-form button[type='submit']")
+            portal.wait_for_selector("#portal-appt-result:not(.hidden)")
+            self.assertIn("coordinator", portal.inner_text("#portal-appt-result"))
+
+            portal.click("#portal-signout")
+            portal.wait_for_selector("#portal-login-view:not(.hidden)")
+            portal.close()
+
+            # 8b. Staff portal review inbox sees the patient's check-in and requests
+            page.click("#nav-portal")
+            page.wait_for_selector("#portal-checkins-list .item-box")
+            self.assertIn("SGP01", page.inner_text("#portal-checkins-list"))
+            page.wait_for_selector("#portal-requests-list .item-box")
+            self.assertIn("SGP01", page.inner_text("#portal-requests-list"))
+
+            # 9. Monetisation Plans & Licensing tab
             page.click("#nav-billing")
             page.wait_for_selector("#billing-plans-grid .plan-card")
             self.assertEqual(page.locator("#billing-plans-grid .plan-card").count(), 4)

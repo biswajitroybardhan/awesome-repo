@@ -413,5 +413,8 @@ def seed_operational_layout(conn: sqlite3.Connection) -> None:
         )
 
     seed_medication_adherence(conn)
+    from .patient_portal import seed_demo_access
+
+    seed_demo_access(conn, code="SGP01")
     conn.commit()
 

@@ -42,6 +42,9 @@ CONSUMER_PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
+            "patient_portal": False,
+            "patient_engagement": False,
+            "clinical_toolkit": False,
             "fhir_everything": False,
             "closed_loop_meds": False,
             "hl7_bridge": False,
@@ -69,6 +72,9 @@ CONSUMER_PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
+            "patient_portal": False,
+            "patient_engagement": False,
+            "clinical_toolkit": False,
             "fhir_everything": True,
             "closed_loop_meds": True,
             "hl7_bridge": False,
@@ -96,6 +102,9 @@ CONSUMER_PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
+            "patient_portal": False,
+            "patient_engagement": False,
+            "clinical_toolkit": False,
             "fhir_everything": True,
             "closed_loop_meds": True,
             "hl7_bridge": False,
@@ -123,6 +132,9 @@ PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
+            "patient_portal": True,
+            "patient_engagement": False,
+            "clinical_toolkit": False,
             "fhir_everything": True,
             "closed_loop_meds": False,
             "hl7_bridge": False,
@@ -132,6 +144,7 @@ PLANS: dict[str, dict[str, Any]] = {
         },
         "highlights": [
             "Up to 250 active patients & 3 staff seats",
+            "Secure patient portal for medication cards and signed-off results",
             "Offline-first Android sync (khai-sync-v2)",
             "1-Page Clinician Brief PDF & FHIR R4 $everything export",
             "SHA-256 hash-chained audit trail & consent receipts",
@@ -147,6 +160,9 @@ PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
+            "patient_portal": True,
+            "patient_engagement": False,
+            "clinical_toolkit": True,
             "fhir_everything": True,
             "closed_loop_meds": True,
             "hl7_bridge": True,
@@ -156,6 +172,8 @@ PLANS: dict[str, dict[str, Any]] = {
         },
         "highlights": [
             "Up to 2,500 active patients & 25 staff seats",
+            "Consent-scoped patient portal with medication cards & released results",
+            "Bedside toolkit: 17 validated calculators, reference cards & daily case",
             "5-Checkpoint Closed-Loop Medication & QR Handover",
             "Brownfield HL7 v2 (ADT / ORU / ORM) integration",
             "Internet-Hospital scheduled tele-follow-up & renewals",
@@ -171,6 +189,9 @@ PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
+            "patient_portal": True,
+            "patient_engagement": True,
+            "clinical_toolkit": True,
             "fhir_everything": True,
             "closed_loop_meds": True,
             "hl7_bridge": True,
@@ -180,6 +201,8 @@ PLANS: dict[str, dict[str, Any]] = {
         },
         "highlights": [
             "Up to 25,000 active patients & 500 staff seats",
+            "Patient engagement: symptom check-ins, refill & appointment requests",
+            "Bedside clinical toolkit & team learning leaderboard",
             "All 5 Clinical & Ops Agents (Triage, Meds, MDT, Follow-up, QC)",
             "Radiology / Pathology worklist & MDT Case Pack assembly",
             "All 6 country adapters (CN/SG/AU/IN/EU/US) & Prometheus /metrics",
@@ -195,6 +218,9 @@ PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
+            "patient_portal": True,
+            "patient_engagement": True,
+            "clinical_toolkit": True,
             "fhir_everything": True,
             "closed_loop_meds": True,
             "hl7_bridge": True,

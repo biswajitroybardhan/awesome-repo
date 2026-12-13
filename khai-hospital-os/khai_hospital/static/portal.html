@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KHAI Patient Portal</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="portal-body">
+  <header class="topbar portal-topbar">
+    <div class="brand-wrap">
+      <div class="logo-mark" aria-hidden="true">K</div>
+      <div>
+        <div class="brand-title">KHAI Patient Portal</div>
+        <div class="brand-sub">Your care plan, medicines and results</div>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <div id="portal-session" class="user-pill hidden">
+        <span>Patient <strong id="portal-code">—</strong></span>
+        <button id="portal-print" class="btn ghost small" type="button">Print card</button>
+        <button id="portal-signout" class="btn small" type="button">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="safety-bar" id="portal-safety">
+    This portal supports your care team. It is not an emergency service and does not provide a diagnosis.
+    For chest pain, severe breathlessness, fainting, sudden weakness, severe bleeding, or thoughts of self-harm,
+    contact local emergency services now.
+  </div>
+
+  <main class="portal-main">
+    <section id="portal-login-view" class="portal-login" aria-labelledby="portal-login-title">
+      <div class="card login-card">
+        <h1 id="portal-login-title">Sign in to your portal</h1>
+        <p class="muted">
+          Use the access code and PIN your care team gave you. The code is personal; do not share it.
+        </p>
+        <form id="portal-login-form" class="stack" autocomplete="off">
+          <label>
+            <span>Access code</span>
+            <input id="portal-access-code" name="access_code" type="text" autocomplete="off" spellcheck="false" required>
+          </label>
+          <label>
+            <span>PIN</span>
+            <input id="portal-pin" name="pin" type="password" inputmode="numeric" autocomplete="off" required>
+          </label>
+          <button class="btn primary" type="submit">Sign in</button>
+          <div id="portal-login-error" class="alert error hidden" role="alert"></div>
+        </form>
+        <div id="portal-demo" class="callout mt-16 hidden">
+          <strong>Seeded demo access</strong>
+          <p class="mt-6 mb-0">This environment is running demonstration data. Use the values below, or ask staff to issue a real invite.</p>
+          <div class="row-form mt-8">
+            <input id="portal-demo-code" type="text" readonly aria-label="Demo access code">
+            <input id="portal-demo-pin" type="text" readonly aria-label="Demo PIN">
+            <button id="portal-demo-fill" class="btn small" type="button">Fill demo details</button>
+          </div>
+        </div>
+        <p class="small-txt muted mt-16">
+          Staff access is separate. Return to the <a href="/">hospital command center</a>.
+        </p>
+      </div>
+    </section>
+
+    <section id="portal-app" class="hidden" aria-live="polite">
+      <div id="portal-emergency" class="callout emergency-callout">
+        <strong>If this is an emergency, do not wait for a portal reply.</strong>
+        Call your local emergency number or go to the nearest emergency department.
+      </div>
+
+      <div class="portal-head card">
+        <div>
+          <div class="portal-eyebrow">Your record</div>
+          <h1 class="portal-title">Patient <span id="portal-code-display">—</span></h1>
+          <p id="portal-consent-line" class="muted mb-0">Consent information loading…</p>
+        </div>
+        <div class="portal-head-metrics">
+          <div class="kpi-card">
+            <div id="portal-adherence-val" class="kpi-val">—</div>
+            <div class="kpi-lbl">7-day dose adherence</div>
+          </div>
+          <div class="kpi-card">
+            <div id="portal-ontime-val" class="kpi-val">—</div>
+            <div class="kpi-lbl">Taken on time</div>
+          </div>
+          <div class="kpi-card">
+            <div id="portal-open-requests-val" class="kpi-val">—</div>
+            <div class="kpi-lbl">Open requests</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="portal-engagement-off" class="callout hidden">
+        Symptom check-ins and request forms are not enabled on this hospital's plan. You can still see your medicines,
+        released results and education. Contact your care team by phone for changes.
+      </div>
+
+      <div class="portal-grid">
+        <article class="card portal-span-2">
+          <div class="section-head">
+            <h2>Your medicines</h2>
+            <span id="portal-med-count" class="badge muted">—</span>
+          </div>
+          <div id="portal-med-list" class="list-stack"></div>
+
+          <h3 class="mt-16">Dose schedule (last 48 hours and next 48 hours)</h3>
+          <p class="small-txt muted">Confirming a dose records what you report. It is not proof of ingestion. High-alert medicines still need staff verification.</p>
+          <div id="portal-dose-list" class="list-stack"></div>
+        </article>
+
+        <article class="card">
+          <h2>Care reminders</h2>
+          <p class="small-txt muted">These are prompts to discuss with your care team, not diagnoses or automatic changes.</p>
+          <div id="portal-gaps" class="list-stack"></div>
+        </article>
+
+        <article class="card">
+          <h2>Released results</h2>
+          <p class="small-txt muted">Only reports signed off by a clinician are shown. AI pre-reads and drafts are not released here.</p>
+          <div id="portal-results" class="list-stack"></div>
+        </article>
+
+        <article class="card">
+          <h2>Appointments &amp; follow-up</h2>
+          <div id="portal-followups" class="list-stack"></div>
+        </article>
+
+        <article class="card portal-span-2 engagement-only" id="portal-checkin-card">
+          <h2>Tell us how you feel</h2>
+          <p class="small-txt muted">Send a symptom check-in for human review. Red-flag symptoms are escalated, but this is not a diagnosis.</p>
+          <form id="portal-checkin-form" class="stack">
+            <fieldset class="portal-fieldset">
+              <legend>What are you experiencing?</legend>
+              <div id="portal-checkin-symptoms" class="portal-check-grid"></div>
+            </fieldset>
+            <div class="row-2">
+              <label>
+                <span>Severity (1 mild – 5 severe)</span>
+                <select id="portal-checkin-severity">
+                  <option value="1">1 — Mild</option>
+                  <option value="2" selected>2 — Noticeable</option>
+                  <option value="3">3 — Moderate</option>
+                  <option value="4">4 — Severe</option>
+                  <option value="5">5 — Very severe</option>
+                </select>
+              </label>
+              <label>
+                <span>Temperature °C (optional)</span>
+                <input id="portal-checkin-temp" type="number" min="30" max="45" step="0.1" inputmode="decimal">
+              </label>
+            </div>
+            <div class="row-2">
+              <label>
+                <span>SpO₂ % (optional)</span>
+                <input id="portal-checkin-spo2" type="number" min="50" max="100" step="1" inputmode="numeric">
+              </label>
+              <label>
+                <span>Blood pressure (optional)</span>
+                <div class="row-2">
+                  <input id="portal-checkin-sys" type="number" min="50" max="300" step="1" placeholder="Systolic" aria-label="Systolic blood pressure">
+                  <input id="portal-checkin-dia" type="number" min="20" max="200" step="1" placeholder="Diastolic" aria-label="Diastolic blood pressure">
+                </div>
+              </label>
+            </div>
+            <label>
+              <span>Anything else? (optional)</span>
+              <textarea id="portal-checkin-notes" rows="3" maxlength="1000" placeholder="When it started, what makes it better or worse, medicines taken…"></textarea>
+            </label>
+            <button class="btn primary" type="submit">Send check-in</button>
+            <div id="portal-checkin-response" class="callout hidden" role="status"></div>
+          </form>
+        </article>
+
+        <article class="card engagement-only" id="portal-refill-card">
+          <h2>Refill request</h2>
+          <p class="small-txt muted">A pharmacist reviews every request. Nothing is refilled automatically.</p>
+          <form id="portal-refill-form" class="stack">
+            <label>
+              <span>Medicine</span>
+              <select id="portal-refill-order"></select>
+            </label>
+            <label>
+              <span>Note for the pharmacist (optional)</span>
+              <textarea id="portal-refill-note" rows="3" maxlength="800" placeholder="How much is left, side effects, or anything else…"></textarea>
+            </label>
+            <button class="btn primary" type="submit">Request refill review</button>
+          </form>
+          <div id="portal-refill-result" class="callout hidden mt-8" role="status"></div>
+        </article>
+
+        <article class="card engagement-only" id="portal-appointment-card">
+          <h2>Appointment request</h2>
+          <p class="small-txt muted">The coordinator will contact you to confirm. This form does not book a slot automatically.</p>
+          <form id="portal-appointment-form" class="stack">
+            <label>
+              <span>Preferred date (optional)</span>
+              <input id="portal-appt-date" type="date">
+            </label>
+            <div class="row-2">
+              <label>
+                <span>Preferred time</span>
+                <select id="portal-appt-window">
+                  <option value="any">Any time</option>
+                  <option value="morning">Morning</option>
+                  <option value="afternoon">Afternoon</option>
+                  <option value="evening">Evening</option>
+                </select>
+              </label>
+              <label>
+                <span>How would you like it?</span>
+                <select id="portal-appt-mode">
+                  <option value="in_person">In person</option>
+                  <option value="video">Video</option>
+                  <option value="phone">Phone</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              <span>What do you need help with?</span>
+              <textarea id="portal-appt-reason" rows="3" maxlength="800" placeholder="Symptoms, test results, medication review…"></textarea>
+            </label>
+            <button class="btn primary" type="submit">Send appointment request</button>
+          </form>
+          <div id="portal-appt-result" class="callout hidden mt-8" role="status"></div>
+        </article>
+
+        <article class="card">
+          <h2>Your requests</h2>
+          <div id="portal-requests" class="list-stack"></div>
+        </article>
+
+        <article class="card portal-span-2">
+          <h2>Learn about your health</h2>
+          <p class="small-txt muted">General education only. Follow the instructions from your own clinician.</p>
+          <div id="portal-education" class="portal-edu-grid"></div>
+        </article>
+      </div>
+
+      <p class="small-txt muted portal-footnote">
+        KHAI Hospital OS is a clinician-in-the-loop platform. This portal is not a medical device, does not diagnose,
+        and does not prescribe. If something feels wrong, contact your care team.
+      </p>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/static/portal.js"></script>
+</body>
+</html>

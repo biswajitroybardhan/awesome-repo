@@ -10,9 +10,35 @@
     patients: [],
     storeAudience: 'consumer',
     selectedStorePlan: null,
+    toolkitMeta: null,
+    toolkitCalculator: '',
+    toolkitReferenceCategory: '',
+    toolkitPlaybookCategory: '',
+    toolkitEcgCategory: '',
+    toolkitReferences: [],
+    toolkitPlaybooks: [],
+    toolkitRhythms: [],
+    toolkitEcgDrill: null,
+    toolkitView: 'calculators',
   };
 
+  const TOOLKIT_CACHE_KEY = 'khai_toolkit_cache_v1';
+
   const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(value) {
+    return String(value === undefined || value === null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[ch]));
+  }
+
+  function prettyLabel(value) {
+    return escapeHtml(String(value || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
+  }
 
   function showToast(msg) {
     const t = $('toast');
@@ -53,8 +79,10 @@
     if (s.nav_flow) $('nav-flow').textContent = s.nav_flow;
     $('nav-meds').textContent = s.nav_meds;
     $('nav-mdt').textContent = s.nav_mdt;
+    if (s.nav_toolkit) $('nav-toolkit').textContent = s.nav_toolkit;
     $('nav-interop').textContent = s.nav_interop;
     $('nav-gov').textContent = s.nav_gov;
+    if (s.nav_portal) $('nav-portal').textContent = s.nav_portal;
     if (s.nav_billing) $('nav-billing').textContent = s.nav_billing;
     $('btn-run-sweep').textContent = s.run_sweep;
     $('ui-safety-banner').textContent = s.safety_banner;
@@ -934,14 +962,726 @@
     `;
   }
 
+  function portalStatusClass(status) {
+    const map = {
+      active: 'ok', taken: 'ok', reviewed: 'ok', resolved: 'ok', completed: 'ok',
+      high: 'high', urgent: 'critical', emergency: 'high', declined: 'high',
+      submitted: 'pending', acknowledged: 'medium', scheduled: 'medium',
+    };
+    return map[status] || 'muted';
+  }
+
+  function renderPortalOverview(data) {
+    const tokens = $('portal-tokens-list');
+    tokens.innerHTML = '';
+    if (!data.tokens.length) {
+      tokens.innerHTML = '<p class="muted small-txt">No portal access has been issued.</p>';
+    }
+    data.tokens.forEach((token) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      const revoke = token.status === 'active'
+        ? `<button class="btn small" type="button" data-portal-revoke="${escapeHtml(token.token_uid)}">Revoke</button>`
+        : '';
+      box.innerHTML = `
+        <div class="item-head">
+          <strong>${escapeHtml(token.code)} — ${escapeHtml(token.label)}</strong>
+          <span class="badge ${token.status === 'active' ? 'ok' : 'muted'}">${escapeHtml(token.status)}</span>
+        </div>
+        <div class="small-txt muted mt-6">Expires ${escapeHtml(token.expires_at)} · issued by ${escapeHtml(token.created_by)}</div>
+        ${token.last_used_at ? `<div class="small-txt muted">Last used ${escapeHtml(token.last_used_at)}</div>` : ''}
+        ${revoke ? `<div class="actions-row mt-8">${revoke}</div>` : ''}
+      `;
+      tokens.appendChild(box);
+    });
+
+    const checkins = $('portal-checkins-list');
+    checkins.innerHTML = '';
+    if (!data.checkins.length) {
+      checkins.innerHTML = '<p class="muted small-txt">No patient check-ins yet.</p>';
+    }
+    data.checkins.forEach((item) => {
+      const box = document.createElement('div');
+      box.className = 'item-box' + (item.emergency ? ' dose-high-alert' : '');
+      const symptoms = (item.symptoms || []).map(prettyLabel).join(', ') || 'Free-text only';
+      const review = item.status === 'new'
+        ? `<button class="btn primary small" type="button" data-checkin-review="${escapeHtml(item.checkin_uid)}">Close review</button>`
+        : `<span class="small-txt muted">Reviewed ${escapeHtml(item.reviewed_at || '')}</span>`;
+      box.innerHTML = `
+        <div class="item-head">
+          <strong>${escapeHtml(item.code)} · severity ${escapeHtml(item.severity)}/5</strong>
+          <span class="badge ${portalStatusClass(item.urgency)}">${escapeHtml(item.urgency)}</span>
+        </div>
+        <div class="small-txt mt-6"><strong>Symptoms:</strong> ${symptoms}</div>
+        ${item.notes ? `<div class="small-txt mt-6">${escapeHtml(item.notes)}</div>` : ''}
+        <div class="small-txt muted mt-6">${escapeHtml(item.created_at)} · ${escapeHtml(item.status)}</div>
+        ${item.response_text ? `<div class="small-txt mt-6">${escapeHtml(item.response_text)}</div>` : ''}
+        <div class="actions-row mt-8">${review}</div>
+      `;
+      checkins.appendChild(box);
+    });
+
+    const requests = $('portal-requests-list');
+    requests.innerHTML = '';
+    if (!data.requests.length) {
+      requests.innerHTML = '<p class="muted small-txt">No refill or appointment requests yet.</p>';
+    }
+    data.requests.forEach((item) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      const title = item.request_type === 'refill'
+        ? `Refill: ${escapeHtml(item.medication_name || 'medicine')}`
+        : 'Appointment request';
+      const open = ['submitted', 'acknowledged', 'scheduled'].includes(item.status);
+      const controls = open ? `
+        <div class="row-form mt-8">
+          <select data-request-status aria-label="Decision for ${escapeHtml(item.request_uid)}">
+            <option value="acknowledged">Acknowledge</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="completed">Completed</option>
+            <option value="declined">Declined</option>
+          </select>
+          <button class="btn small" type="button" data-request-resolve="${escapeHtml(item.request_uid)}">Record decision</button>
+        </div>` : '';
+      box.innerHTML = `
+        <div class="item-head">
+          <strong>${title}</strong>
+          <span class="badge ${portalStatusClass(item.status)}">${escapeHtml(item.status)}</span>
+        </div>
+        <div class="small-txt muted mt-6">${escapeHtml(item.code)} · ${escapeHtml(item.created_at || '')}${item.mode ? ' · ' + prettyLabel(item.mode) : ''}</div>
+        ${item.reason ? `<div class="small-txt mt-6">${escapeHtml(item.reason)}</div>` : ''}
+        ${item.resolution_note ? `<div class="small-txt mt-6"><strong>Decision note:</strong> ${escapeHtml(item.resolution_note)}</div>` : ''}
+        ${controls}
+      `;
+      requests.appendChild(box);
+    });
+  }
+
+  function populatePortalPatients() {
+    const select = $('portal-invite-patient');
+    if (!select) return;
+    const current = select.value;
+    select.innerHTML = '';
+    (state.patients || []).forEach((patient) => {
+      const option = document.createElement('option');
+      option.value = patient.code;
+      option.textContent = `${patient.code} — ${patient.ward_or_clinic || 'clinic'}`;
+      select.appendChild(option);
+    });
+    if (current) select.value = current;
+    else if (state.selectedPatient) select.value = state.selectedPatient;
+  }
+
+  async function refreshPortal() {
+    if (!state.user) return;
+    populatePortalPatients();
+    const allowed = ['coordinator', 'clinician', 'pharmacist', 'admin'];
+    if (!allowed.includes(state.user.role)) {
+      const message = '<p class="muted small-txt">Staff sign-in with a clinical, coordinator, pharmacy or admin role is required to review portal work.</p>';
+      ['portal-tokens-list', 'portal-checkins-list', 'portal-requests-list'].forEach((id) => {
+        $(id).innerHTML = message;
+      });
+      return;
+    }
+    try {
+      const data = await api('/api/patient-portal/overview');
+      renderPortalOverview(data);
+    } catch (error) {
+      const message = `<p class="muted small-txt">${escapeHtml(error.message)}</p>`;
+      $('portal-tokens-list').innerHTML = message;
+      $('portal-checkins-list').innerHTML = message;
+      $('portal-requests-list').innerHTML = message;
+    }
+  }
+
+  // ── Bedside clinical toolkit ───────────────────────────────────────────────
+
+  function toolkitSeverityClass(severity) {
+    const map = { low: 'ok', moderate: 'medium', high: 'high', critical: 'critical' };
+    return map[severity] || 'muted';
+  }
+
+  function renderToolkitCalculatorOptions(calculators) {
+    const select = $('toolkit-calculator');
+    const previous = state.toolkitCalculator;
+    const groups = {};
+    calculators.forEach((calc) => {
+      const label = calc.category_label || calc.category;
+      if (!groups[label]) groups[label] = [];
+      groups[label].push(calc);
+    });
+    select.innerHTML = Object.keys(groups).map((label) => {
+      const options = groups[label].map((calc) =>
+        `<option value="${escapeHtml(calc.code)}">${escapeHtml(calc.name)}</option>`).join('');
+      return `<optgroup label="${escapeHtml(label)}">${options}</optgroup>`;
+    }).join('');
+    if (previous && calculators.some((calc) => calc.code === previous)) {
+      select.value = previous;
+    }
+    renderToolkitForm();
+  }
+
+  function renderToolkitForm() {
+    const meta = state.toolkitMeta;
+    if (!meta) return;
+    const code = $('toolkit-calculator').value;
+    const spec = meta.calculators.find((calc) => calc.code === code);
+    if (!spec) return;
+    state.toolkitCalculator = code;
+    $('toolkit-calculator-desc').textContent = `${spec.description} Reference: ${spec.reference}.`;
+    const form = $('toolkit-form');
+    form.innerHTML = spec.fields.map((field) => {
+      const key = escapeHtml(field.key);
+      if (field.type === 'bool') {
+        return `<label class="label-row-inline">
+          <input type="checkbox" data-toolkit-field="${key}">
+          <span>${escapeHtml(field.label)}</span>
+        </label>`;
+      }
+      if (field.type === 'select') {
+        const options = field.options.map((option) =>
+          `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join('');
+        return `<label><span>${escapeHtml(field.label)}</span>
+          <select data-toolkit-field="${key}">${options}</select>
+        </label>`;
+      }
+      const required = field.required === false ? '' : 'required';
+      const stepValue = field.step !== undefined ? field.step : (field.integer ? 1 : 'any');
+      const step = `step="${escapeHtml(stepValue)}"`;
+      return `<label><span>${escapeHtml(field.label)}</span>
+        <input type="number" data-toolkit-field="${key}" min="${escapeHtml(field.min)}" max="${escapeHtml(field.max)}" ${step} ${required} inputmode="decimal">
+      </label>`;
+    }).join('');
+    $('toolkit-result').innerHTML = '<p class="muted small-txt">Enter the values and calculate. Results are decision support, not a prescription.</p>';
+  }
+
+  function collectToolkitInputs(spec) {
+    const form = $('toolkit-form');
+    const inputs = {};
+    spec.fields.forEach((field) => {
+      const el = form.querySelector(`[data-toolkit-field="${field.key}"]`);
+      if (!el) return;
+      if (field.type === 'bool') inputs[field.key] = el.checked;
+      else inputs[field.key] = el.value;
+    });
+    return inputs;
+  }
+
+  function renderToolkitResult(data) {
+    const details = (data.details || []).map((item) =>
+      `<li><strong>${escapeHtml(item.label)}:</strong> ${escapeHtml(item.value)}</li>`).join('');
+    const warnings = (data.warnings || []).map((warning) =>
+      `<li>${escapeHtml(warning)}</li>`).join('');
+    $('toolkit-result').innerHTML = `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${escapeHtml(data.result_label)}: ${escapeHtml(data.value)} ${escapeHtml(data.unit)}</strong>
+          <span class="badge ${toolkitSeverityClass(data.severity)}">${escapeHtml(data.severity)}</span>
+        </div>
+        <p class="small-txt mt-6">${escapeHtml(data.interpretation)}</p>
+        ${details ? `<ul class="plan-features mt-8">${details}</ul>` : ''}
+        ${warnings ? `<div class="small-txt mt-8"><strong>Cautions</strong><ul class="plan-features">${warnings}</ul></div>` : ''}
+        <p class="small-txt muted mt-8">${escapeHtml(data.safety_notice)}</p>
+      </div>
+    `;
+  }
+
+  async function runToolkitCalculator() {
+    const meta = state.toolkitMeta;
+    if (!meta) return;
+    const spec = meta.calculators.find((calc) => calc.code === $('toolkit-calculator').value);
+    if (!spec) return;
+    try {
+      const data = await api(`/api/toolkit/calculators/${encodeURIComponent(spec.code)}`, {
+        method: 'POST',
+        body: JSON.stringify({ inputs: collectToolkitInputs(spec) }),
+      });
+      renderToolkitResult(data);
+    } catch (error) {
+      $('toolkit-result').innerHTML = `<p class="muted small-txt">${escapeHtml(error.message)}</p>`;
+    }
+  }
+
+  function toolkitCacheRead() {
+    try {
+      const raw = localStorage.getItem(TOOLKIT_CACHE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function toolkitCacheWrite(patch) {
+    try {
+      const current = toolkitCacheRead() || {};
+      const next = Object.assign({}, current, patch);
+      next.saved_at = new Date().toISOString();
+      localStorage.setItem(TOOLKIT_CACHE_KEY, JSON.stringify(next));
+      renderToolkitCacheStatus();
+    } catch (error) {
+      // Storage can be full or blocked; caching is best-effort only.
+    }
+  }
+
+  function renderToolkitCacheStatus() {
+    const el = $('toolkit-cache-status');
+    if (!el) return;
+    const cache = toolkitCacheRead();
+    if (!cache || !cache.saved_at) {
+      el.textContent = 'Offline reference copy not saved yet.';
+      return;
+    }
+    let when = cache.saved_at;
+    try {
+      when = new Date(cache.saved_at).toLocaleString();
+    } catch (error) {
+      // Keep the raw timestamp if the locale format fails.
+    }
+    el.textContent = `Offline reference copy saved ${when}. Calculations, the daily case and ECG grading still need a connection.`;
+  }
+
+  function toolkitOfflineNote() {
+    return '<p class="small-txt muted">Showing the offline reference copy. Local protocols always take priority, and calculations need a connection.</p>';
+  }
+
+  function toolkitFilterByCategory(items, category) {
+    if (!category) return items;
+    return items.filter((item) => item.category === category);
+  }
+
+  function setToolkitView(view) {
+    state.toolkitView = view;
+    ['calculators', 'playbooks', 'ecg', 'references', 'learning'].forEach((name) => {
+      const el = $(`toolkit-view-${name}`);
+      if (el) el.classList.toggle('hidden', name !== view);
+    });
+    document.querySelectorAll('[data-toolkit-view]').forEach((btn) => {
+      btn.classList.toggle('primary', btn.getAttribute('data-toolkit-view') === view);
+    });
+    if (view === 'playbooks' && !state.toolkitPlaybooks.length) refreshToolkitPlaybooks();
+    if (view === 'ecg') {
+      if (!state.toolkitRhythms.length) refreshToolkitEcgRhythms();
+      if (!state.toolkitEcgDrill) refreshToolkitEcgDrill();
+    }
+  }
+
+  function renderToolkitLeaderboard(rows) {
+    const box = $('toolkit-leaderboard-learning');
+    if (!box) return;
+    if (!rows || !rows.length) {
+      box.innerHTML = '<p class="muted small-txt">No one has answered a case yet. Be the first.</p>';
+      return;
+    }
+    box.innerHTML = rows.map((row, index) => `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${index + 1}. ${escapeHtml(row.username)}</strong>
+          <span class="badge ${row.current_streak > 0 ? 'ok' : 'muted'}">${escapeHtml(row.current_streak)}-day streak</span>
+        </div>
+        <div class="small-txt muted mt-6">Best ${escapeHtml(row.longest_streak)} days · ${escapeHtml(row.total_correct)}/${escapeHtml(row.total_answered)} correct</div>
+      </div>
+    `).join('');
+  }
+
+  function renderToolkitCase(data) {
+    const box = $('toolkit-case-learning');
+    if (!box) return;
+    const answer = data.answer;
+    const correct = answer && answer.correct;
+    const streakBadge = $('toolkit-streak-learning');
+    if (streakBadge) {
+      streakBadge.textContent = data.streak ? `${data.streak}-day streak` : 'No streak yet';
+      streakBadge.className = `badge ${data.streak ? 'ok' : 'muted'}`;
+    }
+    const options = data.case.options.map((option, index) => {
+      if (!answer) {
+        return `<button type="button" class="btn small" data-toolkit-answer="${index}">${escapeHtml(option)}</button>`;
+      }
+      const isCorrect = index === answer.correct_index;
+      const isChosen = index === answer.selected_index;
+      const badge = isCorrect
+        ? '<span class="badge ok">Correct answer</span>'
+        : isChosen ? '<span class="badge high">Your answer</span>' : '';
+      return `<div class="item-box"><div class="item-head"><span>${escapeHtml(option)}</span>${badge}</div></div>`;
+    }).join('');
+    const result = answer ? `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${correct ? 'Correct' : 'Review this one'}</strong>
+          <span class="badge ${correct ? 'ok' : 'high'}">${escapeHtml(data.case.category)}</span>
+        </div>
+        <p class="small-txt mt-6">${escapeHtml(answer.explanation)}</p>
+        <p class="small-txt muted mt-6"><strong>Takeaway:</strong> ${escapeHtml(answer.takeaway)}</p>
+      </div>
+    ` : '<p class="small-txt muted">Pick one option. You can answer once per day.</p>';
+    box.innerHTML = `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${escapeHtml(data.case.category)} · ${escapeHtml(data.date)}</strong>
+          <span class="badge muted">${escapeHtml(data.total_correct)}/${escapeHtml(data.total_answered)} correct</span>
+        </div>
+        <p class="small-txt mt-6">${escapeHtml(data.case.stem)}</p>
+        <p class="mt-6"><strong>${escapeHtml(data.case.question)}</strong></p>
+      </div>
+      <div class="list-stack mt-8">${options}</div>
+      ${result}
+      <p class="small-txt muted">${escapeHtml(data.notice)}</p>
+    `;
+    renderToolkitLeaderboard(data.leaderboard);
+  }
+
+  async function refreshToolkitCase() {
+    try {
+      const data = await api('/api/toolkit/case-of-day');
+      renderToolkitCase(data);
+    } catch (error) {
+      const box = $('toolkit-case-learning');
+      if (box) box.innerHTML = `<p class="muted small-txt">${escapeHtml(error.message)} The daily case needs a connection.</p>`;
+    }
+  }
+
+  function renderToolkitReferenceCards(cards, options = {}) {
+    const box = $('toolkit-references');
+    if (!box) return;
+    if (!cards.length) {
+      box.innerHTML = '<p class="muted small-txt">No reference cards in this category.</p>';
+      return;
+    }
+    const note = options.offline ? toolkitOfflineNote() : '';
+    box.innerHTML = note + cards.map((card) => `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${escapeHtml(card.title)}</strong>
+          <span class="badge muted">${escapeHtml(card.category)}</span>
+        </div>
+        <p class="small-txt mt-6">${escapeHtml(card.summary)}</p>
+        <ul class="plan-features mt-6">${card.points.map((point) => `<li>${escapeHtml(point)}</li>`).join('')}</ul>
+        <div class="small-txt mt-6"><strong>Cautions</strong>
+          <ul class="plan-features">${card.cautions.map((caution) => `<li>${escapeHtml(caution)}</li>`).join('')}</ul>
+        </div>
+        <p class="small-txt muted mt-6">${escapeHtml(card.source_note)}</p>
+      </div>
+    `).join('');
+  }
+
+  function renderToolkitReferenceCategories(categories) {
+    const box = $('toolkit-ref-categories');
+    if (!box) return;
+    const all = [{ code: '', label: 'All' }].concat(categories || []);
+    box.innerHTML = all.map((category) => {
+      const active = state.toolkitReferenceCategory === category.code ? ' primary' : '';
+      return `<button type="button" class="btn small${active}" data-toolkit-ref-category="${escapeHtml(category.code)}">${escapeHtml(category.label)}</button>`;
+    }).join('');
+  }
+
+  async function refreshToolkitReferences() {
+    const box = $('toolkit-references');
+    const category = state.toolkitReferenceCategory;
+    const suffix = category ? `?category=${encodeURIComponent(category)}` : '';
+    try {
+      const data = await api(`/api/toolkit/references${suffix}`);
+      if (!category) toolkitCacheWrite({ references: data.cards });
+      renderToolkitReferenceCards(data.cards);
+    } catch (error) {
+      const cache = toolkitCacheRead();
+      if (cache && cache.references && cache.references.length) {
+        renderToolkitReferenceCards(toolkitFilterByCategory(cache.references, category), { offline: true });
+        return;
+      }
+      if (box) box.innerHTML = `<p class="muted small-txt">${escapeHtml(error.message)}</p>`;
+    }
+  }
+
+  function renderToolkitPlaybookCategories(categories) {
+    const box = $('toolkit-playbook-categories');
+    if (!box) return;
+    const all = [{ code: '', label: 'All' }].concat(categories || []);
+    box.innerHTML = all.map((category) => {
+      const active = state.toolkitPlaybookCategory === category.code ? ' primary' : '';
+      return `<button type="button" class="btn small${active}" data-toolkit-playbook-category="${escapeHtml(category.code)}">${escapeHtml(category.label)}</button>`;
+    }).join('');
+  }
+
+  function renderToolkitPlaybooks(playbooks, options = {}) {
+    const box = $('toolkit-playbooks');
+    if (!box) return;
+    if (!playbooks.length) {
+      box.innerHTML = '<p class="muted small-txt">No playbooks in this category.</p>';
+      return;
+    }
+    const note = options.offline ? toolkitOfflineNote() : '';
+    box.innerHTML = note + playbooks.map((playbook) => `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${escapeHtml(playbook.title)}</strong>
+          <span class="badge ${playbook.time_critical ? 'high' : 'muted'}">${escapeHtml(playbook.category)}</span>
+        </div>
+        <p class="small-txt mt-6"><strong>Trigger:</strong> ${escapeHtml(playbook.trigger)}</p>
+        <div class="small-txt mt-6"><strong>Immediate actions</strong>
+          <ul class="plan-features">${playbook.immediate.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ul>
+        </div>
+        <div class="small-txt mt-6"><strong>Next steps</strong>
+          <ul class="plan-features">${playbook.next_steps.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ul>
+        </div>
+        <div class="small-txt mt-6"><strong>Pitfalls</strong>
+          <ul class="plan-features">${playbook.pitfalls.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ul>
+        </div>
+        <p class="small-txt muted mt-6">${escapeHtml(playbook.source_note)}</p>
+      </div>
+    `).join('');
+  }
+
+  async function refreshToolkitPlaybooks() {
+    const box = $('toolkit-playbooks');
+    const category = state.toolkitPlaybookCategory;
+    const suffix = category ? `?category=${encodeURIComponent(category)}` : '';
+    try {
+      const data = await api(`/api/toolkit/playbooks${suffix}`);
+      if (!category) {
+        state.toolkitPlaybooks = data.playbooks || [];
+        toolkitCacheWrite({ playbooks: state.toolkitPlaybooks });
+      }
+      renderToolkitPlaybooks(data.playbooks || []);
+    } catch (error) {
+      const cache = toolkitCacheRead();
+      if (cache && cache.playbooks && cache.playbooks.length) {
+        renderToolkitPlaybooks(toolkitFilterByCategory(cache.playbooks, category), { offline: true });
+        return;
+      }
+      if (box) box.innerHTML = `<p class="muted small-txt">${escapeHtml(error.message)}</p>`;
+    }
+  }
+
+  function renderToolkitEcgCategories(categories) {
+    const box = $('toolkit-ecg-categories');
+    if (!box) return;
+    const all = [{ code: '', label: 'All' }].concat(categories || []);
+    box.innerHTML = all.map((category) => {
+      const active = state.toolkitEcgCategory === category.code ? ' primary' : '';
+      return `<button type="button" class="btn small${active}" data-toolkit-ecg-category="${escapeHtml(category.code)}">${escapeHtml(category.label)}</button>`;
+    }).join('');
+  }
+
+  function renderToolkitEcgRhythms(rhythms, options = {}) {
+    const box = $('toolkit-ecg-rhythms');
+    if (!box) return;
+    if (!rhythms.length) {
+      box.innerHTML = '<p class="muted small-txt">No rhythms in this category.</p>';
+      return;
+    }
+    const note = options.offline ? toolkitOfflineNote() : '';
+    box.innerHTML = note + rhythms.map((rhythm) => `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${escapeHtml(rhythm.name)}</strong>
+          <span class="badge muted">${escapeHtml(rhythm.category)}</span>
+        </div>
+        <ul class="plan-features mt-6">
+          <li><strong>Rate:</strong> ${escapeHtml(rhythm.rate)}</li>
+          <li><strong>Rhythm:</strong> ${escapeHtml(rhythm.rhythm)}</li>
+          <li><strong>P waves:</strong> ${escapeHtml(rhythm.p_waves)}</li>
+          <li><strong>QRS:</strong> ${escapeHtml(rhythm.qrs)}</li>
+          <li><strong>Axis:</strong> ${escapeHtml(rhythm.axis)}</li>
+        </ul>
+        <div class="small-txt mt-6"><strong>Recognition features</strong>
+          <ul class="plan-features">${rhythm.features.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+        </div>
+        <div class="small-txt mt-6"><strong>Common causes</strong>
+          <ul class="plan-features">${rhythm.causes.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+        </div>
+        <div class="small-txt mt-6"><strong>Actions</strong>
+          <ul class="plan-features">${rhythm.actions.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+        </div>
+        <div class="small-txt mt-6"><strong>Cautions</strong>
+          <ul class="plan-features">${rhythm.cautions.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+        </div>
+        <p class="small-txt mt-6"><strong>Teaching point:</strong> ${escapeHtml(rhythm.teaching)}</p>
+        <p class="small-txt muted mt-6">${escapeHtml(rhythm.source_note)}</p>
+      </div>
+    `).join('');
+  }
+
+  async function refreshToolkitEcgRhythms() {
+    const box = $('toolkit-ecg-rhythms');
+    const category = state.toolkitEcgCategory;
+    const suffix = category ? `?category=${encodeURIComponent(category)}` : '';
+    try {
+      const data = await api(`/api/toolkit/ecg/rhythms${suffix}`);
+      if (!category) {
+        state.toolkitRhythms = data.rhythms || [];
+        toolkitCacheWrite({ rhythms: state.toolkitRhythms });
+      }
+      renderToolkitEcgRhythms(data.rhythms || []);
+    } catch (error) {
+      const cache = toolkitCacheRead();
+      if (cache && cache.rhythms && cache.rhythms.length) {
+        renderToolkitEcgRhythms(toolkitFilterByCategory(cache.rhythms, category), { offline: true });
+        return;
+      }
+      if (box) box.innerHTML = `<p class="muted small-txt">${escapeHtml(error.message)}</p>`;
+    }
+  }
+
+  function renderToolkitEcgStats(stats) {
+    const el = $('toolkit-ecg-stats');
+    if (!el) return;
+    if (!stats || !stats.attempts) {
+      el.textContent = 'No attempts yet';
+      el.className = 'badge muted';
+      return;
+    }
+    el.textContent = `${stats.correct_attempts}/${stats.attempts} correct · ${stats.accuracy}%`;
+    el.className = `badge ${stats.accuracy >= 70 ? 'ok' : 'medium'}`;
+  }
+
+  function renderToolkitEcgDrill(data) {
+    const box = $('toolkit-ecg-drill');
+    if (!box) return;
+    renderToolkitEcgStats(data.stats);
+    const options = data.options.map((option) =>
+      `<button type="button" class="btn small" data-toolkit-ecg-answer="${escapeHtml(option.code)}">${escapeHtml(option.name)}</button>`).join('');
+    box.innerHTML = `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${escapeHtml(data.question)}</strong>
+          <span class="badge muted">${escapeHtml(data.date)}</span>
+        </div>
+        <p class="small-txt mt-6">${escapeHtml(data.stem)}</p>
+      </div>
+      <div class="actions-row mt-8">${options}</div>
+      <p class="small-txt muted mt-8">${escapeHtml(data.notice)}</p>
+    `;
+  }
+
+  function renderToolkitEcgResult(result) {
+    const box = $('toolkit-ecg-drill');
+    if (!box) return;
+    renderToolkitEcgStats({ attempts: result.attempts, correct_attempts: result.correct_attempts, accuracy: result.accuracy });
+    box.innerHTML = `
+      <div class="item-box">
+        <div class="item-head">
+          <strong>${result.correct ? 'Correct' : 'Review this one'}</strong>
+          <span class="badge ${result.correct ? 'ok' : 'high'}">${escapeHtml(result.correct_name)}</span>
+        </div>
+        <p class="small-txt mt-6">${escapeHtml(result.explanation)}</p>
+        <div class="small-txt mt-6"><strong>Features</strong>
+          <ul class="plan-features">${result.features.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+        </div>
+        <div class="small-txt mt-6"><strong>Cautions</strong>
+          <ul class="plan-features">${result.cautions.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+        </div>
+        <p class="small-txt muted mt-6">${escapeHtml(result.source_note)}</p>
+      </div>
+      <p class="small-txt muted mt-8">Start a new drill to keep practising.</p>
+    `;
+  }
+
+  async function refreshToolkitEcgDrill() {
+    const box = $('toolkit-ecg-drill');
+    try {
+      const data = await api('/api/toolkit/ecg/drill');
+      state.toolkitEcgDrill = data;
+      renderToolkitEcgDrill(data);
+    } catch (error) {
+      state.toolkitEcgDrill = null;
+      if (box) box.innerHTML = `<p class="muted small-txt">${escapeHtml(error.message)} The ECG drill needs a connection.</p>`;
+    }
+  }
+
+  async function answerToolkitEcgDrill(selected) {
+    const drill = state.toolkitEcgDrill;
+    if (!drill) return;
+    try {
+      const data = await api('/api/toolkit/ecg/drill/answer', {
+        method: 'POST',
+        body: JSON.stringify({ drill_id: drill.drill_id, selected }),
+      });
+      state.toolkitEcgDrill = null;
+      renderToolkitEcgResult(data);
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  async function refreshToolkit() {
+    if (!state.user) return;
+    renderToolkitCacheStatus();
+    let meta = null;
+    try {
+      meta = await api('/api/toolkit/meta');
+    } catch (error) {
+      const cache = toolkitCacheRead();
+      if (cache && cache.calculators && cache.calculators.length) {
+        state.toolkitMeta = {
+          calculators: cache.calculators,
+          categories: cache.categories || [],
+          playbook_categories: cache.playbook_categories || [],
+          ecg_categories: cache.ecg_categories || [],
+        };
+        const safety = $('toolkit-safety');
+        if (safety) safety.textContent = 'Offline reference copy. Calculations, the daily case and ECG grading need a connection. Local protocols always take priority.';
+        renderToolkitCalculatorOptions(state.toolkitMeta.calculators);
+        renderToolkitReferenceCategories(state.toolkitMeta.categories);
+        renderToolkitPlaybookCategories(state.toolkitMeta.playbook_categories);
+        renderToolkitEcgCategories(state.toolkitMeta.ecg_categories);
+        if (cache.references) renderToolkitReferenceCards(cache.references, { offline: true });
+        if (cache.playbooks) renderToolkitPlaybooks(cache.playbooks, { offline: true });
+        if (cache.rhythms) renderToolkitEcgRhythms(cache.rhythms, { offline: true });
+        const caseBox = $('toolkit-case-learning');
+        if (caseBox) caseBox.innerHTML = '<p class="muted small-txt">The daily case needs a connection.</p>';
+        const ecgBox = $('toolkit-ecg-drill');
+        if (ecgBox) ecgBox.innerHTML = '<p class="muted small-txt">The ECG drill needs a connection.</p>';
+        return;
+      }
+      const message = `<p class="muted small-txt">${escapeHtml(error.message)}</p>`;
+      ['toolkit-result', 'toolkit-case-learning', 'toolkit-references', 'toolkit-playbooks', 'toolkit-ecg-rhythms'].forEach((id) => {
+        const el = $(id);
+        if (el) el.innerHTML = message;
+      });
+      return;
+    }
+    state.toolkitMeta = meta;
+    $('toolkit-safety').textContent = `${meta.safety_notice} ${meta.learning_notice}`;
+    renderToolkitCalculatorOptions(meta.calculators);
+    renderToolkitReferenceCategories(meta.categories);
+    renderToolkitPlaybookCategories(meta.playbook_categories);
+    renderToolkitEcgCategories(meta.ecg_categories);
+    toolkitCacheWrite({
+      calculators: meta.calculators,
+      categories: meta.categories,
+      playbook_categories: meta.playbook_categories,
+      ecg_categories: meta.ecg_categories,
+    });
+    await Promise.all([
+      refreshToolkitCase(),
+      refreshToolkitReferences(),
+      refreshToolkitPlaybooks(),
+      refreshToolkitEcgRhythms(),
+    ]);
+  }
+
+  async function submitToolkitAnswer(index) {
+    try {
+      await api('/api/toolkit/case-of-day', {
+        method: 'POST',
+        body: JSON.stringify({ selected_index: index }),
+      });
+      await refreshToolkitCase();
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
   async function refreshAll() {
     await refreshDashboard();
     await refreshPatients();
     await refreshFlow();
     await refreshMeds();
     await refreshMdt();
+    await refreshToolkit();
     await refreshFollowupsAndAudit();
     await refreshSustainability();
+    await refreshPortal();
     await refreshBilling();
   }
 
@@ -979,6 +1719,8 @@
       document.querySelectorAll('.tab-panel').forEach((x) => x.classList.remove('active'));
       t.classList.add('active');
       $('tab-' + t.getAttribute('data-tab')).classList.add('active');
+      if (t.getAttribute('data-tab') === 'portal') refreshPortal();
+      if (t.getAttribute('data-tab') === 'toolkit') refreshToolkit();
     });
   });
 
@@ -1352,7 +2094,153 @@
   $('billing-region-select').addEventListener('change', refreshBilling);
   $('billing-cycle-select').addEventListener('change', refreshBilling);
 
+  // ── Patient Portal staff review inbox ─────────────────────────────────────
+
+  $('btn-portal-refresh').addEventListener('click', refreshPortal);
+
+  $('portal-invite-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const code = $('portal-invite-patient').value;
+    const pin = $('portal-invite-pin').value.trim();
+    const ttl = Number($('portal-invite-ttl').value) || 72;
+    if (!code) {
+      showToast('Select a patient first');
+      return;
+    }
+    if (pin && !/^\d{4,8}$/.test(pin)) {
+      showToast('PIN must be 4 to 8 digits');
+      return;
+    }
+    try {
+      const body = { label: $('portal-invite-label').value.trim(), ttl_hours: ttl };
+      if (pin) body.pin = pin;
+      const res = await api(`/api/patients/${encodeURIComponent(code)}/portal-access`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      const box = $('portal-invite-result');
+      box.innerHTML = `
+        <div class="item-head"><strong>Access issued for ${escapeHtml(res.patient_code)}</strong><span class="badge ok">One-time</span></div>
+        <div class="small-txt mt-6"><strong>Access code:</strong> <code>${escapeHtml(res.access_code)}</code></div>
+        <div class="small-txt mt-6"><strong>PIN:</strong> <code>${escapeHtml(res.pin)}</code></div>
+        <div class="small-txt muted mt-6">Expires ${escapeHtml(res.expires_at)}. ${escapeHtml(res.notice || '')}</div>
+      `;
+      box.classList.remove('hidden');
+      $('portal-invite-label').value = '';
+      $('portal-invite-pin').value = '';
+      showToast(`Portal access issued for ${res.patient_code}`);
+      await refreshPortal();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('portal-tokens-list').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-portal-revoke]');
+    if (!btn) return;
+    if (!window.confirm('Revoke this portal access? The patient will be signed out immediately.')) return;
+    try {
+      await api(`/api/patient-portal/tokens/${encodeURIComponent(btn.getAttribute('data-portal-revoke'))}/revoke`, {
+        method: 'POST',
+        body: '{}',
+      });
+      showToast('Portal access revoked');
+      await refreshPortal();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('portal-checkins-list').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-checkin-review]');
+    if (!btn) return;
+    const note = window.prompt('Review note (what action was taken?):', '') || '';
+    if (!note.trim()) {
+      showToast('A review note is required');
+      return;
+    }
+    try {
+      await api(`/api/patient-portal/checkins/${encodeURIComponent(btn.getAttribute('data-checkin-review'))}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ note: note.trim() }),
+      });
+      showToast('Check-in review closed');
+      await refreshPortal();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('portal-requests-list').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-request-resolve]');
+    if (!btn) return;
+    const box = btn.closest('.item-box');
+    const select = box ? box.querySelector('[data-request-status]') : null;
+    const status = select ? select.value : 'acknowledged';
+    const note = window.prompt(`Decision note for "${status}":`, '') || '';
+    if (!note.trim()) {
+      showToast('A decision note is required');
+      return;
+    }
+    try {
+      await api(`/api/patient-portal/requests/${encodeURIComponent(btn.getAttribute('data-request-resolve'))}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ status, note: note.trim() }),
+      });
+      showToast(`Request marked ${status}`);
+      await refreshPortal();
+    } catch (e) { showToast(e.message); }
+  });
+
   // ── Public Consumer & Hospital Storefront ─────────────────────────────────
+
+  // ── Bedside toolkit wiring ────────────────────────────────────────────────
+
+  $('btn-toolkit-refresh').addEventListener('click', refreshToolkit);
+  $('toolkit-calculator').addEventListener('change', renderToolkitForm);
+  $('btn-toolkit-calculate').addEventListener('click', runToolkitCalculator);
+  $('toolkit-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    runToolkitCalculator();
+  });
+
+  $('toolkit-case-learning').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-toolkit-answer]');
+    if (!btn) return;
+    submitToolkitAnswer(Number(btn.getAttribute('data-toolkit-answer')));
+  });
+
+  $('toolkit-subnav').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-toolkit-view]');
+    if (!btn) return;
+    setToolkitView(btn.getAttribute('data-toolkit-view'));
+  });
+
+  $('toolkit-ref-categories').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-toolkit-ref-category]');
+    if (!btn) return;
+    state.toolkitReferenceCategory = btn.getAttribute('data-toolkit-ref-category') || '';
+    if (state.toolkitMeta) renderToolkitReferenceCategories(state.toolkitMeta.categories);
+    await refreshToolkitReferences();
+  });
+
+  $('toolkit-playbook-categories').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-toolkit-playbook-category]');
+    if (!btn) return;
+    state.toolkitPlaybookCategory = btn.getAttribute('data-toolkit-playbook-category') || '';
+    if (state.toolkitMeta) renderToolkitPlaybookCategories(state.toolkitMeta.playbook_categories);
+    await refreshToolkitPlaybooks();
+  });
+
+  $('toolkit-ecg-categories').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-toolkit-ecg-category]');
+    if (!btn) return;
+    state.toolkitEcgCategory = btn.getAttribute('data-toolkit-ecg-category') || '';
+    if (state.toolkitMeta) renderToolkitEcgCategories(state.toolkitMeta.ecg_categories);
+    await refreshToolkitEcgRhythms();
+  });
+
+  $('toolkit-ecg-drill').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-toolkit-ecg-answer]');
+    if (!btn) return;
+    answerToolkitEcgDrill(btn.getAttribute('data-toolkit-ecg-answer'));
+  });
+
+  $('btn-toolkit-ecg-new').addEventListener('click', refreshToolkitEcgDrill);
 
   function renderOrderResult(order) {
     const box = $('store-order-result');

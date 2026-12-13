@@ -73,6 +73,20 @@ from .medication_adherence import (
 )
 from .regions import get_region, list_regions
 from .reports import answer_grounded_guide, generate_clinician_one_pager_pdf, generate_purchase_receipt_pdf
+from .clinical_toolkit import (
+    ToolkitError,
+    answer_ecg_drill,
+    build_ecg_drill,
+    calculate as toolkit_calculate,
+    ecg_drill_stats,
+    get_case_of_day,
+    list_ecg_rhythms,
+    list_playbooks,
+    list_reference_cards,
+    submit_case_answer,
+    toolkit_meta as build_toolkit_meta,
+    require_toolkit_feature,
+)
 from .patient_flow import (
     assign_bed,
     block_bed,
@@ -81,6 +95,27 @@ from .patient_flow import (
     get_flow_board,
     release_bed,
     run_capacity_agent,
+)
+from .patient_portal import (
+    DEMO_PORTAL_CODE,
+    DEMO_PORTAL_PIN,
+    PortalError,
+    authenticate_access,
+    build_portal_summary,
+    create_appointment_request,
+    create_refill_request,
+    decode_session,
+    issue_access,
+    issue_session,
+    list_staff_overview,
+    record_patient_dose,
+    require_feature,
+    resolve_request,
+    review_checkin,
+    revoke_access,
+    revoke_all_for_patient,
+    submit_checkin,
+    validate_session,
 )
 from .security import (
     ROLES,
@@ -217,11 +252,55 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     def abdm_error(exc: AbdmError):
         return jsonify({"error": exc.code, "message": str(exc)}), exc.status
 
+    def portal_error(exc: PortalError):
+        return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+
+    def toolkit_error(exc: ToolkitError):
+        return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+
+    def require_portal_session(fn):
+        """Authenticate a patient portal session; staff JWTs are rejected here."""
+
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            auth_header = request.headers.get("Authorization", "")
+            token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+            if not token:
+                return jsonify({"error": "unauthorized", "message": "Patient portal session required"}), 401
+            claims = decode_session(token, cfg["JWT_SECRET"])
+            if not claims:
+                return jsonify({"error": "unauthorized", "message": "Invalid or expired portal session"}), 401
+            try:
+                require_feature(g.db, "patient_portal")
+                row = validate_session(g.db, claims)
+            except PortalError as exc:
+                return portal_error(exc)
+            g.portal = {"code": row["code"], "token_uid": row["token_uid"]}
+            g.user = {
+                "username": f"patient:{row['code']}",
+                "display_name": f"Patient {row['code']}",
+                "role": "patient",
+                "department": "Patient portal",
+            }
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    def require_engagement(conn) -> None:
+        require_feature(conn, "patient_engagement")
+
+    def client_ip() -> str:
+        return (request.remote_addr or "")[:64]
+
     # ── Public / Health / Meta / Metrics ──────────────────────────────────────
 
     @app.get("/")
     def index():
         return send_from_directory(static_dir, "index.html")
+
+    @app.get("/portal")
+    def patient_portal_page():
+        return send_from_directory(static_dir, "portal.html")
 
     @app.get("/healthz")
     def healthz():
@@ -318,6 +397,357 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         )
         g.db.commit()
         return jsonify({"token": token, "user": user_dict})
+
+    # ── Bedside Toolkit & Clinical Learning (staff) ───────────────────────────
+
+    @app.get("/api/toolkit/meta")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_meta():
+        try:
+            require_toolkit_feature(g.db)
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        data = build_toolkit_meta()
+        data["features"] = {"clinical_toolkit": True}
+        return jsonify(data)
+
+    @app.get("/api/toolkit/references")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_references():
+        try:
+            require_toolkit_feature(g.db)
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        category = (request.args.get("category") or "").strip().lower() or None
+        return jsonify({"cards": list_reference_cards(category), "category": category})
+
+    @app.get("/api/toolkit/playbooks")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_playbooks():
+        try:
+            require_toolkit_feature(g.db)
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        category = (request.args.get("category") or "").strip().lower() or None
+        return jsonify({"playbooks": list_playbooks(category), "category": category})
+
+    @app.get("/api/toolkit/ecg/rhythms")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_ecg_rhythms():
+        try:
+            require_toolkit_feature(g.db)
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        category = (request.args.get("category") or "").strip().lower() or None
+        return jsonify({"rhythms": list_ecg_rhythms(category), "category": category})
+
+    @app.get("/api/toolkit/ecg/drill")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_ecg_drill():
+        try:
+            require_toolkit_feature(g.db)
+            stats = ecg_drill_stats(g.db, username=g.user["username"])
+            drill = build_ecg_drill(
+                secret=cfg["JWT_SECRET"],
+                username=g.user["username"],
+                index=stats["attempts"],
+            )
+            drill["stats"] = stats
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        return jsonify(drill)
+
+    @app.post("/api/toolkit/ecg/drill/answer")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_ecg_drill_answer():
+        body = request.get_json(silent=True) or {}
+        try:
+            require_toolkit_feature(g.db)
+            result = answer_ecg_drill(
+                g.db,
+                drill_id=body.get("drill_id") or "",
+                selected=body.get("selected"),
+                secret=cfg["JWT_SECRET"],
+                username=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        return jsonify(result)
+
+    @app.post("/api/toolkit/calculators/<code>")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_run_calculator(code: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            require_toolkit_feature(g.db)
+            result = toolkit_calculate(
+                g.db,
+                code=code,
+                inputs=body.get("inputs") or {},
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        return jsonify(result)
+
+    @app.get("/api/toolkit/case-of-day")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_case_of_day():
+        try:
+            require_toolkit_feature(g.db)
+            data = get_case_of_day(g.db, username=g.user["username"])
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        return jsonify(data)
+
+    @app.post("/api/toolkit/case-of-day")
+    @require_roles("clinician", "pharmacist", "radiologist_mdt", "coordinator", "admin")
+    def toolkit_answer_case():
+        body = request.get_json(silent=True) or {}
+        try:
+            require_toolkit_feature(g.db)
+            result = submit_case_answer(
+                g.db,
+                username=g.user["username"],
+                selected_index=body.get("selected_index"),
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except ToolkitError as exc:
+            return toolkit_error(exc)
+        return jsonify(result)
+
+    # ── Patient Portal (separate patient-scoped session) ──────────────────────
+
+    @app.get("/api/portal/meta")
+    def portal_meta():
+        demo = None
+        if cfg.get("SEED_DEMO"):
+            row = g.db.execute(
+                "SELECT token_uid, code FROM patient_portal_tokens WHERE token_digest = ? AND status = 'active'",
+                (sha256_hex(DEMO_PORTAL_CODE),),
+            ).fetchone()
+            if row:
+                demo = {
+                    "access_code": DEMO_PORTAL_CODE,
+                    "pin": DEMO_PORTAL_PIN,
+                    "code": row["code"],
+                    "notice": "Seeded demo access. Disable KHAI_SEED_DEMO for production.",
+                }
+        return jsonify(
+            {
+                "app": cfg["APP_NAME"],
+                "version": cfg["VERSION"],
+                "demo": demo,
+                "session_hours": max(1, int(cfg.get("PATIENT_PORTAL_SESSION_HOURS", 2))),
+            }
+        )
+
+    @app.post("/api/portal/login")
+    def portal_login():
+        body = request.get_json(silent=True) or {}
+        try:
+            require_feature(g.db, "patient_portal")
+            row = authenticate_access(
+                g.db,
+                access_code=body.get("access_code") or "",
+                pin=body.get("pin") or "",
+                ip_address=client_ip(),
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        ttl_hours = max(1, int(cfg.get("PATIENT_PORTAL_SESSION_HOURS", 2)))
+        token = issue_session(row["code"], row["token_uid"], cfg["JWT_SECRET"], ttl_hours=ttl_hours)
+        g.db.commit()
+        return jsonify(
+            {
+                "token": token,
+                "expires_in_hours": ttl_hours,
+                "patient": {"code": row["code"], "label": row["label"]},
+            }
+        )
+
+    @app.get("/api/portal/summary")
+    @require_portal_session
+    def portal_summary():
+        try:
+            summary = build_portal_summary(g.db, g.crypto, g.portal["code"])
+        except PortalError as exc:
+            return portal_error(exc)
+        engagement, _reason = check_entitlement(g.db, feature="patient_engagement")
+        summary["features"] = {"patient_portal": True, "patient_engagement": bool(engagement)}
+        if not engagement:
+            summary["checkins"] = []
+            summary["requests"] = []
+            summary["care_gaps"] = []
+        g.db.commit()
+        return jsonify(summary)
+
+    @app.post("/api/portal/checkins")
+    @require_portal_session
+    def portal_checkin():
+        try:
+            require_engagement(g.db)
+            result = submit_checkin(
+                g.db,
+                code=g.portal["code"],
+                body=request.get_json(silent=True) or {},
+                actor=f"patient:{g.portal['code']}",
+                role="patient",
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.post("/api/portal/refills")
+    @require_portal_session
+    def portal_refill():
+        try:
+            require_engagement(g.db)
+            result = create_refill_request(
+                g.db,
+                code=g.portal["code"],
+                body=request.get_json(silent=True) or {},
+                actor=f"patient:{g.portal['code']}",
+                role="patient",
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.post("/api/portal/appointments")
+    @require_portal_session
+    def portal_appointment():
+        try:
+            require_engagement(g.db)
+            result = create_appointment_request(
+                g.db,
+                code=g.portal["code"],
+                body=request.get_json(silent=True) or {},
+                actor=f"patient:{g.portal['code']}",
+                role="patient",
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.post("/api/portal/doses/<int:dose_id>/record")
+    @require_portal_session
+    def portal_record_dose(dose_id: int):
+        body = request.get_json(silent=True) or {}
+        try:
+            require_engagement(g.db)
+            result = record_patient_dose(
+                g.db,
+                code=g.portal["code"],
+                dose_id=dose_id,
+                action=body.get("action") or "",
+                notes=body.get("notes") or "",
+                actor=f"patient:{g.portal['code']}",
+                role="patient",
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result)
+
+    @app.get("/api/patient-portal/overview")
+    @require_roles("coordinator", "clinician", "pharmacist", "admin")
+    def patient_portal_overview():
+        code = (request.args.get("code") or "").strip().upper() or None
+        try:
+            require_feature(g.db, "patient_portal")
+            data = list_staff_overview(g.db, code=code)
+        except PortalError as exc:
+            return portal_error(exc)
+        engagement, _reason = check_entitlement(g.db, feature="patient_engagement")
+        data["features"] = {"patient_portal": True, "patient_engagement": bool(engagement)}
+        return jsonify(data)
+
+    @app.post("/api/patients/<code>/portal-access")
+    @require_roles("coordinator", "clinician", "admin")
+    def patient_portal_issue(code: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = issue_access(
+                g.db,
+                code=code,
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+                label=body.get("label") or "Patient portal",
+                ttl_hours=body.get("ttl_hours") or cfg.get("PATIENT_PORTAL_INVITE_HOURS", 72),
+                pin=body.get("pin"),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.post("/api/patient-portal/tokens/<token_uid>/revoke")
+    @require_roles("coordinator", "clinician", "admin")
+    def patient_portal_revoke(token_uid: str):
+        try:
+            result = revoke_access(
+                g.db,
+                token_uid=token_uid,
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result)
+
+    @app.post("/api/patient-portal/requests/<request_uid>/resolve")
+    @require_roles("coordinator", "clinician", "pharmacist", "admin")
+    def patient_portal_resolve_request(request_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = resolve_request(
+                g.db,
+                request_uid=request_uid,
+                status=body.get("status") or "",
+                note=body.get("note") or "",
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result)
+
+    @app.post("/api/patient-portal/checkins/<checkin_uid>/review")
+    @require_roles("clinician", "admin")
+    def patient_portal_review_checkin(checkin_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = review_checkin(
+                g.db,
+                checkin_uid=checkin_uid,
+                note=body.get("note") or "",
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result)
 
     @app.post("/api/auth/change-password")
     @require_roles()
@@ -700,6 +1130,13 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             g.db.execute("UPDATE consents SET status = 'revoked', revoked_at = ? WHERE code = ? AND status = 'active'", (ts, code))
             g.db.execute("UPDATE identity_links SET active = 0, revoked_at = ? WHERE code = ? AND active = 1", (ts, code))
             g.db.execute("UPDATE sync_devices SET active = 0 WHERE code = ?", (code,))
+            revoke_all_for_patient(
+                g.db,
+                code=code,
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=reg,
+            )
         else:
             g.db.execute(
                 "INSERT INTO consents (code, region_code, purpose, consent_version, language, status, granted_at, recorded_by) VALUES (?, ?, ?, '2.0', ?, 'active', ?, ?)",

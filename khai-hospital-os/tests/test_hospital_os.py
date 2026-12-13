@@ -964,5 +964,457 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r_forbid.status_code, 403)
 
 
+    def test_patient_portal_scoping_requests_and_consent_revocation(self):
+        meta = self.client.get("/api/portal/meta").get_json()
+        self.assertTrue(meta["demo"])
+        demo = meta["demo"]
+
+        # Wrong PIN is rejected without disclosing whether the code exists.
+        r_bad = self.client.post(
+            "/api/portal/login",
+            json={"access_code": demo["access_code"], "pin": "000000"},
+        )
+        self.assertEqual(r_bad.status_code, 401)
+
+        r_login = self.client.post(
+            "/api/portal/login",
+            json={"access_code": demo["access_code"], "pin": demo["pin"]},
+        )
+        self.assertEqual(r_login.status_code, 200, r_login.get_data(as_text=True))
+        portal_token = r_login.get_json()["token"]
+        portal_headers = {"Authorization": f"Bearer {portal_token}"}
+
+        # Staff routes reject a patient-scoped token; the portal rejects staff JWTs.
+        self.assertEqual(self.client.get("/api/dashboard", headers=portal_headers).status_code, 401)
+        staff_token = self._login("coord.lin")
+        self.assertEqual(self.client.get("/api/portal/summary", headers=self._auth(staff_token)).status_code, 401)
+
+        r_summary = self.client.get("/api/portal/summary", headers=portal_headers)
+        self.assertEqual(r_summary.status_code, 200, r_summary.get_data(as_text=True))
+        summary = r_summary.get_json()
+        self.assertEqual(summary["patient"]["code"], "SGP01")
+        self.assertIn("safety_notice", summary)
+        self.assertTrue(summary["features"]["patient_engagement"])
+        self.assertGreaterEqual(len(summary["medications"]), 1)
+
+        # Cross-patient scoping: a session issued for IND04 cannot use SGP01's order.
+        r_issue = self.client.post(
+            "/api/patients/IND04/portal-access",
+            headers=self._auth(staff_token),
+            json={"label": "Unit test portal", "pin": "1357", "ttl_hours": 24},
+        )
+        self.assertEqual(r_issue.status_code, 201, r_issue.get_data(as_text=True))
+        issued = r_issue.get_json()
+        self.assertNotIn("token_digest", issued)
+        r_login2 = self.client.post(
+            "/api/portal/login",
+            json={"access_code": issued["access_code"], "pin": "1357"},
+        )
+        self.assertEqual(r_login2.status_code, 200)
+        headers2 = {"Authorization": f"Bearer {r_login2.get_json()['token']}"}
+        summary2 = self.client.get("/api/portal/summary", headers=headers2).get_json()
+        self.assertEqual(summary2["patient"]["code"], "IND04")
+        r_cross = self.client.post(
+            "/api/portal/refills",
+            headers=headers2,
+            json={"order_uid": summary["medications"][0]["order_uid"]},
+        )
+        self.assertEqual(r_cross.status_code, 404)
+
+        # Symptom check-in escalates red flags and creates a staff task.
+        r_check = self.client.post(
+            "/api/portal/checkins",
+            headers=portal_headers,
+            json={"symptoms": ["chest_pain", "fever"], "severity": 4, "spo2": 91, "notes": "Started this morning"},
+        )
+        self.assertEqual(r_check.status_code, 201, r_check.get_data(as_text=True))
+        check = r_check.get_json()
+        self.assertTrue(check["emergency"])
+        self.assertEqual(check["urgency"], "urgent")
+        self.assertIn("emergency", check["response"].lower())
+
+        r_overview = self.client.get("/api/patient-portal/overview?code=SGP01", headers=self._auth(staff_token))
+        self.assertEqual(r_overview.status_code, 200)
+        overview = r_overview.get_json()
+        self.assertGreaterEqual(overview["counts"]["open_checkins"], 1)
+        checkin_uid = next(item["checkin_uid"] for item in overview["checkins"] if item["emergency"])
+
+        # Only a clinician/admin can close the check-in review.
+        r_forbid_review = self.client.post(
+            f"/api/patient-portal/checkins/{checkin_uid}/review",
+            headers=self._auth(staff_token),
+            json={"note": "Called patient"},
+        )
+        self.assertEqual(r_forbid_review.status_code, 403)
+        clin_token = self._login("dr.chen")
+        r_review = self.client.post(
+            f"/api/patient-portal/checkins/{checkin_uid}/review",
+            headers=self._auth(clin_token),
+            json={"note": "Called patient; advised emergency assessment."},
+        )
+        self.assertEqual(r_review.status_code, 200, r_review.get_data(as_text=True))
+
+        # Refill requests are reviewed, deduplicated, and never auto-approved.
+        order_uid = summary["medications"][0]["order_uid"]
+        r_refill = self.client.post(
+            "/api/portal/refills",
+            headers=portal_headers,
+            json={"order_uid": order_uid, "note": "About five tablets left"},
+        )
+        self.assertEqual(r_refill.status_code, 201, r_refill.get_data(as_text=True))
+        request_uid = r_refill.get_json()["request_uid"]
+        r_dup = self.client.post(
+            "/api/portal/refills",
+            headers=portal_headers,
+            json={"order_uid": order_uid},
+        )
+        self.assertEqual(r_dup.status_code, 409)
+        r_pharm = self.client.post(
+            f"/api/patient-portal/requests/{request_uid}/resolve",
+            headers=self._auth(self._login("pharm.tan")),
+            json={"status": "acknowledged", "note": "Checking supply and interactions."},
+        )
+        self.assertEqual(r_pharm.status_code, 200, r_pharm.get_data(as_text=True))
+
+        # Appointment requests validate dates and remain human-confirmed.
+        r_bad_date = self.client.post(
+            "/api/portal/appointments",
+            headers=portal_headers,
+            json={"requested_for": "2020-01-01", "reason": "Review"},
+        )
+        self.assertEqual(r_bad_date.status_code, 400)
+        r_appt = self.client.post(
+            "/api/portal/appointments",
+            headers=portal_headers,
+            json={"requested_for": "2026-12-20", "preferred_window": "morning", "mode": "video", "reason": "BP review"},
+        )
+        self.assertEqual(r_appt.status_code, 201, r_appt.get_data(as_text=True))
+
+        # A confirmable dose can be recorded as patient-reported.
+        confirmable = next((dose for dose in summary["doses"] if dose["can_confirm"]), None)
+        if confirmable:
+            r_dose = self.client.post(
+                f"/api/portal/doses/{confirmable['id']}/record",
+                headers=portal_headers,
+                json={"action": "taken"},
+            )
+            self.assertEqual(r_dose.status_code, 200, r_dose.get_data(as_text=True))
+            self.assertEqual(r_dose.get_json()["status"], "taken")
+
+        # Revoking consent invalidates live portal sessions immediately.
+        r_revoke = self.client.post(
+            "/api/patients/SGP01/consent",
+            headers=self._auth(staff_token),
+            json={"action": "revoke", "purpose": "hospital_care_and_sync"},
+        )
+        self.assertEqual(r_revoke.status_code, 200)
+        self.assertEqual(self.client.get("/api/portal/summary", headers=portal_headers).status_code, 401)
+        r_issue_after = self.client.post(
+            "/api/patients/SGP01/portal-access",
+            headers=self._auth(staff_token),
+            json={"pin": "2468"},
+        )
+        self.assertEqual(r_issue_after.status_code, 403)
+        self.assertEqual(r_issue_after.get_json()["error"], "consent_required")
+
+    def test_patient_portal_entitlement_gating(self):
+        admin_token = self._login("admin")
+        meta = self.client.get("/api/portal/meta").get_json()
+        demo = meta["demo"]
+
+        r_switch = self.client.post(
+            "/api/billing/subscribe",
+            headers=self._auth(admin_token),
+            json={"plan_code": "CLINIC_PRO", "billing_cycle": "monthly", "region_code": "SG"},
+        )
+        self.assertEqual(r_switch.status_code, 200, r_switch.get_data(as_text=True))
+
+        # The portal remains readable, but paid engagement actions are gated.
+        r_login = self.client.post(
+            "/api/portal/login",
+            json={"access_code": demo["access_code"], "pin": demo["pin"]},
+        )
+        self.assertEqual(r_login.status_code, 200, r_login.get_data(as_text=True))
+        portal_headers = {"Authorization": f"Bearer {r_login.get_json()['token']}"}
+        summary = self.client.get("/api/portal/summary", headers=portal_headers).get_json()
+        self.assertTrue(summary["features"]["patient_portal"])
+        self.assertFalse(summary["features"]["patient_engagement"])
+        self.assertEqual(summary["care_gaps"], [])
+        self.assertEqual(summary["checkins"], [])
+
+        r_check = self.client.post(
+            "/api/portal/checkins",
+            headers=portal_headers,
+            json={"symptoms": ["fever"]},
+        )
+        self.assertEqual(r_check.status_code, 402)
+        self.assertEqual(r_check.get_json()["error"], "entitlement_required")
+        r_refill = self.client.post(
+            "/api/portal/refills",
+            headers=portal_headers,
+            json={"order_uid": summary["medications"][0]["order_uid"]},
+        )
+        self.assertEqual(r_refill.status_code, 402)
+        self.assertEqual(
+            self.client.get("/api/patient-portal/overview", headers=self._auth(admin_token)).status_code,
+            200,
+        )
+
+    def test_bedside_toolkit_calculators_daily_case_and_entitlement(self):
+        clinician = self._auth(self._login("dr.chen"))
+
+        meta = self.client.get("/api/toolkit/meta", headers=clinician)
+        self.assertEqual(meta.status_code, 200, meta.get_data(as_text=True))
+        body = meta.get_json()
+        self.assertTrue(body["features"]["clinical_toolkit"])
+        self.assertGreaterEqual(len(body["calculators"]), 15)
+        self.assertGreaterEqual(body["case_count"], 10)
+        self.assertIn("decision support", body["safety_notice"].lower())
+
+        # Deterministic formula checks.
+        r_bmi = self.client.post(
+            "/api/toolkit/calculators/bmi",
+            headers=clinician,
+            json={"inputs": {"weight_kg": 70, "height_cm": 175}},
+        )
+        self.assertEqual(r_bmi.status_code, 200, r_bmi.get_data(as_text=True))
+        self.assertEqual(r_bmi.get_json()["value"], 22.9)
+
+        r_curb = self.client.post(
+            "/api/toolkit/calculators/curb65",
+            headers=clinician,
+            json={
+                "inputs": {
+                    "confusion": True,
+                    "urea_mmol_l": 9,
+                    "respiratory_rate": 32,
+                    "systolic_bp": 85,
+                    "diastolic_bp": 55,
+                    "age": 70,
+                }
+            },
+        )
+        self.assertEqual(r_curb.status_code, 200, r_curb.get_data(as_text=True))
+        self.assertEqual(r_curb.get_json()["value"], 5)
+
+        # Out-of-range and unknown tools are rejected safely.
+        r_bad = self.client.post(
+            "/api/toolkit/calculators/bmi",
+            headers=clinician,
+            json={"inputs": {"weight_kg": 0, "height_cm": 175}},
+        )
+        self.assertEqual(r_bad.status_code, 400)
+        self.assertEqual(
+            self.client.post("/api/toolkit/calculators/nope", headers=clinician, json={"inputs": {}}).status_code,
+            404,
+        )
+
+        # Reference cards are staff-only and include cautions.
+        r_refs = self.client.get("/api/toolkit/references?category=antibiotics", headers=clinician)
+        self.assertEqual(r_refs.status_code, 200)
+        cards = r_refs.get_json()["cards"]
+        self.assertGreaterEqual(len(cards), 3)
+        self.assertTrue(all(card["cautions"] for card in cards))
+
+        # One answer per username per case, with a persisted streak.
+        r_case = self.client.get("/api/toolkit/case-of-day", headers=clinician)
+        self.assertEqual(r_case.status_code, 200)
+        self.assertNotIn("answer", r_case.get_json())
+        r_answer = self.client.post(
+            "/api/toolkit/case-of-day",
+            headers=clinician,
+            json={"selected_index": 0},
+        )
+        self.assertEqual(r_answer.status_code, 200, r_answer.get_data(as_text=True))
+        self.assertEqual(r_answer.get_json()["total_answered"], 1)
+        self.assertEqual(r_answer.get_json()["streak"], 1)
+        r_again = self.client.post(
+            "/api/toolkit/case-of-day",
+            headers=clinician,
+            json={"selected_index": 0},
+        )
+        self.assertEqual(r_again.status_code, 409)
+        self.assertIn("answer", self.client.get("/api/toolkit/case-of-day", headers=clinician).get_json())
+
+        # Unknown staff cannot see the toolkit learning surface.
+        self.assertEqual(self.client.get("/api/toolkit/meta").status_code, 401)
+
+        # The toolkit is a paid clinical feature, not part of the open pilot.
+        admin = self._auth(self._login("admin"))
+        r_switch = self.client.post(
+            "/api/billing/subscribe",
+            headers=admin,
+            json={"plan_code": "COMMUNITY_OPEN", "billing_cycle": "monthly", "region_code": "SG"},
+        )
+        self.assertEqual(r_switch.status_code, 200, r_switch.get_data(as_text=True))
+        r_gated = self.client.get("/api/toolkit/meta", headers=clinician)
+        self.assertEqual(r_gated.status_code, 402)
+        self.assertEqual(r_gated.get_json()["error"], "entitlement_required")
+
+    def test_bedside_toolkit_playbooks_ecg_and_offline_meta(self):
+        clinician = self._auth(self._login("dr.chen"))
+        meta = self.client.get("/api/toolkit/meta", headers=clinician)
+        self.assertEqual(meta.status_code, 200, meta.get_data(as_text=True))
+        body = meta.get_json()
+        self.assertGreaterEqual(body["calculator_count"], 40)
+        self.assertGreaterEqual(body["case_count"], 25)
+        self.assertGreaterEqual(body["playbook_count"], 16)
+        self.assertGreaterEqual(body["ecg_rhythm_count"], 38)
+        self.assertTrue(body["offline_cache"]["supported"])
+        self.assertIn("playbooks", body["offline_cache"]["cached_collections"])
+        self.assertTrue(any(item["code"] == "metabolic" for item in body["playbook_categories"]))
+        self.assertTrue(any(item["code"] == "arrest" for item in body["ecg_categories"]))
+
+        # New deterministic calculators.
+        r_map = self.client.post(
+            "/api/toolkit/calculators/map",
+            headers=clinician,
+            json={"inputs": {"systolic_bp": 120, "diastolic_bp": 80}},
+        )
+        self.assertEqual(r_map.status_code, 200, r_map.get_data(as_text=True))
+        self.assertEqual(r_map.get_json()["value"], 93.3)
+
+        r_nines = self.client.post(
+            "/api/toolkit/calculators/rule_of_nines",
+            headers=clinician,
+            json={"inputs": {"head": 9, "trunk_front": 18}},
+        )
+        self.assertEqual(r_nines.status_code, 200, r_nines.get_data(as_text=True))
+        self.assertEqual(r_nines.get_json()["value"], 27.0)
+
+        r_sofa = self.client.post(
+            "/api/toolkit/calculators/sofa",
+            headers=clinician,
+            json={
+                "inputs": {
+                    "respiration": 0,
+                    "coagulation": 0,
+                    "liver": 0,
+                    "cardiovascular": 0,
+                    "cns": 0,
+                    "renal": 0,
+                }
+            },
+        )
+        self.assertEqual(r_sofa.status_code, 200, r_sofa.get_data(as_text=True))
+        self.assertEqual(r_sofa.get_json()["value"], 0)
+
+        # Emergency playbooks: staff-only, structured, and category-filterable.
+        r_playbooks = self.client.get("/api/toolkit/playbooks", headers=clinician)
+        self.assertEqual(r_playbooks.status_code, 200, r_playbooks.get_data(as_text=True))
+        playbooks = r_playbooks.get_json()["playbooks"]
+        self.assertEqual(len(playbooks), body["playbook_count"])
+        self.assertTrue(all(pb["immediate"] and pb["next_steps"] and pb["pitfalls"] for pb in playbooks))
+        self.assertTrue(all(pb["source_note"] for pb in playbooks))
+        self.assertTrue(any(pb["code"] == "anaphylaxis" for pb in playbooks))
+        r_metabolic = self.client.get("/api/toolkit/playbooks?category=metabolic", headers=clinician)
+        self.assertEqual(r_metabolic.status_code, 200)
+        filtered = r_metabolic.get_json()["playbooks"]
+        self.assertTrue(filtered)
+        self.assertTrue(all(pb["category"] == "metabolic" for pb in filtered))
+
+        # ECG library and server-graded drill.
+        r_rhythms = self.client.get("/api/toolkit/ecg/rhythms", headers=clinician)
+        self.assertEqual(r_rhythms.status_code, 200, r_rhythms.get_data(as_text=True))
+        rhythms = r_rhythms.get_json()["rhythms"]
+        self.assertEqual(len(rhythms), body["ecg_rhythm_count"])
+        self.assertTrue(all(r["features"] and r["cautions"] for r in rhythms))
+        r_arrest = self.client.get("/api/toolkit/ecg/rhythms?category=arrest", headers=clinician)
+        self.assertTrue(r_arrest.get_json()["rhythms"])
+        self.assertTrue(all(r["category"] == "arrest" for r in r_arrest.get_json()["rhythms"]))
+
+        r_drill = self.client.get("/api/toolkit/ecg/drill", headers=clinician)
+        self.assertEqual(r_drill.status_code, 200, r_drill.get_data(as_text=True))
+        drill = r_drill.get_json()
+        self.assertIn(".", drill["drill_id"])
+        self.assertEqual(len(drill["options"]), 4)
+        self.assertNotIn("correct_code", drill)
+        self.assertNotIn("answer", drill)
+        self.assertEqual(drill["stats"]["attempts"], 0)
+        choice = drill["options"][0]["code"]
+        r_answer = self.client.post(
+            "/api/toolkit/ecg/drill/answer",
+            headers=clinician,
+            json={"drill_id": drill["drill_id"], "selected": choice},
+        )
+        self.assertEqual(r_answer.status_code, 200, r_answer.get_data(as_text=True))
+        answer = r_answer.get_json()
+        self.assertIn("correct", answer)
+        self.assertEqual(answer["selected_code"], choice)
+        self.assertEqual(answer["attempts"], 1)
+        self.assertEqual(answer["correct_attempts"], 1 if answer["correct"] else 0)
+
+        # A tampered token and an unoffered option are both rejected.
+        tampered = drill["drill_id"][:-1] + ("a" if drill["drill_id"][-1] != "a" else "b")
+        r_tampered = self.client.post(
+            "/api/toolkit/ecg/drill/answer",
+            headers=clinician,
+            json={"drill_id": tampered, "selected": choice},
+        )
+        self.assertEqual(r_tampered.status_code, 400)
+        self.assertEqual(r_tampered.get_json()["error"], "invalid_drill")
+        r_bad_choice = self.client.post(
+            "/api/toolkit/ecg/drill/answer",
+            headers=clinician,
+            json={"drill_id": drill["drill_id"], "selected": "not-a-rhythm"},
+        )
+        self.assertEqual(r_bad_choice.status_code, 400)
+
+        # Attempts are persisted for the accuracy badge, and the next drill rotates.
+        second = self.client.get("/api/toolkit/ecg/drill", headers=clinician).get_json()
+        self.assertEqual(second["stats"]["attempts"], 1)
+        self.assertNotEqual(second["drill_id"], drill["drill_id"])
+
+        # Unauthenticated callers cannot read the new surfaces.
+        self.assertEqual(self.client.get("/api/toolkit/playbooks").status_code, 401)
+        self.assertEqual(self.client.get("/api/toolkit/ecg/rhythms").status_code, 401)
+        self.assertEqual(self.client.get("/api/toolkit/ecg/drill").status_code, 401)
+
+        # All toolkit surfaces share the same entitlement gate.
+        admin = self._auth(self._login("admin"))
+        r_switch = self.client.post(
+            "/api/billing/subscribe",
+            headers=admin,
+            json={"plan_code": "COMMUNITY_OPEN", "billing_cycle": "monthly", "region_code": "SG"},
+        )
+        self.assertEqual(r_switch.status_code, 200, r_switch.get_data(as_text=True))
+        for path in ("/api/toolkit/playbooks", "/api/toolkit/ecg/rhythms", "/api/toolkit/ecg/drill"):
+            gated = self.client.get(path, headers=clinician)
+            self.assertEqual(gated.status_code, 402, path)
+            self.assertEqual(gated.get_json()["error"], "entitlement_required")
+
+    def test_bedside_toolkit_every_calculator_executes(self):
+        """Every declared calculator must accept minimal valid inputs and return a result."""
+        clinician = self._auth(self._login("dr.chen"))
+        meta = self.client.get("/api/toolkit/meta", headers=clinician).get_json()
+        self.assertEqual(len(meta["calculators"]), meta["calculator_count"])
+        failures = []
+        for spec in meta["calculators"]:
+            inputs = {}
+            for field in spec["fields"]:
+                if field["type"] == "bool":
+                    inputs[field["key"]] = False
+                elif field["type"] == "select":
+                    inputs[field["key"]] = field["options"][0]["value"]
+                elif field["type"] == "number":
+                    if field.get("required", True) is False:
+                        continue
+                    value = field.get("min", 1)
+                    inputs[field["key"]] = int(value) if field.get("integer") else value
+            res = self.client.post(
+                f"/api/toolkit/calculators/{spec['code']}",
+                headers=clinician,
+                json={"inputs": inputs},
+            )
+            if res.status_code != 200:
+                failures.append(f"{spec['code']}: {res.status_code} {res.get_data(as_text=True)[:120]}")
+                continue
+            body = res.get_json()
+            for key in ("value", "unit", "severity", "interpretation", "safety_notice"):
+                if key not in body:
+                    failures.append(f"{spec['code']}: missing {key}")
+        self.assertEqual(failures, [], "Calculator execution failures:\n" + "\n".join(failures))
+
+
 if __name__ == "__main__":
     unittest.main()

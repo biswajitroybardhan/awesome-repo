@@ -138,8 +138,10 @@
       <button type="button" class="tab" data-tab="flow" id="nav-flow">Bed Board &amp; Flow</button>
       <button type="button" class="tab" data-tab="meds" id="nav-meds">Closed-Loop Meds</button>
       <button type="button" class="tab" data-tab="mdt" id="nav-mdt">Imaging &amp; MDT</button>
+      <button type="button" class="tab" data-tab="toolkit" id="nav-toolkit">Bedside Toolkit</button>
       <button type="button" class="tab" data-tab="interop" id="nav-interop">HL7 / FHIR / Sync</button>
       <button type="button" class="tab" data-tab="gov" id="nav-gov">Internet-Hospital &amp; Governance</button>
+      <button type="button" class="tab" data-tab="portal" id="nav-portal">Patient Portal</button>
       <button type="button" class="tab" data-tab="billing" id="nav-billing">Plans &amp; Licensing</button>
     </nav>
 
@@ -393,6 +395,126 @@
         </div>
       </section>
 
+      <!-- BEDSIDE CLINICAL TOOLKIT -->
+      <section id="tab-toolkit" class="tab-panel">
+        <div class="section-head">
+          <div>
+            <h2>Bedside Clinical Toolkit</h2>
+            <p class="muted" id="toolkit-safety">Deterministic calculators, emergency playbooks, ECG drills, reference cards and a daily clinical case. Decision support and education only — not diagnosis or prescribing.</p>
+            <p class="small-txt muted" id="toolkit-cache-status">Offline reference copy not saved yet.</p>
+          </div>
+          <div class="actions-row">
+            <button id="btn-toolkit-refresh" class="btn" type="button">Refresh toolkit</button>
+          </div>
+        </div>
+
+        <div class="actions-row mt-8" id="toolkit-subnav">
+          <button type="button" class="btn small primary" data-toolkit-view="calculators">Calculators</button>
+          <button type="button" class="btn small" data-toolkit-view="playbooks">Emergency playbooks</button>
+          <button type="button" class="btn small" data-toolkit-view="ecg">ECG lab</button>
+          <button type="button" class="btn small" data-toolkit-view="references">References</button>
+          <button type="button" class="btn small" data-toolkit-view="learning">Case &amp; leaderboard</button>
+        </div>
+
+        <div id="toolkit-view-calculators" class="mt-8">
+          <div class="split-2">
+            <aside class="card">
+              <h3>Calculator</h3>
+              <label>
+                <span>Choose a tool</span>
+                <select id="toolkit-calculator"></select>
+              </label>
+              <p class="small-txt muted" id="toolkit-calculator-desc"></p>
+              <form id="toolkit-form" class="stack"></form>
+              <div class="actions-row mt-8">
+                <button id="btn-toolkit-calculate" class="btn primary" type="button">Calculate</button>
+              </div>
+              <div id="toolkit-result" class="mt-8" role="status"></div>
+            </aside>
+            <section class="card">
+              <h3>How this toolkit is organised</h3>
+              <ul class="plan-features">
+                <li><strong>Calculators</strong> — validated bedside arithmetic with ranges, severity bands and cautions.</li>
+                <li><strong>Emergency playbooks</strong> — first actions, next steps and pitfalls for time-critical presentations.</li>
+                <li><strong>ECG lab</strong> — a rhythm library plus a server-graded recognition drill.</li>
+                <li><strong>References</strong> — stewardship, fluids, ECG and neuro-localisation cards with source notes.</li>
+                <li><strong>Case &amp; leaderboard</strong> — one daily case, streaks and team learning progress.</li>
+              </ul>
+              <p class="small-txt muted mt-8">Reference content is cached in the browser after it loads, so cards, playbooks and rhythms remain readable during a connection drop. Calculations, the daily case and ECG grading need a connection.</p>
+            </section>
+          </div>
+        </div>
+
+        <div id="toolkit-view-playbooks" class="mt-8 hidden">
+          <section class="card">
+            <div class="item-head">
+              <div>
+                <h3>Emergency playbooks</h3>
+                <p class="small-txt muted">Structured first actions, next steps and pitfalls. General emergency principles only; local protocols, doses and senior review always take priority.</p>
+              </div>
+              <div id="toolkit-playbook-categories" class="actions-row"></div>
+            </div>
+            <div id="toolkit-playbooks" class="list-stack mt-8"></div>
+          </section>
+        </div>
+
+        <div id="toolkit-view-ecg" class="mt-8 hidden">
+          <section class="card">
+            <div class="item-head">
+              <div>
+                <h3>ECG recognition drill</h3>
+                <p class="small-txt muted">A feature-based rhythm drill. The answer is graded on the server; no patient data is involved.</p>
+              </div>
+              <span id="toolkit-ecg-stats" class="badge muted">No attempts yet</span>
+            </div>
+            <div id="toolkit-ecg-drill" class="list-stack mt-8"></div>
+            <div class="actions-row mt-8">
+              <button id="btn-toolkit-ecg-new" class="btn small" type="button">New drill</button>
+            </div>
+          </section>
+          <section class="card mt-16">
+            <div class="item-head">
+              <div>
+                <h3>ECG rhythm library</h3>
+                <p class="small-txt muted">Recognition features, causes, actions and cautions. Always confirm with a full 12-lead and the clinical context.</p>
+              </div>
+              <div id="toolkit-ecg-categories" class="actions-row"></div>
+            </div>
+            <div id="toolkit-ecg-rhythms" class="list-stack mt-8"></div>
+          </section>
+        </div>
+
+        <div id="toolkit-view-references" class="mt-8 hidden">
+          <section class="card">
+            <div class="item-head">
+              <div>
+                <h3>Reference cards</h3>
+                <p class="small-txt muted">Cautions and source notes are part of every card. Local protocols take priority.</p>
+              </div>
+              <div id="toolkit-ref-categories" class="actions-row"></div>
+            </div>
+            <div id="toolkit-references" class="list-stack mt-8"></div>
+          </section>
+        </div>
+
+        <div id="toolkit-view-learning" class="mt-8 hidden">
+          <div class="split-2">
+            <section class="card">
+              <div class="item-head">
+                <h3>Case of the day</h3>
+                <span id="toolkit-streak-learning" class="badge muted">No streak yet</span>
+              </div>
+              <div id="toolkit-case-learning" class="list-stack"></div>
+            </section>
+            <section class="card">
+              <h3>Learning leaderboard</h3>
+              <p class="small-txt muted">Opt-in by answering the daily case. Only usernames and streaks are stored.</p>
+              <div id="toolkit-leaderboard-learning" class="list-stack"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
       <!-- TAB 5: HL7 v2 / FHIR R4 / SYNC -->
       <section id="tab-interop" class="tab-panel">
         <div class="split-2">
@@ -472,7 +594,62 @@
         </div>
       </section>
 
-      <!-- TAB 7: MONETISATION PLANS & LICENSING -->
+      <!-- TAB 7: PATIENT PORTAL & ENGAGEMENT -->
+      <section id="tab-portal" class="tab-panel">
+        <div class="section-head">
+          <div>
+            <h2>Patient Portal &amp; Engagement</h2>
+            <p class="muted">Consent-scoped patient access, symptom check-ins, refill requests and appointment requests — each one becomes human review work.</p>
+          </div>
+          <div class="actions-row">
+            <a class="btn" href="/portal" target="_blank" rel="noopener">Open patient view</a>
+            <button id="btn-portal-refresh" class="btn" type="button">Refresh inbox</button>
+          </div>
+        </div>
+        <div class="split-sidebar">
+          <aside class="card">
+            <h3>Issue portal access</h3>
+            <p class="small-txt muted">The access code and PIN are shown once. Hand them over through a verified channel.</p>
+            <form id="portal-invite-form" class="stack">
+              <label>
+                <span>Patient</span>
+                <select id="portal-invite-patient" required></select>
+              </label>
+              <label>
+                <span>Label (optional)</span>
+                <input id="portal-invite-label" type="text" maxlength="80" placeholder="Discharge follow-up">
+              </label>
+              <label>
+                <span>Expires in hours</span>
+                <input id="portal-invite-ttl" type="number" min="1" max="720" value="72">
+              </label>
+              <label>
+                <span>PIN (optional, 4–8 digits)</span>
+                <input id="portal-invite-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Leave blank to generate">
+              </label>
+              <button class="btn primary" type="submit">Issue access code</button>
+            </form>
+            <div id="portal-invite-result" class="code-box hidden" role="status"></div>
+
+            <h3 class="mt-16">Portal access records</h3>
+            <div id="portal-tokens-list" class="list-stack"></div>
+          </aside>
+          <div class="stack">
+            <section class="card">
+              <h3>Symptom check-ins</h3>
+              <p class="small-txt muted">Red-flag check-ins were escalated at submission. A clinician closes the review with a note.</p>
+              <div id="portal-checkins-list" class="list-stack"></div>
+            </section>
+            <section class="card">
+              <h3>Refill &amp; appointment requests</h3>
+              <p class="small-txt muted">A request is never approved, dispensed or booked automatically. Record the human decision.</p>
+              <div id="portal-requests-list" class="list-stack"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 8: MONETISATION PLANS & LICENSING -->
       <section id="tab-billing" class="tab-panel">
         <div class="section-head">
           <div>

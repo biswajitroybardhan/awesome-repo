@@ -64,6 +64,22 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
     - Callbacks require either a shared `X-ABDM-Callback-Token` or a staff JWT in development; production refuses to start ABDM without the token.
     - **Status:** reference/sandbox adapter, **not certified**. No gateway registration, consent-manager signature, or government approval is claimed.
     - Doc: [`ABDM_HIP_ADAPTER.md`](docs/ABDM_HIP_ADAPTER.md).
+14. **Patient Portal & Engagement (`khai_hospital/patient_portal.py`)**
+    - Separate `/portal` experience with patient-scoped sessions, distinct from staff JWT and mobile sync-device tokens. Access codes are high-entropy, stored as SHA-256 digests; PINs use PBKDF2 with a persistent failed-attempt window.
+    - Consent-scoped view of the patient's own medication instructions and dose schedule, clinician-signed reports, follow-up appointments, home readings, care-gap prompts, and condition-linked education. AI pre-reads, drafts, and other patients are never exposed.
+    - Patient actions create auditable human review work: dose self-reports, symptom check-ins with deterministic red-flag escalation, refill requests, and appointment requests. Nothing is diagnosed, prescribed, refilled, or booked autonomously.
+    - Staff APIs cover invite issuance, a portal review inbox, request decisions, and check-in closure. Revoking consent immediately invalidates every portal session and invite for that patient.
+    - Commercial gates: `patient_portal` (portal access) and `patient_engagement` (check-ins, requests, care-gap reminders). Portal access is included in `COMMUNITY_OPEN` and above; engagement is an upgrade feature in `HOSPITAL_ENTERPRISE` and `CLUSTER_NATIONAL`.
+    - Doc: [`PATIENT_PORTAL_ENGAGEMENT.md`](docs/PATIENT_PORTAL_ENGAGEMENT.md).
+15. **Bedside Clinical Toolkit & Learning (`khai_hospital/clinical_toolkit.py`)**
+    - 47 deterministic bedside calculators with explicit formulas, validated input ranges, severity bands, and mandatory cautions across anthropometry, renal, risk, neurology, electrolytes, fluids/burns, cardiac, respiratory, haematology, sepsis, trauma, gastroenterology and obstetrics — including NEWS2, SOFA, HEART, Wells PE, PERC, KDIGO AKI, FEna, NIHSS, ABCD2, 4Ts, Child-Pugh, Glasgow-Blatchford and Bishop.
+    - 16 emergency playbooks with trigger, immediate actions, next steps, pitfalls and a source note for time-critical presentations such as anaphylaxis, hyperkalaemia, DKA, status epilepticus, sepsis, STEMI, tension pneumothorax, GI bleeding, opioid overdose and eclampsia.
+    - A 38-rhythm ECG library plus a server-graded ECG recognition drill. Drill tokens are HMAC-signed with `JWT_SECRET`, attempts are stored as username/rhythm/choice/correctness only, and accuracy stats are shown per user.
+    - Staff reference cards for antibiotic stewardship, IV fluids/resuscitation, ECG recognition and neuro-localisation. Every card carries cautions and a source note, and never contains a patient-specific regimen.
+    - A daily clinical case (33 curated cases) with one answer per user per day, streaks, and a team leaderboard for continuing clinical education. Only username, case ID, choice, correctness and streak counters are stored — no patient data.
+    - A `localStorage` offline reference cache for calculators metadata, reference cards, playbooks and ECG rhythms, with graceful fallback and an explicit note that calculations, the daily case and ECG grading need a connection.
+    - Commercial gate: `clinical_toolkit` is included in `CLINIC_PRO`, `HOSPITAL_ENTERPRISE`, and `CLUSTER_NATIONAL`; it is excluded from consumer plans and the free `COMMUNITY_OPEN` pilot.
+    - Doc: [`BEDSIDE_TOOLKIT.md`](docs/BEDSIDE_TOOLKIT.md).
 
 ---
 
@@ -80,6 +96,8 @@ Open `http://127.0.0.1:8080`. Reference synthetic staff accounts (default passwo
 - `pharm.tan` (pharmacist)
 - `rad.kumar` (radiologist_mdt)
 - `admin` (admin)
+
+With `KHAI_SEED_DEMO=1`, open `http://127.0.0.1:8080/portal` for the demo patient portal. The seeded demo access code is `khai-portal-demo-SGP01-2026` and the PIN is `246810`. Demo access is never seeded when `KHAI_SEED_DEMO=0`.
 
 > **Before Real Hospital Deployment:** Set `KHAI_DATA_KEY`, `KHAI_JWT_SECRET`, `KHAI_SEED_DEMO=0`, rotate all staff credentials, complete a local DPIA, clinical safety review, and native-speaker QA for any non-reviewed locale, and serve behind TLS.
 

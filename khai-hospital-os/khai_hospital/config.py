@@ -89,6 +89,8 @@ def load_config(overrides: dict | None = None) -> dict:
         "PUBLIC_BASE_URL": os.environ.get("KHAI_PUBLIC_BASE_URL", "http://127.0.0.1:8080").rstrip("/"),
         "DEFAULT_REGION": os.environ.get("KHAI_DEFAULT_REGION", "SG").upper(),
         "SEED_DEMO": os.environ.get("KHAI_SEED_DEMO", default_seed) == "1",
+        "PATIENT_PORTAL_SESSION_HOURS": int(os.environ.get("KHAI_PORTAL_SESSION_HOURS", "2")),
+        "PATIENT_PORTAL_INVITE_HOURS": int(os.environ.get("KHAI_PORTAL_INVITE_HOURS", "72")),
         "ABDM_ENABLED": abdm_enabled,
         "ABDM_ENV": (overrides.get("ABDM_ENV") or os.environ.get("KHAI_ABDM_ENV", "sandbox")).strip().lower(),
         "ABDM_HIP_ID": (overrides.get("ABDM_HIP_ID") or os.environ.get("KHAI_ABDM_HIP_ID", "")).strip(),

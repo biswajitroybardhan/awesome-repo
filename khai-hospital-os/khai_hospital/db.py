@@ -325,6 +325,115 @@ CREATE TABLE IF NOT EXISTS followups (
 );
 CREATE INDEX IF NOT EXISTS idx_followups_code ON followups(code);
 
+-- ── Patient portal & engagement (additive, consent-scoped) ──────────────────
+CREATE TABLE IF NOT EXISTS patient_portal_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    token_digest TEXT NOT NULL UNIQUE,
+    pin_hash TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT 'Patient portal',
+    status TEXT NOT NULL DEFAULT 'active',
+    expires_at TEXT NOT NULL,
+    last_used_at TEXT,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_portal_tokens_code ON patient_portal_tokens(code, status);
+
+CREATE TABLE IF NOT EXISTS patient_portal_login_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_uid TEXT NOT NULL,
+    success INTEGER NOT NULL DEFAULT 0,
+    ip_hash TEXT NOT NULL DEFAULT '',
+    attempted_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_portal_login_token_time ON patient_portal_login_events(token_uid, attempted_at);
+
+CREATE TABLE IF NOT EXISTS patient_checkins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    checkin_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    symptoms_json TEXT NOT NULL DEFAULT '[]',
+    severity INTEGER NOT NULL DEFAULT 2,
+    temperature_c REAL,
+    spo2 INTEGER,
+    systolic INTEGER,
+    diastolic INTEGER,
+    notes TEXT NOT NULL DEFAULT '',
+    urgency TEXT NOT NULL DEFAULT 'medium',
+    emergency INTEGER NOT NULL DEFAULT 0,
+    response_text TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'new',
+    task_uid TEXT,
+    created_at TEXT NOT NULL,
+    reviewed_by TEXT,
+    reviewed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_checkins_code_at ON patient_checkins(code, created_at);
+
+CREATE TABLE IF NOT EXISTS patient_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    request_type TEXT NOT NULL,
+    order_uid TEXT,
+    status TEXT NOT NULL DEFAULT 'submitted',
+    requested_for TEXT,
+    preferred_window TEXT NOT NULL DEFAULT 'any',
+    mode TEXT NOT NULL DEFAULT 'in_person',
+    reason TEXT NOT NULL DEFAULT '',
+    resolution_note TEXT NOT NULL DEFAULT '',
+    task_uid TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_patient_requests_code ON patient_requests(code, created_at);
+CREATE INDEX IF NOT EXISTS idx_patient_requests_status ON patient_requests(status, request_type);
+
+-- ── Bedside toolkit & clinical learning (additive, staff-only) ──────────────
+CREATE TABLE IF NOT EXISTS clinical_toolkit_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    tool_code TEXT NOT NULL,
+    result_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_toolkit_usage_user ON clinical_toolkit_usage(username, created_at);
+
+CREATE TABLE IF NOT EXISTS clinical_learning_answers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    case_id TEXT NOT NULL,
+    answer_date TEXT NOT NULL,
+    selected_index INTEGER NOT NULL,
+    correct INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE (username, case_id)
+);
+CREATE INDEX IF NOT EXISTS idx_learning_answers_date ON clinical_learning_answers(answer_date);
+
+CREATE TABLE IF NOT EXISTS clinical_learning_progress (
+    username TEXT PRIMARY KEY,
+    current_streak INTEGER NOT NULL DEFAULT 0,
+    longest_streak INTEGER NOT NULL DEFAULT 0,
+    total_correct INTEGER NOT NULL DEFAULT 0,
+    total_answered INTEGER NOT NULL DEFAULT 0,
+    last_answered_date TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clinical_ecg_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    rhythm_code TEXT NOT NULL,
+    selected_code TEXT NOT NULL,
+    correct INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ecg_attempts_user ON clinical_ecg_attempts(username, created_at);
+
 CREATE TABLE IF NOT EXISTS hl7_inbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     message_control_id TEXT NOT NULL,

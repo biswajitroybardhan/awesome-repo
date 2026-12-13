@@ -20,10 +20,10 @@ Public checkout calculates regional tax (`SG` 9% GST, `AU` 10% GST, `IN` 18% GST
 
 | Tier | Code | USD / mo | SGD / mo | AUD / mo | CNY / mo | INR / mo | EUR / mo | Capacity & Core Capabilities |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **District / Public Pilot** | `COMMUNITY_OPEN` | \$0 | S\$0 | A\$0 | ¥0 | ₹0 | €0 | Up to **250 patients**, **3 seats**; offline-first `khai-sync-v2`, 1-page Clinician PDF, FHIR R4 `$everything`, SHA-256 audit |
-| **Outpatient & Polyclinic Loop** | `CLINIC_PRO` | \$299 | S\$399 | A\$449 | ¥2,150 | ₹24,900 | €279 | Up to **2,500 patients**, **25 seats**; adds **5-Checkpoint Closed-Loop Medication**, **HL7 v2 Bridge**, and **Internet-Hospital Follow-Up** |
-| **Smart Hospital & MDT Suite** | `HOSPITAL_ENTERPRISE` | \$1,490 | S\$1,990 | A\$2,250 | ¥10,800 | ₹124,000 | €1,390 | Up to **25,000 patients**, **500 seats**; adds all **5 Clinical & Ops Agents**, **Radiology/Pathology MDT Case Packs**, **6 Region Adapters**, and Prometheus `/metrics` |
-| **Health Cluster / Sovereign Rail** | `CLUSTER_NATIONAL` | \$6,500+ | S\$8,710+ | A\$9,880+ | ¥46,800+ | ₹546,000+ | €6,045+ | **1M+ cohort scale**, sovereign VPC/on-prem federation, custom national-rail connectors (CN Internet-Hospital, SG NEHR, AU My Health Record, IN ABDM), 24/7 SLA & DPIA/SaMD dossier support |
+| **District / Public Pilot** | `COMMUNITY_OPEN` | \$0 | S\$0 | A\$0 | ¥0 | ₹0 | €0 | Up to **250 patients**, **3 seats**; offline-first `khai-sync-v2`, 1-page Clinician PDF, FHIR R4 `$everything`, SHA-256 audit, consent-scoped read-only **patient portal** |
+| **Outpatient & Polyclinic Loop** | `CLINIC_PRO` | \$299 | S\$399 | A\$449 | ¥2,150 | ₹24,900 | €279 | Up to **2,500 patients**, **25 seats**; adds **5-Checkpoint Closed-Loop Medication**, **HL7 v2 Bridge**, **Internet-Hospital Follow-Up**, **patient portal**, and the **Bedside Clinical Toolkit** (47 calculators, 16 emergency playbooks, 38-rhythm ECG library with drills, reference cards, offline reference cache, daily case & team leaderboard) |
+| **Smart Hospital & MDT Suite** | `HOSPITAL_ENTERPRISE` | \$1,490 | S\$1,990 | A\$2,250 | ¥10,800 | ₹124,000 | €1,390 | Up to **25,000 patients**, **500 seats**; adds all **5 Clinical & Ops Agents**, **Radiology/Pathology MDT Case Packs**, **6 Region Adapters**, Prometheus `/metrics`, **patient engagement** (check-ins, refill & appointment requests), and the full **Bedside Clinical Toolkit** (playbooks, ECG lab and offline reference cache) with streak/accuracy learning analytics |
+| **Health Cluster / Sovereign Rail** | `CLUSTER_NATIONAL` | \$6,500+ | S\$8,710+ | A\$9,880+ | ¥46,800+ | ₹546,000+ | €6,045+ | **1M+ cohort scale**, sovereign VPC/on-prem federation, custom national-rail connectors (CN Internet-Hospital, SG NEHR, AU My Health Record, IN ABDM), 24/7 SLA & DPIA/SaMD dossier support, **patient engagement** |
 
 *Annual billing applies a **15% commitment discount** (`annual = 1` in `GET /api/billing/workspace`).*
 
@@ -37,5 +37,5 @@ Public checkout calculates regional tax (`SG` 9% GST, `AU` 10% GST, `IN` 18% GST
 ## 4. Technical Entitlement Enforcement
 
 Plans are enforced directly in `khai_hospital/billing.py` and `khai_hospital/app.py`:
-- Lower tiers (`COMMUNITY_OPEN`) automatically block enterprise-only endpoints (`POST /api/hl7/ingest`, `POST /api/medications/orders`, `POST /api/studies`, `POST /api/followups`) and over-quota patient registrations with HTTP **`402 Payment Required`** (`entitlement_required`), directing administrators to `POST /api/billing/subscribe` or the **Plans & Licensing** UI tab.
+- Lower tiers (`COMMUNITY_OPEN`) automatically block enterprise-only endpoints (`POST /api/hl7/ingest`, `POST /api/medications/orders`, `POST /api/studies`, `POST /api/followups`, and every `/api/toolkit/*` route) and over-quota patient registrations with HTTP **`402 Payment Required`** (`entitlement_required`), directing administrators to `POST /api/billing/subscribe` or the **Plans & Licensing** UI tab.
 - Every subscription change and B2B purchase-order invoice (`issued_po` → `paid`) is recorded in the tamper-evident SHA-256 hash-chained `audit_log`.
