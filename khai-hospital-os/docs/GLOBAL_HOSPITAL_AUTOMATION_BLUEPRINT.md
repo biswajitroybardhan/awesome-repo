@@ -23,3 +23,24 @@
 2. **Override Rate Monitoring:** `compute_ops_qc_metrics` measures `clinician_override_rate_pct` continuously so noisy rules can be tuned or retired.
 3. **Consent & Identity Separation:** Pseudonymous codes are linked to external MRNs/national IDs only with active recorded consent; revoking consent immediately deactivates external links and mobile sync tokens.
 4. **Local Approvals:** Each deploying hospital must complete its jurisdiction's DPIA, cybersecurity penetration test, clinical governance sign-off, and applicable SaMD assessment (NMPA / HSA / TGA / CDSCO / EU MDR / FDA) before connecting real patients.
+
+## 4. Proven Clinical-Safety & Patient-Flow Models
+
+| Publicly Documented Model | Implementation in KHAI Hospital OS | Human Control |
+| --- | --- | --- |
+| **NEWS2** early-warning aggregation (Royal College of Physicians, UK) | `early_warning.py` scores LOINC vitals, discloses missing parameters, and raises risk-banded tasks | Clinician owns every escalation; score is decision support, not a diagnosis |
+| **Sepsis screening prompts** (red flags + infection signal) | Deterministic screening recorded with the NEWS2 assessment | Prompt only; local sepsis bundle and clinician assessment decide |
+| **Hospital bed board / control centre** (real-time census, ED boarding, discharge flow) | `patient_flow.py` with audited assign/transfer/discharge/release/block and coordinator escalation tasks | Coordinators and clinicians make admission, transfer, and discharge decisions |
+| **Data lifecycle & offline-first sustainability** | `sustainability.py` retention preview/execute, storage footprint, stale-device detection | Admin-owned policy; audit log retained forever; dry-run by default |
+
+## 5. Sustainability Principles
+
+- **Data minimisation by policy:** keep clinical records for a configured window
+  (default 365 days) and raw HL7 for 90 days; export before any purge.
+- **Tamper-evident history:** the SHA-256 audit chain is never deleted, including
+  records of retention runs.
+- **Offline-first, low-bandwidth:** hashed device tokens, encrypted day payloads,
+  and stale-device telemetry instead of continuous polling.
+- **Modest hardware:** SQLite WAL, static-asset caching at the reverse proxy, and
+  Prometheus storage/sync gauges for capacity planning.
+

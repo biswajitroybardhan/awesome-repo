@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .db import now_iso
+from .early_warning import assess_patient
 from .regions import get_region
 from .security import CryptoBox, append_audit
 
@@ -552,6 +553,35 @@ def build_fhir_everything(conn: sqlite3.Connection, code: str) -> dict[str, Any]
         else:
             res["valueString"] = o["value_text"]
         add(res)
+
+    try:
+        ew = assess_patient(conn, code)
+    except KeyError:
+        ew = None
+    if ew:
+        component_summary = "; ".join(
+            f"{c['label']} {c['value']}{c['unit']} (+{c['points']})" for c in ew["components"]
+        ) or "No scored vitals available"
+        add(
+            {
+                "resourceType": "RiskAssessment",
+                "id": f"news2-{code}",
+                "status": "final",
+                "subject": {"reference": f"Patient/{code}"},
+                "occurrenceDateTime": ew["assessed_at"],
+                "method": {"text": "NEWS2 aggregation with deterministic sepsis screening prompt"},
+                "reasonCode": [{"text": f"NEWS2 {ew['news2_score']} — {ew['risk_label']}"}],
+                "note": [
+                    {
+                        "text": (
+                            f"Components: {component_summary}. Sepsis red flags: "
+                            f"{', '.join(ew['sepsis']['red_flags']) or 'none'}. "
+                            "Decision support only; clinician assessment required."
+                        )
+                    }
+                ],
+            }
+        )
 
     for mo in conn.execute("SELECT * FROM med_orders WHERE code = ?", (code,)).fetchall():
         add(

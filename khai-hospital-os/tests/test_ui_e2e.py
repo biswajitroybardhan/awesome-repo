@@ -97,7 +97,21 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#new-patient-form button[type='submit']")
             page.wait_for_function("() => document.getElementById('patient-list').textContent.includes('AU09')")
 
-            # 4. Closed-Loop Meds
+            # 4. Bed Board & Patient Flow
+            page.click("#nav-flow")
+            page.wait_for_selector("#flow-board .bed-card")
+            self.assertGreaterEqual(page.locator("#flow-board .bed-card").count(), 10)
+            self.assertIn("Occupancy", page.inner_text("#flow-summary-line"))
+            page.click("#btn-flow-escalate")
+            page.wait_for_function("() => document.getElementById('toast').textContent.includes('Capacity sweep')")
+
+            # NEWS2 early-warning panel in the patient record
+            page.click("#nav-patients")
+            page.wait_for_selector("#btn-assess-ews")
+            page.click("#btn-assess-ews")
+            page.wait_for_function("() => document.getElementById('toast').textContent.includes('NEWS2')")
+
+            # 5. Closed-Loop Meds
             page.click("#nav-meds")
             page.wait_for_selector("#discrepancies-list")
 
@@ -126,6 +140,10 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#btn-verify-audit")
             page.wait_for_selector("#audit-verify-result:not(.hidden)")
             self.assertIn("VERIFIED:", page.inner_text("#audit-verify-result"))
+
+            page.wait_for_function("() => document.getElementById('sustainability-box').textContent.includes('Database')")
+            page.click("#btn-retention-preview")
+            page.wait_for_function("() => document.getElementById('toast').textContent.includes('Retention dry-run')")
 
             # 8. Monetisation Plans & Licensing tab
             page.click("#nav-billing")

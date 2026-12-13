@@ -541,16 +541,26 @@ def run_all_agents_for_patient(
     region_code: str = "SG",
 ) -> dict[str, Any]:
     """Execute the full multi-agent pipeline for a patient."""
+    from .early_warning import run_early_warning_agent
+
     t_res = run_triage_agent(conn, crypto, code)
     m_res = run_closed_loop_medication_agent(conn, crypto, code)
     d_res = run_mdt_diagnostics_agent(conn, code)
     f_res = run_followup_agent(conn, code)
+    e_res = run_early_warning_agent(conn, code, actor=actor, role=role, region_code=region_code)
     result = {
         "code": code,
         "triage": t_res,
         "medication_loop": m_res,
         "mdt_diagnostics": d_res,
         "followup": f_res,
+        "early_warning": {
+            "news2_score": e_res["news2_score"],
+            "risk_level": e_res["risk_level"],
+            "sepsis_concern": e_res["sepsis"]["concern"],
+            "tasks_created": e_res["tasks_created"],
+            "proposals_created": e_res["proposals_created"],
+        },
     }
     append_audit(
         conn,
@@ -574,14 +584,29 @@ def run_hospital_wide_sweep(
 ) -> dict[str, Any]:
     """Run all clinical agents across every active patient in the hospital cohort."""
     codes = [r["code"] for r in conn.execute("SELECT code FROM patients ORDER BY code").fetchall()]
-    totals = {"patients_processed": len(codes), "proposals_created": 0, "tasks_created": 0, "discrepancies_created": 0, "mdt_created": 0, "followups_scheduled": 0}
+    totals = {
+        "patients_processed": len(codes),
+        "proposals_created": 0,
+        "tasks_created": 0,
+        "discrepancies_created": 0,
+        "mdt_created": 0,
+        "followups_scheduled": 0,
+        "deterioration_alerts": 0,
+    }
     for code in codes:
         r = run_all_agents_for_patient(conn, crypto, code, actor=actor, role=role, region_code=region_code)
-        totals["proposals_created"] += r["triage"]["proposals_created"]
-        totals["tasks_created"] += r["triage"]["tasks_created"] + r["medication_loop"]["tasks_created"] + r["mdt_diagnostics"]["tasks_created"]
+        totals["proposals_created"] += r["triage"]["proposals_created"] + r["early_warning"]["proposals_created"]
+        totals["tasks_created"] += (
+            r["triage"]["tasks_created"]
+            + r["medication_loop"]["tasks_created"]
+            + r["mdt_diagnostics"]["tasks_created"]
+            + r["early_warning"]["tasks_created"]
+        )
         totals["discrepancies_created"] += r["medication_loop"]["discrepancies_created"]
         totals["mdt_created"] += r["mdt_diagnostics"]["mdt_created"]
         totals["followups_scheduled"] += r["followup"]["followups_scheduled"]
+        if r["early_warning"]["risk_level"] in ("high", "medium"):
+            totals["deterioration_alerts"] += 1
     return totals
 
 
@@ -624,6 +649,10 @@ def compute_ops_qc_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
         else 0.0
     )
 
+    from .early_warning import cohort_ews_summary
+
+    ews = cohort_ews_summary(conn)
+
     return {
         "patients_total": patients_total,
         "day_records_total": days_total,
@@ -639,6 +668,10 @@ def compute_ops_qc_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
         "agent_proposals_pending": dec_map.get("pending", 0),
         "agent_proposals_decided": total_decided,
         "clinician_override_rate_pct": override_rate_pct,
+        "news2_high_risk_patients": ews["high_risk_patients"],
+        "news2_medium_or_higher_patients": ews["medium_or_higher_patients"],
+        "sepsis_screening_concerns": ews["sepsis_concerns"],
+        "ews_vitals_incomplete_patients": ews["incomplete_vitals_patients"],
     }
 
 

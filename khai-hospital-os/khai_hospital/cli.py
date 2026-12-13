@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 from .config import load_config
 from .db import connect, init_db, now_iso
 from .security import append_audit, hash_password, verify_audit_chain
+from .sustainability import run_retention
 
 
 def cmd_create_admin(args: argparse.Namespace) -> int:
@@ -68,6 +70,24 @@ def cmd_verify_audit(_args: argparse.Namespace) -> int:
     return 0 if res["valid"] else 1
 
 
+def cmd_retention(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    conn = connect(cfg["DB_PATH"])
+    init_db(conn)
+    res = run_retention(
+        conn,
+        actor="cli",
+        role="admin",
+        region_code=cfg["DEFAULT_REGION"],
+        days=args.days,
+        hl7_days=args.hl7_days,
+        dry_run=not args.execute,
+    )
+    conn.close()
+    print(json.dumps(res, indent=2, sort_keys=True))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m khai_hospital.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -84,6 +104,12 @@ def main() -> int:
 
     p_aud = sub.add_parser("verify-audit", help="Verify SHA-256 audit hash chain integrity")
     p_aud.set_defaults(func=cmd_verify_audit)
+
+    p_ret = sub.add_parser("retention", help="Preview or execute data-retention archival")
+    p_ret.add_argument("--days", type=int, default=None, help="Retention window for observations/day records")
+    p_ret.add_argument("--hl7-days", type=int, default=None, help="Retention window for raw HL7 inbox messages")
+    p_ret.add_argument("--execute", action="store_true", help="Actually delete (default is a dry-run preview)")
+    p_ret.set_defaults(func=cmd_retention)
 
     args = parser.parse_args()
     return args.func(args)

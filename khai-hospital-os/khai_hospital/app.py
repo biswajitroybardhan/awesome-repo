@@ -31,6 +31,7 @@ from .billing import (
 )
 from .config import load_config
 from .db import connect, init_db, now_iso
+from .early_warning import assess_patient, cohort_ews_summary, run_early_warning_agent
 from .i18n import get_i18n_bundle
 from .interoperability import (
     build_fhir_everything,
@@ -43,6 +44,15 @@ from .interoperability import (
 )
 from .regions import get_region, list_regions
 from .reports import answer_grounded_guide, generate_clinician_one_pager_pdf, generate_purchase_receipt_pdf
+from .patient_flow import (
+    assign_bed,
+    block_bed,
+    compute_capacity_metrics,
+    discharge_bed,
+    get_flow_board,
+    release_bed,
+    run_capacity_agent,
+)
 from .security import (
     ROLES,
     CryptoBox,
@@ -55,7 +65,8 @@ from .security import (
     verify_audit_chain,
     verify_password,
 )
-from .seed import seed_demo_hospital
+from .seed import seed_demo_hospital, seed_operational_layout
+from .sustainability import compute_sustainability_report, run_retention, storage_metrics
 
 
 def create_app(overrides: dict[str, Any] | None = None) -> Flask:
@@ -71,6 +82,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     init_db(init_conn)
     if cfg.get("SEED_DEMO", True):
         seed_demo_hospital(init_conn, crypto, cfg["DEFAULT_REGION"])
+        seed_operational_layout(init_conn)
     else:
         ensure_default_subscription(init_conn, cfg["DEFAULT_REGION"])
         init_conn.commit()
@@ -154,6 +166,13 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         Gauge("khai_open_med_discrepancies", "Open medication discrepancies", registry=registry).set(m["open_med_discrepancies"])
         Gauge("khai_pending_diagnostic_studies", "Diagnostic studies awaiting sign-off", registry=registry).set(m["pending_diagnostic_studies"])
         Gauge("khai_clinician_override_rate_pct", "Clinician override rate percentage", registry=registry).set(m["clinician_override_rate_pct"])
+        Gauge("khai_news2_high_risk_patients", "Patients with NEWS2 high risk", registry=registry).set(m["news2_high_risk_patients"])
+        Gauge("khai_sepsis_screening_concerns", "Patients with sepsis screening concerns", registry=registry).set(m["sepsis_screening_concerns"])
+        sm = storage_metrics(g.db)
+        Gauge("khai_storage_bytes", "SQLite database size in bytes", registry=registry).set(sm["db_bytes"])
+        Gauge("khai_archive_candidates", "Records beyond the retention policy", registry=registry).set(sm["archive_candidates"])
+        Gauge("khai_stale_sync_devices", "Active sync devices with no recent records", registry=registry).set(sm["stale_sync_devices"])
+        Gauge("khai_sync_coverage_pct", "Patients with any synced day record", registry=registry).set(sm["sync_coverage_pct"])
         return Response(generate_latest(registry), mimetype=CONTENT_TYPE_LATEST)
 
     @app.get("/api/meta")
@@ -333,6 +352,13 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             {
                 "active_region": get_region(active_region_code(g.db)),
                 "metrics": metrics_data,
+                "capacity": compute_capacity_metrics(g.db),
+                "ews": {
+                    "high_risk_patients": metrics_data["news2_high_risk_patients"],
+                    "medium_or_higher_patients": metrics_data["news2_medium_or_higher_patients"],
+                    "sepsis_concerns": metrics_data["sepsis_screening_concerns"],
+                    "incomplete_vitals_patients": metrics_data["ews_vitals_incomplete_patients"],
+                },
                 "tasks": tasks,
                 "proposals": proposals,
                 "hl7_inbox": hl7_recent,
@@ -499,6 +525,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 "patient": dict(p),
                 "days": days,
                 "observations": obs,
+                "early_warning": assess_patient(g.db, code),
                 "med_orders": orders,
                 "med_dispenses": dispenses,
                 "med_discrepancies": discrepancies,
@@ -508,6 +535,30 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 "identity_links": links,
             }
         )
+
+    @app.get("/api/patients/<code>/early-warning")
+    @require_roles()
+    def get_early_warning(code: str):
+        try:
+            return jsonify(assess_patient(g.db, code))
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Patient not found"}), 404
+
+    @app.post("/api/patients/<code>/early-warning/assess")
+    @require_roles("clinician", "coordinator", "admin")
+    def assess_early_warning(code: str):
+        try:
+            res = run_early_warning_agent(
+                g.db,
+                code,
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Patient not found"}), 404
+        g.db.commit()
+        return jsonify({"ok": True, "assessment": res})
 
     @app.get("/api/patients/<code>/one-pager.pdf")
     @require_roles("clinician", "coordinator", "radiologist_mdt", "admin")
@@ -599,6 +650,99 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         )
         g.db.commit()
         return jsonify({"ok": True, "code": code, "system_type": sys_type, "last4": ext_id[-4:]})
+
+    # ── Bed Board, Capacity & Patient Flow ────────────────────────────────────
+
+    @app.get("/api/flow/board")
+    @require_roles()
+    def flow_board():
+        return jsonify(get_flow_board(g.db))
+
+    @app.post("/api/flow/beds/<int:bed_id>/assign")
+    @require_roles("coordinator", "clinician", "admin")
+    def flow_assign_bed(bed_id: int):
+        body = request.get_json(silent=True) or {}
+        try:
+            res = assign_bed(
+                g.db,
+                bed_id,
+                body.get("code") or "",
+                body.get("expected_discharge") or "",
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except KeyError as exc:
+            return jsonify({"error": "not_found", "message": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"error": "invalid_bed_operation", "message": str(exc)}), 400
+        return jsonify(res)
+
+    @app.post("/api/flow/beds/<int:bed_id>/discharge")
+    @require_roles("coordinator", "admin")
+    def flow_discharge_bed(bed_id: int):
+        body = request.get_json(silent=True) or {}
+        try:
+            res = discharge_bed(
+                g.db,
+                bed_id,
+                body.get("barrier") or "",
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except KeyError as exc:
+            return jsonify({"error": "not_found", "message": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"error": "invalid_bed_operation", "message": str(exc)}), 400
+        return jsonify(res)
+
+    @app.post("/api/flow/beds/<int:bed_id>/release")
+    @require_roles("coordinator", "admin")
+    def flow_release_bed(bed_id: int):
+        try:
+            res = release_bed(
+                g.db,
+                bed_id,
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except KeyError as exc:
+            return jsonify({"error": "not_found", "message": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"error": "invalid_bed_operation", "message": str(exc)}), 400
+        return jsonify(res)
+
+    @app.post("/api/flow/beds/<int:bed_id>/block")
+    @require_roles("coordinator", "admin")
+    def flow_block_bed(bed_id: int):
+        body = request.get_json(silent=True) or {}
+        try:
+            res = block_bed(
+                g.db,
+                bed_id,
+                body.get("reason") or "",
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except KeyError as exc:
+            return jsonify({"error": "not_found", "message": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"error": "invalid_bed_operation", "message": str(exc)}), 400
+        return jsonify(res)
+
+    @app.post("/api/flow/escalate")
+    @require_roles("coordinator", "admin")
+    def flow_escalate():
+        res = run_capacity_agent(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            region_code=active_region_code(g.db),
+        )
+        return jsonify({"ok": True, "capacity": res})
 
     # ── Closed-Loop Medication & Pharmacy ─────────────────────────────────────
 
@@ -1060,6 +1204,34 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles()
     def verify_audit():
         return jsonify(verify_audit_chain(g.db))
+
+    # ── Sustainability, Retention & Offline-Sync Health ───────────────────────
+
+    @app.get("/api/admin/sustainability")
+    @require_roles("admin")
+    def sustainability_report():
+        return jsonify(compute_sustainability_report(g.db))
+
+    @app.post("/api/admin/sustainability/retention")
+    @require_roles("admin")
+    def sustainability_retention():
+        body = request.get_json(silent=True) or {}
+        days = body.get("days")
+        hl7_days = body.get("hl7_days")
+        dry_run = body.get("dry_run", True) is not False
+        try:
+            res = run_retention(
+                g.db,
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+                days=int(days) if days is not None else None,
+                hl7_days=int(hl7_days) if hl7_days is not None else None,
+                dry_run=dry_run,
+            )
+        except (TypeError, ValueError):
+            return jsonify({"error": "invalid_retention_days", "message": "days and hl7_days must be integers"}), 400
+        return jsonify({"ok": True, "retention": res})
 
     # ── Monetisation Plans, Licensing & Invoice Ledger ────────────────────────
 

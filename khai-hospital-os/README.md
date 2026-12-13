@@ -38,6 +38,16 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
 7. **Production Readiness, Interop & Pilot Kit**
    - Multi-worker WSGI (`wsgi.py`, `waitress-serve`), non-root `Dockerfile` with `/readyz`, `deploy/nginx-tls.conf.example`, admin/backup CLI (`python -m khai_hospital.cli`), MLLP/GB18030 HL7 + `ACK`, DICOMweb PACS ingest (`POST /api/dicomweb/studies`), FHIR rail conformance validator, and live Pilot KPI telemetry (`GET /api/pilot/metrics`).
    - Docs: [`MONETISATION_AND_GO_TO_MARKET.md`](docs/MONETISATION_AND_GO_TO_MARKET.md), [`PILOT_PLAYBOOK_AND_ROI.md`](docs/PILOT_PLAYBOOK_AND_ROI.md), [`B2B_MSA_DPA_SLA_TEMPLATE.md`](docs/B2B_MSA_DPA_SLA_TEMPLATE.md), [`PRODUCTION_DEPLOYMENT_CHECKLIST.md`](docs/PRODUCTION_DEPLOYMENT_CHECKLIST.md).
+8. **NEWS2 Early Warning & Sepsis Screening (`khai_hospital/early_warning.py`)**
+   - Deterministic NEWS2 aggregation from LOINC-coded observations (respiration, SpO2, systolic BP, pulse, temperature, ACVPU), explicit risk bands, missing-parameter disclosure, and a sepsis screening prompt with red flags.
+   - Elevated scores raise clinician-owned review tasks and evidence-linked proposals; every alert requires human assessment. Exported as a FHIR R4 `RiskAssessment` in `$everything`.
+9. **Bed Board, Capacity & Patient Flow (`khai_hospital/patient_flow.py`)**
+   - Real-time ward/bed occupancy, ED boarding time versus a 4-hour limit, discharge readiness, cleaning/blocked beds, transfers, and coordinator-owned capacity escalation.
+   - Mirrors publicly documented hospital control-centre/bed-board practice; all assignments and discharges are audited.
+10. **Sustainability & Data Lifecycle (`khai_hospital/sustainability.py`)**
+   - Storage-footprint metrics, retention policy (default 365 days for observations/day records, 90 days for raw HL7), dry-run archival preview, executable purge, and offline-sync health (active/stale devices, patient coverage).
+   - The hash-chained audit log is never purged. Admin API plus `python -m khai_hospital.cli retention --days 365 [--execute]`.
+   - Docs: [`CLINICAL_SAFETY_PATIENT_FLOW_AND_SUSTAINABILITY.md`](docs/CLINICAL_SAFETY_PATIENT_FLOW_AND_SUSTAINABILITY.md).
 
 ---
 
@@ -71,4 +81,10 @@ Because the CSP forbids inline styles, the UI must keep styling in `static/style
 
 ```powershell
 python -m unittest discover -s tests -v
+```
+
+Preview data retention without deleting anything:
+
+```powershell
+python -m khai_hospital.cli retention --days 365
 ```

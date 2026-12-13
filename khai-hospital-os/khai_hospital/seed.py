@@ -168,3 +168,98 @@ def seed_demo_hospital(conn: sqlite3.Connection, crypto: CryptoBox, default_regi
     )
     run_hospital_wide_sweep(conn, crypto, actor="system_seed", role="coordinator", region_code=default_region)
     conn.commit()
+
+
+def seed_operational_layout(conn: sqlite3.Connection) -> None:
+    """Idempotently add the reference bed board and complete NEWS2 vital signs.
+
+    Runs on both fresh and existing demo databases so evaluators see the
+    patient-flow and early-warning features without resetting their data.
+    """
+    ts = now_iso()
+
+    if conn.execute("SELECT COUNT(*) AS c FROM beds").fetchone()["c"] == 0:
+        def dt_hours_ago(hours: int) -> str:
+            return (
+                (datetime.now(timezone.utc) - timedelta(hours=hours))
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        layout = [
+            ("Cardiology Ward A", "A-01", "inpatient", "occupied", "SGP01", dt_hours_ago(30), today, ""),
+            ("Cardiology Ward A", "A-02", "inpatient", "occupied", "CHN02", dt_hours_ago(52), "", ""),
+            ("Cardiology Ward A", "A-03", "inpatient", "available", None, None, "", ""),
+            ("Cardiology Ward A", "A-04", "inpatient", "cleaning", None, None, "", "Awaiting housekeeping"),
+            ("Respiratory Ward B", "B-01", "inpatient", "occupied", "AUS03", dt_hours_ago(20), "", ""),
+            ("Respiratory Ward B", "B-02", "inpatient", "available", None, None, "", ""),
+            ("Respiratory Ward B", "B-03", "isolation", "blocked", None, None, "", "Negative-pressure maintenance"),
+            ("Emergency Department", "ED-01", "ED", "occupied", "IND04", dt_hours_ago(6), "", ""),
+            ("Emergency Department", "ED-02", "ED", "available", None, None, "", ""),
+            ("Emergency Department", "ED-03", "ED", "available", None, None, "", ""),
+            ("Surgical HDU", "H-01", "HDU", "available", None, None, "", ""),
+            ("Surgical HDU", "H-02", "HDU", "available", None, None, "", ""),
+        ]
+        for ward, label, bed_type, status, code, occupied_since, expected_discharge, barrier in layout:
+            existing_patient = None
+            if code:
+                row = conn.execute("SELECT code FROM patients WHERE code = ?", (code,)).fetchone()
+                existing_patient = row["code"] if row else None
+            conn.execute(
+                """INSERT INTO beds
+                   (ward, bed_label, bed_type, status, patient_code, occupied_since,
+                    expected_discharge, discharge_barrier, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    ward,
+                    label,
+                    bed_type,
+                    status if (status != "occupied" or existing_patient) else "available",
+                    existing_patient,
+                    occupied_since if existing_patient else None,
+                    expected_discharge if existing_patient else "",
+                    barrier,
+                    ts,
+                ),
+            )
+
+    # Complete NEWS2 parameter sets for the reference cohort (idempotent per patient).
+    vitals = {
+        "SGP01": [(22, "9279-1", "Respiratory rate", "/min"), (94, "2708-6", "Oxygen saturation", "%"),
+                  (182, "8480-6", "Systolic blood pressure", "mm[Hg]"), (96, "8867-4", "Heart rate", "/min"),
+                  (37.8, "8310-5", "Body temperature", "Cel")],
+        "CHN02": [(26, "9279-1", "Respiratory rate", "/min"), (90, "2708-6", "Oxygen saturation", "%"),
+                  (88, "8480-6", "Systolic blood pressure", "mm[Hg]"), (124, "8867-4", "Heart rate", "/min"),
+                  (38.6, "8310-5", "Body temperature", "Cel")],
+        "AUS03": [(20, "9279-1", "Respiratory rate", "/min"), (96, "2708-6", "Oxygen saturation", "%"),
+                  (148, "8480-6", "Systolic blood pressure", "mm[Hg]"), (88, "8867-4", "Heart rate", "/min"),
+                  (36.8, "8310-5", "Body temperature", "Cel")],
+        "IND04": [(22, "9279-1", "Respiratory rate", "/min"), (95, "2708-6", "Oxygen saturation", "%"),
+                  (118, "8480-6", "Systolic blood pressure", "mm[Hg]"), (102, "8867-4", "Heart rate", "/min"),
+                  (37.9, "8310-5", "Body temperature", "Cel")],
+    }
+    for code, params in vitals.items():
+        if not conn.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
+            continue
+        if conn.execute("SELECT 1 FROM observations WHERE code = ? AND source = 'seed_ews' LIMIT 1", (code,)).fetchone():
+            continue
+        for value, loinc, display, unit in params:
+            conn.execute(
+                """INSERT INTO observations
+                   (code, source, loinc_code, display, value_num, value_text, unit, interpretation, observed_at, raw_ref, created_at)
+                   VALUES (?, 'seed_ews', ?, ?, ?, ?, ?, ?, ?, 'seed-ews', ?)""",
+                (code, loinc, display, value, str(value), unit, "N", ts, ts),
+            )
+        # Consciousness (ACVPU) as a text observation.
+        acvpu = "V" if code == "CHN02" else "A"
+        conn.execute(
+            """INSERT INTO observations
+               (code, source, loinc_code, display, value_num, value_text, unit, interpretation, observed_at, raw_ref, created_at)
+               VALUES (?, 'seed_ews', '67775-7', 'Level of consciousness (ACVPU)', NULL, ?, '', 'N', ?, 'seed-ews', ?)""",
+            (code, acvpu, ts, ts),
+        )
+
+    conn.commit()
+

@@ -214,3 +214,19 @@ table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 th { background: var(--surface-alt); font-weight: 600; }
 hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+
+.badge.occupied { background: var(--danger-soft); color: var(--danger); }
+.badge.available { background: var(--ok-soft); color: var(--ok); }
+.badge.cleaning { background: var(--warn-soft); color: var(--warn); }
+.badge.blocked { background: var(--surface-alt); color: var(--muted); }
+
+.ward-group { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface); }
+.ward-group h4 { margin: 0 0 10px; font-size: 14px; }
+.bed-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+.bed-card { border: 1px solid var(--border); border-left-width: 3px; border-radius: 6px; padding: 9px 11px; background: #fcfbf9; }
+.bed-card.occupied { border-left-color: var(--danger); }
+.bed-card.available { border-left-color: var(--ok); }
+.bed-card.cleaning { border-left-color: var(--warn); }
+.bed-card.blocked { border-left-color: var(--muted); }
+.ews-table td, .ews-table th { padding: 4px 6px; }
+

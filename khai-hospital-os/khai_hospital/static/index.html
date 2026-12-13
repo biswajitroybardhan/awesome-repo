@@ -135,6 +135,7 @@
     <nav class="tabbar" aria-label="Workspace Sections">
       <button type="button" class="tab active" data-tab="command" id="nav-command">Command Center</button>
       <button type="button" class="tab" data-tab="patients" id="nav-patients">Patients &amp; One-Pager</button>
+      <button type="button" class="tab" data-tab="flow" id="nav-flow">Bed Board &amp; Flow</button>
       <button type="button" class="tab" data-tab="meds" id="nav-meds">Closed-Loop Meds</button>
       <button type="button" class="tab" data-tab="mdt" id="nav-mdt">Imaging &amp; MDT</button>
       <button type="button" class="tab" data-tab="interop" id="nav-interop">HL7 / FHIR / Sync</button>
@@ -217,7 +218,36 @@
         </div>
       </section>
 
-      <!-- TAB 3: CLOSED-LOOP MEDICATION -->
+      <!-- TAB 3: BED BOARD & PATIENT FLOW -->
+      <section id="tab-flow" class="tab-panel">
+        <div class="section-head">
+          <div>
+            <h2>Bed Board &amp; Patient Flow</h2>
+            <p class="muted" id="flow-summary-line">Loading capacity snapshot...</p>
+          </div>
+          <div class="actions-row">
+            <button type="button" class="btn ghost" id="btn-flow-refresh">Refresh</button>
+            <button type="button" class="btn primary" id="btn-flow-escalate">Run Capacity Escalation</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="flow-kpi-grid"></div>
+
+        <section class="card mb-16">
+          <h3>Assign a Patient to a Bed</h3>
+          <form id="flow-assign-form" class="row-form">
+            <select id="flow-bed-select" required></select>
+            <select id="flow-patient-select" required></select>
+            <input type="date" id="flow-discharge-date" aria-label="Expected discharge date">
+            <button type="submit" class="btn primary small">Assign Bed</button>
+          </form>
+          <p class="muted small-txt m-0">Assignments, discharges, and releases are audited. Transferring a patient automatically releases their previous bed for cleaning.</p>
+        </section>
+
+        <div id="flow-board" class="list-stack"></div>
+      </section>
+
+      <!-- TAB 4: CLOSED-LOOP MEDICATION -->
       <section id="tab-meds" class="tab-panel">
         <div class="card loop-banner">
           <strong>5-Checkpoint Closed Loop:</strong>
@@ -346,6 +376,13 @@
             </div>
             <div id="audit-verify-result" class="callout hidden"></div>
             <div id="audit-list" class="list-stack"></div>
+            <hr>
+            <h3>Storage, Retention &amp; Offline-Sync Health</h3>
+            <div id="sustainability-box" class="callout">Admin sign-in required to view lifecycle metrics.</div>
+            <div class="actions-row mt-8">
+              <button type="button" class="btn ghost small" id="btn-sustain-refresh">Refresh Sustainability</button>
+              <button type="button" class="btn ghost small" id="btn-retention-preview">Preview Retention (Dry Run)</button>
+            </div>
           </section>
         </div>
       </section>

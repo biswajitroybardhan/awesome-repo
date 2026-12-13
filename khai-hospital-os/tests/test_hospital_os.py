@@ -528,5 +528,120 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertTrue(r_pdf.data.startswith(b"%PDF-"))
 
 
+    def test_news2_early_warning_sepsis_and_fhir_risk_assessment(self):
+        clin_tok = self._login("dr.chen")
+
+        r_ews = self.client.get("/api/patients/CHN02/early-warning", headers=self._auth(clin_tok))
+        self.assertEqual(r_ews.status_code, 200)
+        ews = r_ews.get_json()
+        self.assertGreaterEqual(ews["news2_score"], 7)
+        self.assertEqual(ews["risk_level"], "high")
+        self.assertTrue(ews["sepsis"]["concern"])
+        self.assertTrue(ews["sepsis"]["red_flags"])
+
+        r_assess = self.client.post(
+            "/api/patients/CHN02/early-warning/assess",
+            headers=self._auth(clin_tok),
+            json={},
+        )
+        self.assertEqual(r_assess.status_code, 200, r_assess.get_data(as_text=True))
+        assessment = r_assess.get_json()["assessment"]
+        self.assertGreaterEqual(assessment["tasks_created"], 1)
+
+        dash = self.client.get("/api/dashboard", headers=self._auth(clin_tok)).get_json()
+        self.assertTrue(
+            any(t["code"] == "CHN02" and t["task_type"] == "deterioration_review" for t in dash["tasks"])
+        )
+        self.assertGreaterEqual(dash["metrics"]["news2_high_risk_patients"], 1)
+
+        bundle = self.client.get("/fhir/Patient/CHN02/$everything", headers=self._auth(clin_tok)).get_json()
+        rtypes = {e["resource"]["resourceType"] for e in bundle["entry"]}
+        self.assertIn("RiskAssessment", rtypes)
+        risk = next(e["resource"] for e in bundle["entry"] if e["resource"]["resourceType"] == "RiskAssessment")
+        self.assertIn("NEWS2", risk["reasonCode"][0]["text"])
+
+    def test_bed_board_assignment_discharge_and_capacity_escalation(self):
+        coord_tok = self._login("coord.lin")
+
+        board = self.client.get("/api/flow/board", headers=self._auth(coord_tok))
+        self.assertEqual(board.status_code, 200)
+        board_data = board.get_json()
+        self.assertGreaterEqual(len(board_data["beds"]), 10)
+        self.assertIn("occupancy_pct", board_data["metrics"])
+        self.assertGreaterEqual(len(board_data["metrics"]["ed_boarders_over_limit"]), 1)
+
+        available = [b for b in board_data["beds"] if b["status"] in ("available", "cleaning")]
+        self.assertGreaterEqual(len(available), 2)
+        bed_id = available[0]["id"]
+
+        r_pat = self.client.post(
+            "/api/patients",
+            headers=self._auth(coord_tok),
+            json={"code": "FLOW1", "age_band": "40_49", "ward_or_clinic": "Flow Test Ward"},
+        )
+        self.assertEqual(r_pat.status_code, 201, r_pat.get_data(as_text=True))
+
+        r_assign = self.client.post(
+            f"/api/flow/beds/{bed_id}/assign",
+            headers=self._auth(coord_tok),
+            json={"code": "FLOW1", "expected_discharge": "2026-12-20"},
+        )
+        self.assertEqual(r_assign.status_code, 200, r_assign.get_data(as_text=True))
+        self.assertEqual(r_assign.get_json()["status"], "occupied")
+
+        after_assign = self.client.get("/api/flow/board", headers=self._auth(coord_tok)).get_json()
+        bed = next(b for b in after_assign["beds"] if b["id"] == bed_id)
+        self.assertEqual(bed["patient_code"], "FLOW1")
+        self.assertTrue(bed["occupied_since"])
+
+        r_discharge = self.client.post(
+            f"/api/flow/beds/{bed_id}/discharge",
+            headers=self._auth(coord_tok),
+            json={"barrier": "Awaiting transport"},
+        )
+        self.assertEqual(r_discharge.status_code, 200)
+        self.assertEqual(r_discharge.get_json()["status"], "cleaning")
+
+        r_release = self.client.post(
+            f"/api/flow/beds/{bed_id}/release",
+            headers=self._auth(coord_tok),
+            json={},
+        )
+        self.assertEqual(r_release.status_code, 200)
+        self.assertEqual(r_release.get_json()["status"], "available")
+
+        r_escalate = self.client.post("/api/flow/escalate", headers=self._auth(coord_tok), json={})
+        self.assertEqual(r_escalate.status_code, 200)
+        capacity = r_escalate.get_json()["capacity"]
+        self.assertIn("occupancy_pct", capacity)
+        self.assertGreaterEqual(capacity["tasks_created"], 1)  # ED boarding / discharge-ready tasks
+
+    def test_sustainability_report_retention_preview_and_rbac(self):
+        admin_tok = self._login("admin")
+        clin_tok = self._login("dr.chen")
+
+        r_report = self.client.get("/api/admin/sustainability", headers=self._auth(admin_tok))
+        self.assertEqual(r_report.status_code, 200)
+        report = r_report.get_json()
+        self.assertGreater(report["storage"]["db_bytes"], 0)
+        self.assertIn("retention_days", report["policy"])
+        self.assertIn("sync_health", report)
+        self.assertTrue(report["policy"]["audit_log_immutable"])
+        self.assertIn("recommendations", report)
+
+        r_preview = self.client.post(
+            "/api/admin/sustainability/retention",
+            headers=self._auth(admin_tok),
+            json={"dry_run": True},
+        )
+        self.assertEqual(r_preview.status_code, 200)
+        retention = r_preview.get_json()["retention"]
+        self.assertTrue(retention["dry_run"])
+        self.assertEqual(retention["deleted"], {"observations": 0, "day_records": 0, "hl7_inbox": 0})
+
+        r_forbid = self.client.get("/api/admin/sustainability", headers=self._auth(clin_tok))
+        self.assertEqual(r_forbid.status_code, 403)
+
+
 if __name__ == "__main__":
     unittest.main()

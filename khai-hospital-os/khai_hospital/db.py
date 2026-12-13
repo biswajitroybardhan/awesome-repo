@@ -117,6 +117,33 @@ CREATE TABLE IF NOT EXISTS observations (
 );
 CREATE INDEX IF NOT EXISTS idx_obs_code_at ON observations(code, observed_at);
 
+CREATE TABLE IF NOT EXISTS ews_assessments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    news2_score INTEGER NOT NULL,
+    risk_level TEXT NOT NULL,
+    sepsis_concern INTEGER NOT NULL DEFAULT 0,
+    parameters_json TEXT NOT NULL DEFAULT '{}',
+    assessed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ews_code_at ON ews_assessments(code, assessed_at);
+
+CREATE TABLE IF NOT EXISTS beds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ward TEXT NOT NULL,
+    bed_label TEXT NOT NULL,
+    bed_type TEXT NOT NULL DEFAULT 'inpatient',
+    status TEXT NOT NULL DEFAULT 'available',
+    patient_code TEXT REFERENCES patients(code) ON DELETE SET NULL,
+    occupied_since TEXT,
+    expected_discharge TEXT,
+    discharge_barrier TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(ward, bed_label)
+);
+CREATE INDEX IF NOT EXISTS idx_beds_status ON beds(status);
+CREATE INDEX IF NOT EXISTS idx_beds_patient ON beds(patient_code);
+
 CREATE TABLE IF NOT EXISTS diagnostic_studies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     study_uid TEXT NOT NULL UNIQUE,

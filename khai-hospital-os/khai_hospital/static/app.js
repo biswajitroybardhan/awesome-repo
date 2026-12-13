@@ -7,6 +7,7 @@
     meta: null,
     lang: localStorage.getItem('khai_hosp_lang') || 'en',
     selectedPatient: 'SGP01',
+    patients: [],
     storeAudience: 'consumer',
     selectedStorePlan: null,
   };
@@ -49,6 +50,7 @@
     $('ui-tagline').textContent = s.tagline;
     $('nav-command').textContent = s.nav_command;
     $('nav-patients').textContent = s.nav_patients;
+    if (s.nav_flow) $('nav-flow').textContent = s.nav_flow;
     $('nav-meds').textContent = s.nav_meds;
     $('nav-mdt').textContent = s.nav_mdt;
     $('nav-interop').textContent = s.nav_interop;
@@ -135,6 +137,9 @@
       [m.pending_diagnostic_studies, 'Studies Pending Sign-Off'],
       [m.open_mdt_cases, 'Open MDT Cases'],
       [m.clinician_override_rate_pct + '%', 'Clinician Override Rate'],
+      [m.news2_high_risk_patients, 'NEWS2 High Risk'],
+      [m.sepsis_screening_concerns, 'Sepsis Screen Flags'],
+      [data.capacity.occupancy_pct + '%', 'Bed Occupancy'],
     ];
     $('kpi-grid').innerHTML = kpis
       .map(([v, l]) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`)
@@ -248,7 +253,23 @@
     const consentStatus = d.consents[0] ? `${d.consents[0].status} (${d.consents[0].granted_at})` : 'none';
     const linkInfo = d.identity_links.map((l) => `${l.system_type}: ***${l.external_id_last4} (${l.active ? 'active' : 'revoked'})`).join(', ') || 'Pseudonymous only (no MRN linked)';
 
+    const ew = d.early_warning;
+    const ewsBadge = ew.risk_level === 'high' ? 'critical' : (ew.risk_level === 'medium' ? 'high' : (ew.risk_level === 'low_medium' ? 'medium' : 'ok'));
+    const ewsRows = ew.components.map((c) => `<tr><td>${c.label}</td><td>${c.value}${c.unit ? ' ' + c.unit : ''}</td><td>+${c.points}</td></tr>`).join('') || '<tr><td colspan="3">No NEWS2 parameters measured yet</td></tr>';
+    const missingTxt = ew.missing_parameters.length ? ew.missing_parameters.join(', ') : 'none';
+
     $('pd-content').innerHTML = `
+      <div class="callout mb-12">
+        <div class="item-head">
+          <strong>NEWS2 Early Warning: ${ew.news2_score} — ${ew.risk_label}</strong>
+          <span class="badge ${ewsBadge}">${ew.risk_level.replace('_', ' ')}</span>
+        </div>
+        <div class="small-txt muted mt-6">Sepsis screening: ${ew.sepsis.concern ? 'concern — red flags present' : 'no current concern'} · Missing parameters: ${missingTxt}</div>
+        <table class="ews-table"><thead><tr><th>Parameter</th><th>Value</th><th>Points</th></tr></thead><tbody>${ewsRows}</tbody></table>
+        <div class="actions-row mt-8">
+          <button type="button" class="btn ghost small" id="btn-assess-ews">Run Early-Warning Assessment</button>
+        </div>
+      </div>
       <div class="callout mb-12">
         <strong>Consent:</strong> ${consentStatus} · <strong>Identity Links:</strong> ${linkInfo}
         <div class="actions-row mt-8">
@@ -268,6 +289,15 @@
         ${d.days.slice(0, 5).map((day) => `<div class="item-box"><div class="item-head"><strong>${day.date}</strong><span class="badge ${day.completeness === 'complete' ? 'ok' : 'medium'}">${day.completeness}</span></div><div class="small-txt">Medicines: ${JSON.stringify(day.record.medicines || {})} · Note: ${day.record.note || '-'}</div></div>`).join('') || '<p class="muted">No synced day logs.</p>'}
       </div>
     `;
+
+    $('btn-assess-ews').addEventListener('click', async () => {
+      try {
+        const r = await api(`/api/patients/${code}/early-warning/assess`, { method: 'POST', body: '{}' });
+        showToast(`NEWS2 ${r.assessment.news2_score} · ${r.assessment.risk_level}; review task raised if elevated`);
+        await loadPatientDetail(code);
+        await refreshDashboard();
+      } catch (e) { showToast(e.message); }
+    });
 
     $('btn-grant-consent').addEventListener('click', async () => {
       try {
@@ -298,6 +328,7 @@
 
   async function refreshPatients() {
     const data = await api('/api/patients');
+    state.patients = data.patients || [];
     const el = $('patient-list');
     el.innerHTML = '';
     data.patients.forEach((p) => {
@@ -616,12 +647,158 @@
     });
   }
 
+  function addBedAction(box, bed) {
+    const canCoordinate = state.user && (state.user.role === 'admin' || state.user.role === 'coordinator');
+    if (!canCoordinate) return;
+    if (bed.status === 'occupied') {
+      const b = document.createElement('button');
+      b.className = 'btn ghost small';
+      b.classList.add('mt-6');
+      b.textContent = 'Discharge to Cleaning';
+      b.addEventListener('click', async () => {
+        try {
+          await api(`/api/flow/beds/${bed.id}/discharge`, { method: 'POST', body: '{}' });
+          showToast(`Bed ${bed.bed_label} discharged to cleaning`);
+          await refreshFlow();
+          await refreshDashboard();
+        } catch (e) { showToast(e.message); }
+      });
+      box.appendChild(b);
+    } else if (bed.status === 'cleaning' || bed.status === 'blocked') {
+      const b = document.createElement('button');
+      b.className = 'btn primary small';
+      b.classList.add('mt-6');
+      b.textContent = 'Mark Available';
+      b.addEventListener('click', async () => {
+        try {
+          await api(`/api/flow/beds/${bed.id}/release`, { method: 'POST', body: '{}' });
+          showToast(`Bed ${bed.bed_label} marked available`);
+          await refreshFlow();
+          await refreshDashboard();
+        } catch (e) { showToast(e.message); }
+      });
+      box.appendChild(b);
+    }
+  }
+
+  async function refreshFlow() {
+    const data = await api('/api/flow/board');
+    const m = data.metrics;
+    $('flow-summary-line').textContent =
+      `Occupancy ${m.occupancy_pct}% · ${m.totals.occupied}/${m.totals.staffed_beds} staffed beds · ` +
+      `${m.totals.available} available · ${m.totals.cleaning} cleaning · ${m.totals.blocked} blocked · ` +
+      `${m.ed_boarders.length} ED boarder(s), ${m.ed_boarders_over_limit.length} over ${m.ed_boarding_limit_hours}h`;
+
+    const kpis = [
+      [m.occupancy_pct + '%', 'Occupancy'],
+      [m.totals.available, 'Available Beds'],
+      [m.ed_boarders.length, 'ED Boarders'],
+      [m.ed_boarders_over_limit.length, 'ED Boarding >4h'],
+      [m.discharge_ready.length, 'Discharge Ready'],
+      [m.totals.blocked, 'Blocked Beds'],
+    ];
+    $('flow-kpi-grid').innerHTML = kpis
+      .map(([v, l]) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`)
+      .join('');
+
+    const bedSel = $('flow-bed-select');
+    const assignable = data.beds.filter((b) => b.status === 'available' || b.status === 'cleaning');
+    bedSel.innerHTML = '';
+    if (assignable.length) {
+      assignable.forEach((b) => {
+        const opt = document.createElement('option');
+        opt.value = String(b.id);
+        opt.textContent = `${b.ward} / ${b.bed_label} (${b.status})`;
+        bedSel.appendChild(opt);
+      });
+    } else {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No assignable beds';
+      bedSel.appendChild(opt);
+    }
+
+    const patSel = $('flow-patient-select');
+    const previous = patSel.value;
+    patSel.innerHTML = '';
+    state.patients.forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.code;
+      opt.textContent = `${p.code} — ${p.ward_or_clinic}`;
+      patSel.appendChild(opt);
+    });
+    if (previous && state.patients.some((p) => p.code === previous)) patSel.value = previous;
+
+    const board = $('flow-board');
+    board.innerHTML = '';
+    if (!data.beds.length) {
+      board.innerHTML = '<p class="muted">No beds configured for this site yet.</p>';
+      return;
+    }
+    const wards = {};
+    data.beds.forEach((b) => { (wards[b.ward] = wards[b.ward] || []).push(b); });
+    Object.keys(wards).forEach((ward) => {
+      const group = document.createElement('section');
+      group.className = 'ward-group';
+      const head = document.createElement('h4');
+      head.textContent = `${ward} — ${wards[ward].filter((b) => b.status === 'occupied').length}/${wards[ward].length} occupied`;
+      group.appendChild(head);
+      const grid = document.createElement('div');
+      grid.className = 'bed-grid';
+      wards[ward].forEach((bed) => {
+        const card = document.createElement('div');
+        card.className = `bed-card ${bed.status}`;
+        const who = bed.patient_code
+          ? `${bed.patient_code}${bed.patient_risk ? ' · ' + bed.patient_risk : ''}`
+          : '—';
+        const extra = [];
+        if (bed.status === 'occupied') extra.push(`in bed ${bed.occupied_hours}h`);
+        if (bed.expected_discharge) extra.push(`EDD ${bed.expected_discharge}`);
+        if (bed.discharge_barrier) extra.push(bed.discharge_barrier);
+        card.innerHTML = `
+          <div class="item-head"><strong>${bed.bed_label}</strong><span class="badge ${bed.status}">${bed.status}</span></div>
+          <div class="small-txt">Patient: ${who}</div>
+          <div class="small-txt muted">${bed.bed_type}${extra.length ? ' · ' + extra.join(' · ') : ''}</div>
+        `;
+        addBedAction(card, bed);
+        grid.appendChild(card);
+      });
+      group.appendChild(grid);
+      board.appendChild(group);
+    });
+  }
+
+  async function refreshSustainability() {
+    const box = $('sustainability-box');
+    if (!state.user || state.user.role !== 'admin') {
+      box.textContent = 'Admin sign-in required to view storage, retention, and sync-lifecycle metrics.';
+      return;
+    }
+    const data = await api('/api/admin/sustainability');
+    const s = data.storage;
+    const p = data.policy;
+    const c = data.archive_candidates;
+    const h = data.sync_health;
+    box.innerHTML = `
+      <div class="item-head">
+        <strong>Database ${s.db_megabytes} MB</strong>
+        <span class="badge ok">${s.journal_mode}</span>
+      </div>
+      <div class="small-txt mt-6">Retention: ${p.retention_days} days for records · ${p.hl7_retention_days} days for raw HL7 · audit log retained forever</div>
+      <div class="small-txt">Archive candidates: ${c.observations} observations · ${c.day_records} day records · ${c.hl7_inbox} HL7 messages</div>
+      <div class="small-txt">Offline sync: ${h.active_sync_devices} active device(s) · ${h.stale_sync_devices} stale · ${h.sync_coverage_pct}% patient coverage</div>
+      <ul class="plan-features mt-6">${data.recommendations.map((r) => `<li>${r}</li>`).join('')}</ul>
+    `;
+  }
+
   async function refreshAll() {
     await refreshDashboard();
     await refreshPatients();
+    await refreshFlow();
     await refreshMeds();
     await refreshMdt();
     await refreshFollowupsAndAudit();
+    await refreshSustainability();
     await refreshBilling();
   }
 
@@ -694,6 +871,57 @@
   });
 
   $('btn-refresh-dash').addEventListener('click', refreshAll);
+
+  $('btn-flow-refresh').addEventListener('click', refreshFlow);
+
+  $('btn-flow-escalate').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/flow/escalate', { method: 'POST', body: '{}' });
+      const c = res.capacity;
+      showToast(`Capacity sweep: ${c.tasks_created} task(s), occupancy ${c.occupancy_pct}%`);
+      await refreshFlow();
+      await refreshDashboard();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('flow-assign-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const bedId = $('flow-bed-select').value;
+    const code = $('flow-patient-select').value;
+    if (!bedId || !code) {
+      showToast('Select an assignable bed and a patient');
+      return;
+    }
+    try {
+      await api(`/api/flow/beds/${bedId}/assign`, {
+        method: 'POST',
+        body: JSON.stringify({ code, expected_discharge: $('flow-discharge-date').value }),
+      });
+      showToast(`Bed assigned to ${code}`);
+      $('flow-discharge-date').value = '';
+      await refreshFlow();
+      await refreshDashboard();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-sustain-refresh').addEventListener('click', async () => {
+    try {
+      await refreshSustainability();
+      showToast('Sustainability snapshot refreshed');
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-retention-preview').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/admin/sustainability/retention', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: true }),
+      });
+      const c = res.retention.candidates;
+      showToast(`Retention dry-run: ${c.observations} observations, ${c.day_records} day logs, ${c.hl7_inbox} HL7 messages`);
+      await refreshSustainability();
+    } catch (e) { showToast(e.message); }
+  });
 
   $('new-patient-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
