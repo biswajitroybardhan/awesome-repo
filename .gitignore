@@ -16,6 +16,16 @@ Khai-*.md
 Khai-*.pdf
 CFTRI-Application/
 
+# personal job-application material - stay local by design
+Apply_CVs_*/
+*_Resume_*.pdf
+*_Resume_*.doc
+Citi_Applications_Submitted_*.md
+Non_Citi_Applications_Submitted_*.md
+ats_detail.ps1
+ats_harvest*.csv
+office_resume.html
+
 # OS junk
 Thumbs.db
 Desktop.ini
