@@ -140,6 +140,9 @@
       [m.news2_high_risk_patients, 'NEWS2 High Risk'],
       [m.sepsis_screening_concerns, 'Sepsis Screen Flags'],
       [data.capacity.occupancy_pct + '%', 'Bed Occupancy'],
+      [data.adherence.med_adherence_pct_7d + '%', 'Med Adherence (7d)'],
+      [data.adherence.missed_doses_24h, 'Missed Doses (24h)'],
+      [data.adherence.high_alert_missed_doses_24h, 'High-Alert Missed (24h)'],
     ];
     $('kpi-grid').innerHTML = kpis
       .map(([v, l]) => `<div class="kpi-card"><div class="kpi-val">${v}</div><div class="kpi-lbl">${l}</div></div>`)
@@ -436,6 +439,146 @@
       }
       odEl.appendChild(box);
     });
+
+    renderAdherence(data);
+  }
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch]));
+  }
+
+  let adherenceOrders = [];
+  let adherencePlans = {};
+
+  function statusBadgeClass(status) {
+    if (status === 'taken') return 'ok';
+    if (status === 'missed') return 'critical';
+    if (status === 'scheduled') return 'pending';
+    if (status === 'skipped') return 'medium';
+    return 'muted';
+  }
+
+  function renderAdherence(data) {
+    const adherence = data.adherence || {};
+    const metrics = adherence.metrics || {};
+    const kpiEl = $('adherence-kpi-grid');
+    if (kpiEl) {
+      const kpis = [
+        [`${metrics.adherence_pct != null ? metrics.adherence_pct : 0}%`, 'Doses taken (7d)'],
+        [`${metrics.on_time_pct != null ? metrics.on_time_pct : 0}%`, 'Taken on time (7d)'],
+        [`${metrics.food_timing_pct != null ? metrics.food_timing_pct : 0}%`, 'Food-timing adherence'],
+        [metrics.missed_24h != null ? metrics.missed_24h : 0, 'Missed doses (24h)'],
+        [metrics.high_alert_missed_24h != null ? metrics.high_alert_missed_24h : 0, 'High-alert missed (24h)'],
+        [metrics.adherence_alerts_open != null ? metrics.adherence_alerts_open : 0, 'Open adherence reviews'],
+      ];
+      kpiEl.innerHTML = kpis
+        .map(([v, l]) => `<div class="kpi-card"><div class="kpi-val">${esc(v)}</div><div class="kpi-lbl">${esc(l)}</div></div>`)
+        .join('');
+    }
+
+    const doseEl = $('dose-list');
+    if (doseEl) {
+      const doses = adherence.doses || [];
+      doseEl.innerHTML = doses.length ? '' : '<p class="muted">No scheduled doses in this window. Save an administration plan or run the schedule sweep.</p>';
+      doses.forEach((d) => {
+        const box = document.createElement('div');
+        box.className = 'item-box' + (d.high_alert ? ' dose-high-alert' : '');
+        const badge = d.overdue ? 'overdue' : d.status;
+        box.innerHTML = `
+          <div class="item-head">
+            <strong>[${esc(d.code)}] ${esc(d.medication_name)} ${esc(d.dose)} ${d.route ? `· ${esc(d.route)}` : ''}</strong>
+            <span class="badge ${d.overdue ? 'critical' : statusBadgeClass(d.status)}">${esc(badge)}</span>
+          </div>
+          <div class="small-txt">${esc(d.scheduled_local)} · ${esc(d.slot_label)} · ${esc(d.instruction)}</div>
+          <div class="small-txt muted">Window: ${esc(d.window_local)}${d.timing ? ` · recorded ${esc(d.timing)}` : ''}${d.notes ? ` · ${esc(d.notes)}` : ''}</div>
+        `;
+        if (d.can_confirm) {
+          const row = document.createElement('div');
+          row.className = 'row-form mt-6';
+          [['taken', 'Taken'], ['skipped', 'Skip'], ['held', 'Hold']].forEach(([action, label]) => {
+            const b = document.createElement('button');
+            b.className = action === 'taken' ? 'btn primary small' : 'btn ghost small';
+            b.textContent = label;
+            b.addEventListener('click', async () => {
+              let notes = '';
+              if (action !== 'taken') {
+                notes = window.prompt(`Reason for marking this dose ${action}:`, '') || '';
+                if (!notes.trim()) { showToast('A reason is required'); return; }
+              }
+              try {
+                await api(`/api/medications/doses/${d.id}/record`, {
+                  method: 'POST',
+                  body: JSON.stringify({ action, notes, method: 'staff_recorded' }),
+                });
+                showToast(`Dose recorded as ${action}`);
+                await refreshMeds();
+                await refreshDashboard();
+              } catch (e) { showToast(e.message); }
+            });
+            row.appendChild(b);
+          });
+          box.appendChild(row);
+        }
+        doseEl.appendChild(box);
+      });
+    }
+
+    adherenceOrders = data.orders || [];
+    adherencePlans = {};
+    (adherence.plans || []).forEach((p) => { adherencePlans[p.order_uid] = p; });
+    const select = $('plan-order');
+    if (!select) return;
+    const previous = select.value;
+    select.innerHTML = adherenceOrders
+      .map((o) => `<option value="${esc(o.order_uid)}">[${esc(o.code)}] ${esc(o.medication_name)} — ${esc(o.order_uid)}</option>`)
+      .join('');
+    const target = adherenceOrders.find((o) => o.order_uid === previous) || adherenceOrders[0];
+    if (target) {
+      select.value = target.order_uid;
+      fillPlanForm(target.order_uid);
+    } else {
+      $('plan-status').textContent = 'No medication orders yet.';
+    }
+  }
+
+  function fillPlanForm(orderUid) {
+    const plan = adherencePlans[orderUid];
+    const order = adherenceOrders.find((o) => o.order_uid === orderUid);
+    $('plan-route').value = plan ? plan.route : 'oral';
+    $('plan-food').value = plan ? plan.food_relation : 'unspecified';
+    $('plan-frequency').value = plan ? plan.frequency_code : 'OD';
+    $('plan-dose').value = plan ? (plan.dose_amount || '') : '';
+    $('plan-unit').value = plan ? (plan.dose_unit || '') : '';
+    $('plan-times').value = plan && plan.times ? plan.times.join(', ') : '';
+    $('plan-duration').value = plan && plan.duration_days ? plan.duration_days : '';
+    $('plan-supply').value = plan && plan.days_supply ? plan.days_supply : '';
+    $('plan-high-alert').checked = plan ? !!plan.high_alert : false;
+    $('plan-instruction').value = plan ? (plan.instruction_text || '') : '';
+    const card = $('instruction-card');
+    if (card) card.classList.add('hidden');
+    const status = $('plan-status');
+    if (!status) return;
+    if (!plan) {
+      status.textContent = order
+        ? `No administration plan for ${order.medication_name}. Complete route, food timing, dose, and times, then save.`
+        : 'Select an order.';
+    } else if (plan.needs_review) {
+      status.textContent = `Needs pharmacist review: ${plan.review_note || 'instructions incomplete'}. No schedule is generated until completed.`;
+    } else {
+      status.textContent = `${plan.status} · ${plan.instruction}${plan.next_dose_local ? ` · next dose ${plan.next_dose_local} (${plan.next_dose_slot})` : ''}`;
+    }
+  }
+
+  async function runAdherenceSweep() {
+    try {
+      const res = await api('/api/medications/adherence/sweep', { method: 'POST', body: '{}' });
+      const s = res.sweep || {};
+      showToast(`Schedule sweep: ${s.doses_marked_missed || 0} missed, ${s.high_alert_alerts || 0} high-alert, ${s.refill_alerts || 0} refill alerts`);
+      await refreshMeds();
+      await refreshDashboard();
+    } catch (e) { showToast(e.message); }
   }
 
   async function refreshMdt() {
@@ -983,6 +1126,85 @@
       showToast('MedicationRequest signed & medication loop checked');
       await refreshMeds();
       await refreshDashboard();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('plan-order').addEventListener('change', (ev) => fillPlanForm(ev.target.value));
+
+  $('plan-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const orderUid = $('plan-order').value;
+    if (!orderUid) { showToast('Select an order first'); return; }
+    const times = $('plan-times').value.split(/[,;\s]+/).filter((t) => /^\d{1,2}:\d{2}$/.test(t));
+    const body = {
+      route: $('plan-route').value,
+      food_relation: $('plan-food').value,
+      dose_amount: $('plan-dose').value,
+      dose_unit: $('plan-unit').value,
+      frequency: $('plan-frequency').value,
+      times,
+      high_alert: $('plan-high-alert').checked,
+      instruction_text: $('plan-instruction').value,
+    };
+    if ($('plan-duration').value) body.duration_days = Number($('plan-duration').value);
+    if ($('plan-supply').value) body.days_supply = Number($('plan-supply').value);
+    try {
+      const res = await api(`/api/medications/orders/${orderUid}/plan`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      showToast(res.plan && res.plan.needs_review ? 'Plan saved — pharmacist review required' : 'Administration plan saved & doses scheduled');
+      await refreshMeds();
+      await refreshDashboard();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-plan-pause').addEventListener('click', async () => {
+    const orderUid = $('plan-order').value;
+    if (!orderUid) { showToast('Select an order first'); return; }
+    const reason = window.prompt('Reason for pausing this administration plan:', '') || '';
+    if (!reason.trim()) { showToast('A pause reason is required'); return; }
+    try {
+      await api(`/api/medications/orders/${orderUid}/pause`, { method: 'POST', body: JSON.stringify({ reason }) });
+      showToast('Plan paused; future doses held');
+      await refreshMeds();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-plan-resume').addEventListener('click', async () => {
+    const orderUid = $('plan-order').value;
+    if (!orderUid) { showToast('Select an order first'); return; }
+    try {
+      await api(`/api/medications/orders/${orderUid}/resume`, { method: 'POST', body: '{}' });
+      showToast('Plan resumed; schedule regenerated');
+      await refreshMeds();
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-plan-card').addEventListener('click', async () => {
+    const orderUid = $('plan-order').value;
+    if (!orderUid) { showToast('Select an order first'); return; }
+    try {
+      const res = await api(`/api/medications/orders/${orderUid}/instruction-card`);
+      const card = res.card;
+      const next = (card.next_doses || []).map((d) => `${esc(d.local)} (${esc(d.slot)})`).join(', ') || 'No future doses';
+      const el = $('instruction-card');
+      el.innerHTML = `
+        <div class="item-head"><strong>${esc(card.medication_name)}</strong><span class="badge ${card.high_alert ? 'critical' : 'ok'}">${card.high_alert ? 'High alert' : 'Standard'}</span></div>
+        <div class="mt-6"><strong>${esc(card.instruction)}</strong></div>
+        <div class="small-txt mt-6">${esc(card.read_aloud)}</div>
+        <div class="small-txt muted mt-6">Next doses: ${next}</div>
+        <div class="small-txt muted mt-6">${esc(card.safety_note)}</div>
+      `;
+      el.classList.remove('hidden');
+    } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-adherence-sweep').addEventListener('click', runAdherenceSweep);
+  $('btn-adherence-refresh').addEventListener('click', async () => {
+    try {
+      await refreshMeds();
+      showToast('Dose schedule refreshed');
     } catch (e) { showToast(e.message); }
   });
 

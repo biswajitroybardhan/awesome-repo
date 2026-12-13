@@ -583,7 +583,46 @@ def build_fhir_everything(conn: sqlite3.Connection, code: str) -> dict[str, Any]
             }
         )
 
+    food_text = {
+        "before_food": "before food",
+        "with_food": "with food",
+        "after_food": "after food",
+        "empty_stomach": "on an empty stomach",
+        "no_relation": "no food timing requirement",
+        "unspecified": "food timing not specified",
+    }
     for mo in conn.execute("SELECT * FROM med_orders WHERE code = ?", (code,)).fetchall():
+        plan = conn.execute("SELECT * FROM med_admin_plans WHERE order_uid = ?", (mo["order_uid"],)).fetchone()
+        dosage: dict[str, Any] = {"text": f"{mo['dose']} {mo['frequency']}"}
+        if plan:
+            amount = f"{plan['dose_amount']} {plan['dose_unit']}".strip() or mo["dose"]
+            times = json.loads(plan["times_json"] or "[]")
+            repeat: dict[str, Any] = {
+                "frequency": max(1, len(times)),
+                "period": 1,
+                "periodUnit": "wk" if plan["frequency_code"] == "WEEKLY" else "d",
+            }
+            if times:
+                repeat["timeOfDay"] = times
+            dosage = {
+                "text": (
+                    f"{amount} {plan['route']} {plan['frequency_code']} "
+                    f"({food_text.get(plan['food_relation'], plan['food_relation'])})"
+                ),
+                "route": {"text": plan["route"]},
+                "timing": {
+                    "code": {"text": food_text.get(plan["food_relation"], plan["food_relation"])},
+                    "repeat": repeat,
+                },
+                "asNeededBoolean": False,
+            }
+            if plan["duration_days"]:
+                dosage["timing"]["repeat"]["boundsDuration"] = {
+                    "value": plan["duration_days"],
+                    "unit": "d",
+                    "system": "http://unitsofmeasure.org",
+                    "code": "d",
+                }
         add(
             {
                 "resourceType": "MedicationRequest",
@@ -596,9 +635,33 @@ def build_fhir_everything(conn: sqlite3.Connection, code: str) -> dict[str, Any]
                 },
                 "subject": {"reference": f"Patient/{code}"},
                 "authoredOn": mo["prescribed_at"],
-                "dosageInstruction": [{"text": f"{mo['dose']} {mo['frequency']}"}],
+                "dosageInstruction": [dosage],
             }
         )
+
+    for event in conn.execute(
+        "SELECT * FROM med_dose_events WHERE code = ? ORDER BY scheduled_at ASC", (code,)
+    ).fetchall():
+        plan = conn.execute("SELECT * FROM med_admin_plans WHERE order_uid = ?", (event["order_uid"],)).fetchone()
+        completed = event["status"] == "taken"
+        admin: dict[str, Any] = {
+            "resourceType": "MedicationAdministration",
+            "id": f"admin-{event['id']}",
+            "status": "completed" if completed else "not-done",
+            "medicationReference": {"reference": f"MedicationRequest/{event['order_uid']}"},
+            "subject": {"reference": f"Patient/{code}"},
+            "effectiveDateTime": event["taken_at"] or event["scheduled_at"],
+            "request": {"reference": f"MedicationRequest/{event['order_uid']}"},
+            "note": [{"text": f"Scheduled {event['scheduled_at']} ({event['slot_label']}). {event['notes']}".strip()}],
+        }
+        if not completed:
+            admin["statusReason"] = [{"text": event["status"]}]
+        if plan:
+            admin["dosage"] = {
+                "text": f"{plan['dose_amount']} {plan['dose_unit']}".strip(),
+                "route": {"text": plan["route"]},
+            }
+        add(admin)
 
     for md in conn.execute("SELECT * FROM med_dispenses WHERE code = ?", (code,)).fetchall():
         add(

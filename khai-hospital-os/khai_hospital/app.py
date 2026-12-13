@@ -42,6 +42,18 @@ from .interoperability import (
     parse_and_ingest_hl7,
     validate_fhir_rail,
 )
+from .medication_adherence import (
+    adherence_snapshot,
+    adherence_summary,
+    create_plan_from_order,
+    instruction_card,
+    pause_plan,
+    plan_snapshot,
+    record_dose,
+    resume_plan,
+    run_adherence_sweep,
+    update_plan,
+)
 from .regions import get_region, list_regions
 from .reports import answer_grounded_guide, generate_clinician_one_pager_pdf, generate_purchase_receipt_pdf
 from .patient_flow import (
@@ -168,6 +180,12 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         Gauge("khai_clinician_override_rate_pct", "Clinician override rate percentage", registry=registry).set(m["clinician_override_rate_pct"])
         Gauge("khai_news2_high_risk_patients", "Patients with NEWS2 high risk", registry=registry).set(m["news2_high_risk_patients"])
         Gauge("khai_sepsis_screening_concerns", "Patients with sepsis screening concerns", registry=registry).set(m["sepsis_screening_concerns"])
+        adherence = adherence_summary(g.db)
+        Gauge("khai_med_adherence_pct_7d", "Medication doses taken as a percentage of due doses (7d)", registry=registry).set(adherence["med_adherence_pct_7d"])
+        Gauge("khai_med_on_time_pct_7d", "Medication doses taken within the scheduled window (7d)", registry=registry).set(adherence["med_on_time_pct_7d"])
+        Gauge("khai_missed_doses_24h", "Medication doses missed in the last 24 hours", registry=registry).set(adherence["missed_doses_24h"])
+        Gauge("khai_high_alert_missed_doses_24h", "High-alert medication doses missed in the last 24 hours", registry=registry).set(adherence["high_alert_missed_doses_24h"])
+        Gauge("khai_adherence_alerts_open", "Open medication adherence review tasks", registry=registry).set(adherence["adherence_alerts_open"])
         sm = storage_metrics(g.db)
         Gauge("khai_storage_bytes", "SQLite database size in bytes", registry=registry).set(sm["db_bytes"])
         Gauge("khai_archive_candidates", "Records beyond the retention policy", registry=registry).set(sm["archive_candidates"])
@@ -359,6 +377,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                     "sepsis_concerns": metrics_data["sepsis_screening_concerns"],
                     "incomplete_vitals_patients": metrics_data["ews_vitals_incomplete_patients"],
                 },
+                "adherence": adherence_summary(g.db),
                 "tasks": tasks,
                 "proposals": proposals,
                 "hl7_inbox": hl7_recent,
@@ -752,7 +771,120 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         orders = [dict(r) for r in g.db.execute("SELECT * FROM med_orders ORDER BY id DESC").fetchall()]
         dispenses = [dict(r) for r in g.db.execute("SELECT * FROM med_dispenses ORDER BY id DESC").fetchall()]
         discrepancies = [dict(r) for r in g.db.execute("SELECT * FROM med_discrepancies ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC").fetchall()]
-        return jsonify({"orders": orders, "dispenses": dispenses, "discrepancies": discrepancies})
+        adherence = adherence_snapshot(g.db)
+        adherence["plans"] = plan_snapshot(g.db, active_only=False)
+        return jsonify(
+            {
+                "orders": orders,
+                "dispenses": dispenses,
+                "discrepancies": discrepancies,
+                "adherence": adherence,
+            }
+        )
+
+    @app.get("/api/medications/adherence")
+    @require_roles()
+    def med_adherence():
+        code = (request.args.get("code") or "").strip().upper() or None
+        return jsonify(adherence_snapshot(g.db, code=code))
+
+    @app.post("/api/medications/orders/<order_uid>/plan")
+    @require_roles("clinician", "pharmacist", "admin")
+    def upsert_med_plan(order_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            plan = update_plan(
+                g.db,
+                order_uid,
+                body,
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Order not found"}), 404
+        except ValueError as exc:
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
+        return jsonify({"ok": True, "plan": plan})
+
+    @app.get("/api/medications/orders/<order_uid>/instruction-card")
+    @require_roles()
+    def med_instruction_card(order_uid: str):
+        try:
+            card = instruction_card(g.db, order_uid)
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Administration plan not found"}), 404
+        return jsonify({"ok": True, "card": card})
+
+    @app.post("/api/medications/doses/<int:dose_id>/record")
+    @require_roles("clinician", "pharmacist", "coordinator", "admin")
+    def record_med_dose(dose_id: int):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = record_dose(
+                g.db,
+                dose_id,
+                action=body.get("action") or "",
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+                method=body.get("method") or "staff_recorded",
+                notes=body.get("notes") or "",
+            )
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Dose not found"}), 404
+        except PermissionError as exc:
+            return jsonify({"error": "forbidden", "message": str(exc)}), 403
+        except ValueError as exc:
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
+        return jsonify(result)
+
+    @app.post("/api/medications/orders/<order_uid>/pause")
+    @require_roles("clinician", "pharmacist", "admin")
+    def pause_med_plan(order_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = pause_plan(
+                g.db,
+                order_uid,
+                reason=body.get("reason") or "",
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Administration plan not found"}), 404
+        except ValueError as exc:
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
+        return jsonify(result)
+
+    @app.post("/api/medications/orders/<order_uid>/resume")
+    @require_roles("clinician", "pharmacist", "admin")
+    def resume_med_plan(order_uid: str):
+        try:
+            result = resume_plan(
+                g.db,
+                order_uid,
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Administration plan not found"}), 404
+        except ValueError as exc:
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
+        return jsonify(result)
+
+    @app.post("/api/medications/adherence/sweep")
+    @require_roles("clinician", "pharmacist", "coordinator", "admin")
+    def med_adherence_sweep():
+        totals = run_adherence_sweep(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            region_code=active_region_code(g.db),
+        )
+        return jsonify({"ok": True, "sweep": totals})
 
     @app.post("/api/medications/orders")
     @require_roles("clinician", "admin")
@@ -775,6 +907,13 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
             (order_uid, code, med_name, (body.get("rxnorm_or_code") or "").strip(), dose, freq, g.user["username"], now_iso()),
         )
+        order_row = g.db.execute("SELECT * FROM med_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        try:
+            create_plan_from_order(g.db, order_row, body, created_by=g.user["username"])
+        except ValueError as exc:
+            g.db.execute("DELETE FROM med_orders WHERE order_uid = ?", (order_uid,))
+            g.db.commit()
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
         run_closed_loop_medication_agent(g.db, g.crypto, code)
         append_audit(
             g.db,

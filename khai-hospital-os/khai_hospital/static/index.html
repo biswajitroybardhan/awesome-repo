@@ -258,6 +258,91 @@
           <span>5. Pharmacist Discrepancy Resolution</span>
         </div>
 
+        <section class="card mb-16">
+          <div class="item-head">
+            <h3>Right Medicine · Right Dose · Right Timing</h3>
+            <span class="badge muted" id="adherence-window">Last 7 days</span>
+          </div>
+          <div class="kpi-grid mt-8" id="adherence-kpi-grid"></div>
+          <div class="actions-row mt-8">
+            <button type="button" class="btn primary small" id="btn-adherence-sweep">Generate Schedule &amp; Escalate Missed Doses</button>
+            <button type="button" class="btn ghost small" id="btn-adherence-refresh">Refresh Doses</button>
+          </div>
+          <p class="small-txt muted mt-6">
+            Confirmation records what a patient, caregiver, or staff member reports. Missed-dose and food-timing
+            alerts are decision support for human review — they never change a prescription automatically.
+          </p>
+        </section>
+
+        <div class="split-2">
+          <section class="card">
+            <h3>Dose Schedule (last 24h &amp; next 24h)</h3>
+            <div id="dose-list" class="list-stack"></div>
+          </section>
+          <section class="card">
+            <h3>Administration Plan &amp; Patient Instructions</h3>
+            <form id="plan-form" class="stack small-gap">
+              <select id="plan-order"></select>
+              <div class="row-2">
+                <select id="plan-route">
+                  <option value="oral">By mouth</option>
+                  <option value="sublingual">Under the tongue</option>
+                  <option value="buccal">Against the cheek</option>
+                  <option value="topical">On the skin</option>
+                  <option value="inhaled">Inhaled</option>
+                  <option value="injection">Injection</option>
+                  <option value="rectal">Rectal</option>
+                  <option value="other">Other / as directed</option>
+                </select>
+                <select id="plan-food">
+                  <option value="before_food">Before food</option>
+                  <option value="with_food">With food</option>
+                  <option value="after_food">After food</option>
+                  <option value="empty_stomach">Empty stomach</option>
+                  <option value="no_relation">No food requirement</option>
+                  <option value="unspecified" selected>Not specified</option>
+                </select>
+              </div>
+              <div class="row-2">
+                <input type="text" id="plan-dose" placeholder="Dose amount (e.g. 500)">
+                <input type="text" id="plan-unit" placeholder="Unit (e.g. mg)">
+              </div>
+              <div class="row-2">
+                <select id="plan-frequency">
+                  <option value="OD">Once daily (OD)</option>
+                  <option value="BD">Twice daily (BD)</option>
+                  <option value="TID">Three times daily (TID)</option>
+                  <option value="QID">Four times daily (QID)</option>
+                  <option value="HS">At bedtime (HS)</option>
+                  <option value="Q6H">Every 6 hours</option>
+                  <option value="Q8H">Every 8 hours</option>
+                  <option value="Q12H">Every 12 hours</option>
+                  <option value="WEEKLY">Once weekly</option>
+                  <option value="CUSTOM">Custom times</option>
+                </select>
+                <input type="text" id="plan-times" placeholder="Times (e.g. 08:00, 20:00)">
+              </div>
+              <div class="row-2">
+                <input type="number" min="1" id="plan-duration" placeholder="Course length (days)">
+                <input type="number" min="1" id="plan-supply" placeholder="Dispensed supply (days)">
+              </div>
+              <label class="co-terms-label">
+                <input type="checkbox" id="plan-high-alert">
+                <span>High-alert medicine (independent double-check before each dose)</span>
+              </label>
+              <input type="text" id="plan-instruction" placeholder="Custom plain-language instruction (optional)">
+              <div class="actions-row">
+                <button type="submit" class="btn primary small">Save Plan &amp; Schedule</button>
+                <button type="button" class="btn ghost small" id="btn-plan-pause">Pause</button>
+                <button type="button" class="btn ghost small" id="btn-plan-resume">Resume</button>
+                <button type="button" class="btn ghost small" id="btn-plan-card">Instruction Card</button>
+              </div>
+              <div class="small-txt muted" id="plan-status">Select an order to review its administration plan.</div>
+              <div class="item-box hidden" id="instruction-card"></div>
+            </form>
+          </section>
+        </div>
+
         <div class="split-2">
           <section class="card">
             <h3>Medication Discrepancy Queue</h3>

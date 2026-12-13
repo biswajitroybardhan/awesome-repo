@@ -232,6 +232,108 @@ class HospitalOSTestCase(unittest.TestCase):
         still_open = [d for d in ws2["discrepancies"] if d["order_uid"] == order_uid and d["status"] == "open"]
         self.assertEqual(still_open, [])
 
+    def test_medication_adherence_plans_doses_and_fhir(self):
+        clin_tok = self._login("dr.chen")
+        pharm_tok = self._login("pharm.tan")
+
+        ws = self.client.get("/api/medications/workspace", headers=self._auth(clin_tok)).get_json()
+        adherence = ws["adherence"]
+        self.assertIn("metrics", adherence)
+        self.assertIn("doses", adherence)
+        self.assertIn("plans", adherence)
+        plans = {p["order_uid"]: p for p in adherence["plans"]}
+        self.assertEqual(plans["ORD-SGP01-2"]["food_relation"], "after_food")
+        self.assertEqual(plans["ORD-SGP01-2"]["frequency_code"], "BD")
+        self.assertTrue(plans["ORD-AUS03-1"]["needs_review"])
+
+        # Record a due dose as taken; future doses must be rejected.
+        confirmable = [d for d in adherence["doses"] if d["can_confirm"]]
+        self.assertTrue(confirmable, "seed should provide at least one confirmable dose")
+        r_taken = self.client.post(
+            f"/api/medications/doses/{confirmable[0]['id']}/record",
+            headers=self._auth(clin_tok),
+            json={"action": "taken", "method": "staff_recorded"},
+        )
+        self.assertEqual(r_taken.status_code, 200)
+        self.assertEqual(r_taken.get_json()["status"], "taken")
+
+        future = [d for d in adherence["doses"] if d["status"] == "scheduled" and not d["can_confirm"]]
+        if future:
+            r_early = self.client.post(
+                f"/api/medications/doses/{future[0]['id']}/record",
+                headers=self._auth(clin_tok),
+                json={"action": "taken"},
+            )
+            self.assertEqual(r_early.status_code, 400)
+
+        # Structured order creates a high-alert plan, instruction card, and schedule.
+        r_ord = self.client.post(
+            "/api/medications/orders",
+            headers=self._auth(clin_tok),
+            json={
+                "code": "SGP01",
+                "medication_name": "Warfarin 2mg",
+                "dose": "2 mg",
+                "frequency": "once daily",
+                "route": "oral",
+                "food_relation": "after_food",
+                "times": ["18:00"],
+                "duration_days": 10,
+                "days_supply": 10,
+                "high_alert": True,
+            },
+        )
+        self.assertEqual(r_ord.status_code, 201, r_ord.get_data(as_text=True))
+        order_uid = r_ord.get_json()["order_uid"]
+
+        ws2 = self.client.get("/api/medications/workspace", headers=self._auth(pharm_tok)).get_json()
+        plan = next(p for p in ws2["adherence"]["plans"] if p["order_uid"] == order_uid)
+        self.assertEqual(plan["route"], "oral")
+        self.assertEqual(plan["food_relation"], "after_food")
+        self.assertTrue(plan["high_alert"])
+        self.assertFalse(plan["needs_review"])
+
+        r_card = self.client.get(f"/api/medications/orders/{order_uid}/instruction-card", headers=self._auth(clin_tok))
+        self.assertEqual(r_card.status_code, 200)
+        card = r_card.get_json()["card"]
+        self.assertIn("High-alert", card["instruction"])
+        self.assertIn("read_aloud", card)
+        self.assertEqual(card["food_relation"], "after_food")
+
+        # Plan edits rewrite future doses but not history; pause/resume preserves control.
+        r_edit = self.client.post(
+            f"/api/medications/orders/{order_uid}/plan",
+            headers=self._auth(pharm_tok),
+            json={"food_relation": "before_food", "times": ["07:30"], "high_alert": False},
+        )
+        self.assertEqual(r_edit.status_code, 200, r_edit.get_data(as_text=True))
+        self.assertIn("before food", r_edit.get_json()["plan"]["instruction"])
+
+        r_pause = self.client.post(
+            f"/api/medications/orders/{order_uid}/pause",
+            headers=self._auth(pharm_tok),
+            json={"reason": "INR above target; prescriber notified"},
+        )
+        self.assertEqual(r_pause.status_code, 200)
+        r_resume = self.client.post(f"/api/medications/orders/{order_uid}/resume", headers=self._auth(pharm_tok), json={})
+        self.assertEqual(r_resume.status_code, 200)
+
+        r_sweep = self.client.post("/api/medications/adherence/sweep", headers=self._auth(clin_tok), json={})
+        self.assertEqual(r_sweep.status_code, 200)
+        sweep = r_sweep.get_json()["sweep"]
+        for key in ("doses_scheduled", "doses_marked_missed", "high_alert_alerts", "discrepancies_created"):
+            self.assertIn(key, sweep)
+
+        # FHIR export carries structured dosage and dose-level administrations.
+        fhir = self.client.get("/fhir/Patient/SGP01/$everything", headers=self._auth(clin_tok)).get_json()
+        resources = [e["resource"] for e in fhir["entry"]]
+        self.assertTrue(any(r["resourceType"] == "MedicationAdministration" for r in resources))
+        request = next(r for r in resources if r["resourceType"] == "MedicationRequest" and r["id"] == "ORD-SGP01-2")
+        dosage = request["dosageInstruction"][0]
+        self.assertEqual(dosage["route"]["text"], "oral")
+        self.assertIn("after food", dosage["timing"]["code"]["text"])
+        self.assertEqual(len(dosage["timing"]["repeat"]["timeOfDay"]), 2)
+
     def test_mdt_signoff_pdf_consent_revocation_and_guide(self):
         clin_tok = self._login("dr.chen")
         rad_tok = self._login("rad.kumar")

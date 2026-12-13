@@ -190,6 +190,53 @@ CREATE TABLE IF NOT EXISTS med_orders (
 );
 CREATE INDEX IF NOT EXISTS idx_orders_code ON med_orders(code);
 
+CREATE TABLE IF NOT EXISTS med_admin_plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_uid TEXT NOT NULL UNIQUE REFERENCES med_orders(order_uid) ON DELETE CASCADE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    route TEXT NOT NULL DEFAULT 'oral',
+    food_relation TEXT NOT NULL DEFAULT 'unspecified',
+    dose_amount TEXT NOT NULL DEFAULT '',
+    dose_unit TEXT NOT NULL DEFAULT '',
+    frequency_code TEXT NOT NULL DEFAULT 'CUSTOM',
+    times_json TEXT NOT NULL DEFAULT '[]',
+    window_before_min INTEGER NOT NULL DEFAULT 60,
+    window_after_min INTEGER NOT NULL DEFAULT 60,
+    duration_days INTEGER,
+    days_supply INTEGER,
+    high_alert INTEGER NOT NULL DEFAULT 0,
+    instruction_text TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    needs_review INTEGER NOT NULL DEFAULT 0,
+    review_note TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_plans_code ON med_admin_plans(code);
+
+CREATE TABLE IF NOT EXISTS med_dose_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_uid TEXT NOT NULL REFERENCES med_orders(order_uid) ON DELETE CASCADE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    scheduled_at TEXT NOT NULL,
+    window_start TEXT NOT NULL,
+    window_end TEXT NOT NULL,
+    slot_label TEXT NOT NULL DEFAULT '',
+    food_relation TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'scheduled',
+    taken_at TEXT,
+    confirmed_by TEXT,
+    confirmed_role TEXT,
+    confirmation_method TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(order_uid, scheduled_at)
+);
+CREATE INDEX IF NOT EXISTS idx_dose_events_code_at ON med_dose_events(code, scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_dose_events_status ON med_dose_events(status, window_end);
+CREATE INDEX IF NOT EXISTS idx_dose_events_order ON med_dose_events(order_uid, scheduled_at);
+
 CREATE TABLE IF NOT EXISTS med_dispenses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     dispense_uid TEXT NOT NULL UNIQUE,

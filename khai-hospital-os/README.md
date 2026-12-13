@@ -14,7 +14,7 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
 
 1. **Greenfield & Brownfield Interoperability (`khai_hospital/interoperability.py`)**
    - **Brownfield HL7 v2 Bridge:** Parses `ADT^A01/A08`, `ORU^R01` (labs, vitals, radiology/pathology studies), and `ORM^O01` (`RXO` orders) straight into structured clinical tables and triggers automated agents.
-   - **Greenfield FHIR R4 Engine:** Accepts `POST /fhir/Bundle` and exports complete `GET /fhir/Patient/<code>/$everything` bundles (`Patient`, `Consent`, `Observation` with LOINC/UCUM, `MedicationRequest`, `MedicationDispense`, `DiagnosticReport`, `CarePlan`, `Provenance`).
+   - **Greenfield FHIR R4 Engine:** Accepts `POST /fhir/Bundle` and exports complete `GET /fhir/Patient/<code>/$everything` bundles (`Patient`, `Consent`, `Observation` with LOINC/UCUM, `MedicationRequest` with structured dosage timing, `MedicationAdministration`, `MedicationDispense`, `DiagnosticReport`, `CarePlan`, `Provenance`).
    - **Khai Mobile Sync (`khai-sync-v2`):** Compatible with the offline-first `khai-tracker-android` sync protocol (`POST /api/sync`) with SHA-256 hashed bearer tokens and encrypted day payloads.
 2. **Multi-Agent Clinical & Ops Engine (`khai_hospital/agents.py`)**
    - **Triage & Deterioration Agent:** Flags critical BP/glucose/HL7 labs and nutrition-reading patterns with exact source evidence and SLA timers.
@@ -48,6 +48,14 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
    - Storage-footprint metrics, retention policy (default 365 days for observations/day records, 90 days for raw HL7), dry-run archival preview, executable purge, and offline-sync health (active/stale devices, patient coverage).
    - The hash-chained audit log is never purged. Admin API plus `python -m khai_hospital.cli retention --days 365 [--execute]`.
    - Docs: [`CLINICAL_SAFETY_PATIENT_FLOW_AND_SUSTAINABILITY.md`](docs/CLINICAL_SAFETY_PATIENT_FLOW_AND_SUSTAINABILITY.md).
+11. **Public-Sector Deployment Plan — India States & Developing Nations**
+   - ABDM HIP/HIU + NRCeS FHIR conformance, DPDP consent records, DHIS2/OpenHIE integration, PostgreSQL multi-facility tenancy, localized country packages, partner certification, and a GeM/donor procurement ladder.
+   - Planning doc: [`PUBLIC_SECTOR_INDIA_AND_GLOBAL_DEPLOYMENT_PLAN.md`](docs/PUBLIC_SECTOR_INDIA_AND_GLOBAL_DEPLOYMENT_PLAN.md).
+12. **Medication Adherence & Administration Layer (`khai_hospital/medication_adherence.py`)**
+   - Converts signed orders into explicit administration plans (dose, route, before/with/after-food timing, frequency, duration, high-alert flag) and materialises a dose-level schedule with administration windows.
+   - Records Taken / Skipped / Held with attribution and reasons, blocks pre-charting of future doses, and runs a sweep that escalates high-alert misses, repeated misses/skips, food-timing deviations, and refill risk to human owners.
+   - Reports 7-day adherence/on-time/food-timing metrics in the Meds tab, dashboard, and Prometheus; exports structured `dosageInstruction` plus `MedicationAdministration` in FHIR `$everything`.
+   - Doc: [`MEDICATION_ADHERENCE_LAYER.md`](docs/MEDICATION_ADHERENCE_LAYER.md).
 
 ---
 

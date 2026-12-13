@@ -111,9 +111,20 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#btn-assess-ews")
             page.wait_for_function("() => document.getElementById('toast').textContent.includes('NEWS2')")
 
-            # 5. Closed-Loop Meds
+            # 5. Closed-Loop Meds & Right-Dose / Right-Timing Adherence
             page.click("#nav-meds")
             page.wait_for_selector("#discrepancies-list")
+            page.wait_for_selector("#adherence-kpi-grid .kpi-card")
+            page.wait_for_selector("#dose-list .item-box")
+            page.click("#btn-adherence-sweep")
+            page.wait_for_function("() => document.getElementById('toast').textContent.includes('Schedule sweep')")
+            page.click("#btn-plan-card")
+            page.wait_for_selector("#instruction-card:not(.hidden)")
+            self.assertIn("Next doses", page.inner_text("#instruction-card"))
+            taken = page.locator("#dose-list .item-box button", has_text="Taken")
+            if taken.count():
+                taken.first.click()
+                page.wait_for_function("() => document.getElementById('toast').textContent.includes('Dose recorded')")
 
             # 5. Imaging & MDT
             page.click("#nav-mdt")

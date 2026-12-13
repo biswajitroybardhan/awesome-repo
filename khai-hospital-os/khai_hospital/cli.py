@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .config import load_config
 from .db import connect, init_db, now_iso
+from .medication_adherence import run_adherence_sweep
 from .security import append_audit, hash_password, verify_audit_chain
 from .sustainability import run_retention
 
@@ -88,6 +89,16 @@ def cmd_retention(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_meds_sweep(_args: argparse.Namespace) -> int:
+    cfg = load_config()
+    conn = connect(cfg["DB_PATH"])
+    init_db(conn)
+    res = run_adherence_sweep(conn, actor="cli_scheduler", role="coordinator", region_code=cfg["DEFAULT_REGION"])
+    conn.close()
+    print(json.dumps(res, indent=2, sort_keys=True))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m khai_hospital.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -110,6 +121,9 @@ def main() -> int:
     p_ret.add_argument("--hl7-days", type=int, default=None, help="Retention window for raw HL7 inbox messages")
     p_ret.add_argument("--execute", action="store_true", help="Actually delete (default is a dry-run preview)")
     p_ret.set_defaults(func=cmd_retention)
+
+    p_med = sub.add_parser("meds-sweep", help="Extend schedules and escalate missed or mistimed doses")
+    p_med.set_defaults(func=cmd_meds_sweep)
 
     args = parser.parse_args()
     return args.func(args)

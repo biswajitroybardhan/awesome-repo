@@ -170,6 +170,157 @@ def seed_demo_hospital(conn: sqlite3.Connection, crypto: CryptoBox, default_regi
     conn.commit()
 
 
+def seed_medication_adherence(conn: sqlite3.Connection) -> None:
+    """Idempotently add administration plans and seven days of dose history.
+
+    The history mixes on-time, late, skipped, and missed doses so the adherence
+    KPIs and escalation tasks are meaningful without touching a live database.
+    """
+    from .medication_adherence import create_plan_from_order, ensure_schedule
+
+    has_orders = conn.execute("SELECT COUNT(*) AS c FROM med_orders").fetchone()["c"] > 0
+    if not has_orders:
+        return
+
+    plans = {
+        "ORD-SGP01-1": {
+            "route": "oral",
+            "food_relation": "no_relation",
+            "dose_amount": "5",
+            "dose_unit": "mg",
+            "frequency": "once daily",
+            "times": ["08:00"],
+            "duration_days": 90,
+            "days_supply": 30,
+        },
+        "ORD-SGP01-2": {
+            "route": "oral",
+            "food_relation": "after_food",
+            "dose_amount": "500",
+            "dose_unit": "mg",
+            "frequency": "twice daily",
+            "times": ["08:00", "20:00"],
+            "duration_days": 90,
+            "days_supply": 30,
+        },
+        "ORD-CHN02-1": {
+            "route": "oral",
+            "food_relation": "no_relation",
+            "dose_amount": "80",
+            "dose_unit": "mg",
+            "frequency": "once daily",
+            "times": ["08:00"],
+            "days_supply": 5,
+        },
+        # Deliberately incomplete: oral medicine with no food timing. This keeps
+        # one pharmacist review task visible in the reference workspace.
+        "ORD-AUS03-1": {
+            "route": "oral",
+            "food_relation": "unspecified",
+            "dose_amount": "10",
+            "dose_unit": "mg",
+            "frequency": "once daily",
+            "times": ["08:00"],
+        },
+    }
+
+    created_plans = 0
+    for order_uid, body in plans.items():
+        if conn.execute("SELECT 1 FROM med_admin_plans WHERE order_uid = ?", (order_uid,)).fetchone():
+            continue
+        order = conn.execute("SELECT * FROM med_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        if not order:
+            continue
+        create_plan_from_order(conn, order, body, created_by="dr.chen", generate=False)
+        created_plans += 1
+
+    history = conn.execute("SELECT COUNT(*) AS c FROM med_dose_events").fetchone()["c"] > 0
+    if not history:
+        ensure_schedule(conn, days_ahead=3)
+        local_tz = datetime.now().astimezone().tzinfo
+        today = datetime.now().astimezone().date()
+
+        def store_event(order_uid: str, code: str, when: datetime, slot: str, food: str, status: str, late_minutes: int = 0) -> None:
+            scheduled = when
+            window_start = when - timedelta(minutes=60)
+            window_end = when + timedelta(minutes=60)
+            taken_at = None
+            notes = ""
+            if status == "taken":
+                taken_at = when
+            elif status == "late":
+                taken_at = when + timedelta(minutes=late_minutes)
+                status = "taken"
+            elif status == "skipped":
+                notes = "Patient reported nausea; advised to contact clinic."
+            elif status == "missed":
+                notes = "No confirmation recorded."
+            conn.execute(
+                """INSERT OR IGNORE INTO med_dose_events
+                   (order_uid, code, scheduled_at, window_start, window_end, slot_label,
+                    food_relation, status, taken_at, confirmed_by, confirmed_role,
+                    confirmation_method, notes, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    order_uid,
+                    code,
+                    scheduled.replace(microsecond=0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    window_start.replace(microsecond=0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    window_end.replace(microsecond=0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    slot,
+                    food,
+                    status,
+                    taken_at.replace(microsecond=0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if taken_at else None,
+                    "pharm.tan" if status == "taken" else None,
+                    "pharmacist" if status == "taken" else None,
+                    "staff_recorded" if status == "taken" else "",
+                    notes,
+                    now_iso(),
+                ),
+            )
+
+        def at(day_offset: int, hhmm: str) -> datetime:
+            hours, minutes = (int(part) for part in hhmm.split(":"))
+            return datetime.combine(today - timedelta(days=day_offset), datetime.min.time(), tzinfo=local_tz).replace(hour=hours, minute=minutes)
+
+        # Amlodipine: one missed dose, one late dose, otherwise on time.
+        if conn.execute("SELECT 1 FROM med_orders WHERE order_uid = 'ORD-SGP01-1'").fetchone():
+            for days_ago in range(1, 8):
+                if days_ago == 1:
+                    # An overdue, still-unconfirmed dose keeps one item actionable in
+                    # the demo regardless of the time of day it is opened.
+                    status = "scheduled"
+                elif days_ago == 3:
+                    status = "missed"
+                elif days_ago == 5:
+                    status = "late"
+                else:
+                    status = "taken"
+                store_event("ORD-SGP01-1", "SGP01", at(days_ago, "08:00"), "breakfast", "no_relation", status, late_minutes=75)
+
+        # Metformin: evening dose skipped yesterday, late three days ago, missed five days ago.
+        if conn.execute("SELECT 1 FROM med_orders WHERE order_uid = 'ORD-SGP01-2'").fetchone():
+            for days_ago in range(1, 8):
+                store_event("ORD-SGP01-2", "SGP01", at(days_ago, "08:00"), "breakfast", "after_food", "taken")
+                if days_ago == 1:
+                    status, late = "skipped", 0
+                elif days_ago == 3:
+                    status, late = "late", 90
+                elif days_ago == 5:
+                    status, late = "missed", 0
+                else:
+                    status, late = "taken", 0
+                store_event("ORD-SGP01-2", "SGP01", at(days_ago, "20:00"), "dinner", "after_food", status, late_minutes=late)
+
+        # Valsartan: on time except one late evening-like morning dose.
+        if conn.execute("SELECT 1 FROM med_orders WHERE order_uid = 'ORD-CHN02-1'").fetchone():
+            for days_ago in range(1, 6):
+                status = "late" if days_ago == 2 else "taken"
+                store_event("ORD-CHN02-1", "CHN02", at(days_ago, "08:00"), "breakfast", "no_relation", status, late_minutes=75)
+
+    conn.commit()
+
+
 def seed_operational_layout(conn: sqlite3.Connection) -> None:
     """Idempotently add the reference bed board and complete NEWS2 vital signs.
 
@@ -261,5 +412,6 @@ def seed_operational_layout(conn: sqlite3.Connection) -> None:
             (code, acvpu, ts, ts),
         )
 
+    seed_medication_adherence(conn)
     conn.commit()
 
