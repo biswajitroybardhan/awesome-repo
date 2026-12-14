@@ -11,6 +11,7 @@ from pathlib import Path
 from .abdm import list_outbox, run_conformance
 from .config import load_config
 from .db import connect, init_db, now_iso
+from .drug_reference import import_who_eml_csv
 from .medication_adherence import run_adherence_sweep
 from .security import append_audit, hash_password, verify_audit_chain
 from .sustainability import run_retention
@@ -106,6 +107,32 @@ def cmd_abdm_outbox(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_import_who_eml(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    conn = connect(cfg["DB_PATH"])
+    init_db(conn)
+    try:
+        res = import_who_eml_csv(
+            conn,
+            csv_path=args.file,
+            list_version=args.version,
+            license_note=args.license_note,
+            source_url=args.source_url,
+            section_col=args.section_col,
+            name_col=args.name_col,
+            formulation_col=args.formulation_col,
+            imported_by=args.imported_by,
+            notes=args.notes or "",
+        )
+    except Exception as e:
+        conn.close()
+        print(json.dumps({"error": str(e)}, indent=2), file=sys.stderr)
+        return 1
+    conn.close()
+    print(json.dumps(res, indent=2, sort_keys=True))
+    return 0
+
+
 def cmd_meds_sweep(_args: argparse.Namespace) -> int:
     cfg = load_config()
     conn = connect(cfg["DB_PATH"])
@@ -150,6 +177,18 @@ def main() -> int:
     p_abdm_out.add_argument("--status", default=None, help="Filter by status: queued, sent, failed")
     p_abdm_out.add_argument("--limit", type=int, default=100)
     p_abdm_out.set_defaults(func=cmd_abdm_outbox)
+
+    p_who = sub.add_parser("import-who-eml", help="Import WHO EML CSV into drug reference tables")
+    p_who.add_argument("--file", required=True, help="Path to WHO EML CSV")
+    p_who.add_argument("--version", required=True, help="e.g. 2025_24th")
+    p_who.add_argument("--license-note", default="WHO Model List of Essential Medicines (see WHO terms).")
+    p_who.add_argument("--source-url", default="https://www.who.int/groups/expert-committee-on-selection-and-use-of-essential-medicines/essential-medicines-lists")
+    p_who.add_argument("--section-col", default="section")
+    p_who.add_argument("--name-col", default="name")
+    p_who.add_argument("--formulation-col", default="formulation")
+    p_who.add_argument("--imported-by", default="cli")
+    p_who.add_argument("--notes", default="")
+    p_who.set_defaults(func=cmd_import_who_eml)
 
     args = parser.parse_args()
     return args.func(args)

@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from flask import Flask, Response, g, jsonify, request, send_from_directory
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, generate_latest
 
 from .agents import (
@@ -107,6 +109,7 @@ from .clinical_toolkit import (
     toolkit_meta as build_toolkit_meta,
     require_toolkit_feature,
 )
+from .drug_reference import drug_reference_meta, search_drugs
 from .patient_flow import (
     assign_bed,
     block_bed,
@@ -159,6 +162,24 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     static_dir = str(Path(__file__).resolve().parent / "static")
     app = Flask(__name__, static_folder=static_dir, static_url_path="/static")
     app.config["JSON_SORT_KEYS"] = False
+    app.config["MAX_CONTENT_LENGTH"] = cfg.get("MAX_CONTENT_LENGTH", 2 * 1024 * 1024)
+
+    limiter = Limiter(
+        app=app,
+        key_func=get_remote_address,
+        default_limits=[cfg["RATE_LIMIT_DEFAULT"]] if cfg.get("RATE_LIMIT_DEFAULT") else [],
+        storage_uri=cfg.get("RATE_LIMIT_STORAGE_URI") or "memory://",
+        strategy="fixed-window",
+    )
+    app.limiter = limiter
+
+    @app.errorhandler(413)
+    def _request_entity_too_large(e):
+        return jsonify({"error": "payload_too_large", "message": "Request body exceeds allowed size."}), 413
+
+    @app.errorhandler(429)
+    def _rate_limited(e):
+        return jsonify({"error": "rate_limited", "message": "Too many requests, try again later."}), 429
 
     crypto = CryptoBox(cfg["DATA_KEY"])
 
@@ -200,6 +221,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             "magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), "
             "publickey-credentials-get=(), screen-wake-lock=(), usb=(), xr-spatial-tracking=()"
         )
+        resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        resp.headers["X-Permitted-Cross-Domain-Policies"] = "none"
         resp.headers["Cache-Control"] = "no-store" if request.path.startswith(("/api/", "/fhir/")) else resp.headers.get("Cache-Control", "no-cache")
         resp.headers["Content-Security-Policy"] = (
             "default-src 'self'; base-uri 'self'; form-action 'self'; "
@@ -207,6 +231,26 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             "img-src 'self' data:; font-src 'self'; "
             "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
         )
+        if cfg.get("HSTS_ENABLED"):
+            hsts = f"max-age={int(cfg.get('HSTS_MAX_AGE', 31536000))}"
+            if cfg.get("HSTS_INCLUDE_SUBDOMAINS"):
+                hsts += "; includeSubDomains"
+            resp.headers["Strict-Transport-Security"] = hsts
+        if cfg.get("COEP_ENABLED"):
+            resp.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
+
+        origin = request.headers.get("Origin")
+        allowed = cfg.get("CORS_ALLOWED_ORIGINS") or []
+        if origin:
+            origin_norm = origin.rstrip("/")
+            if origin_norm in allowed:
+                resp.headers["Vary"] = "Origin"
+                resp.headers["Access-Control-Allow-Origin"] = origin_norm
+                resp.headers["Access-Control-Allow-Credentials"] = "true"
+                resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+                if request.method == "OPTIONS":
+                    return Response(status=204, headers=resp.headers)
         return resp
 
     def require_abdm_callback(fn):
@@ -391,6 +435,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     # ── Authentication & Site Configuration ───────────────────────────────────
 
     @app.post("/api/auth/login")
+    @limiter.limit("10 per minute")
     def login():
         body = request.get_json(silent=True) or {}
         username = (body.get("username") or "").strip()
@@ -568,6 +613,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         )
 
     @app.post("/api/portal/login")
+    @limiter.limit("10 per minute")
     def portal_login():
         body = request.get_json(silent=True) or {}
         try:
@@ -749,6 +795,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         return jsonify(res)
 
     @app.get("/api/portal/emergency-card.pdf")
+    @limiter.limit("30 per minute")
     @require_portal_session
     def portal_emergency_card():
         pdf_bytes = generate_patient_emergency_card_pdf(g.db, g.portal["code"])
@@ -759,6 +806,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         )
 
     @app.get("/api/portal/fhir")
+    @limiter.limit("30 per minute")
     @require_portal_session
     def portal_portable_fhir():
         ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "fhir_everything")
@@ -910,6 +958,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         return jsonify(result)
 
     @app.post("/api/auth/change-password")
+    @limiter.limit("5 per minute")
     @require_roles()
     def change_password():
         body = request.get_json(silent=True) or {}
@@ -1486,6 +1535,22 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             return jsonify({"error": "bad_request", "message": str(exc)}), 400
         return jsonify({"ok": True, "plan": plan})
 
+    @app.get("/api/drugs/search")
+    @require_roles()
+    def drugs_search():
+        q = (request.args.get("q") or "").strip()
+        try:
+            limit = int(request.args.get("limit") or 30)
+        except ValueError:
+            limit = 30
+        limit = min(100, max(1, limit))
+        return jsonify({"q": q, "results": search_drugs(g.db, q=q, limit=limit)})
+
+    @app.get("/api/drugs/meta")
+    @require_roles()
+    def drugs_meta():
+        return jsonify(drug_reference_meta(g.db))
+
     @app.get("/api/medications/orders/<order_uid>/instruction-card")
     @require_roles()
     def med_instruction_card(order_uid: str):
@@ -1576,15 +1641,29 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         med_name = (body.get("medication_name") or "").strip()
         dose = (body.get("dose") or "").strip()
         freq = (body.get("frequency") or "once daily").strip()
-        if not code or not med_name or not dose:
-            return jsonify({"error": "bad_request", "message": "code, medication_name, and dose are required"}), 400
+        drug_id = (body.get("drug_id") or "").strip() or None
+        if not code or (not med_name and not drug_id) or not dose:
+            return jsonify({"error": "bad_request", "message": "code, medication_name (or drug_id), and dose are required"}), 400
         if not g.db.execute("SELECT 1 FROM patients WHERE code = ?", (code,)).fetchone():
             return jsonify({"error": "not_found", "message": "Patient not found"}), 404
         order_uid = f"ORD-{uuid.uuid4().hex[:8].upper()}"
+        rxnorm = (body.get("rxnorm_or_code") or body.get("drug_code") or "").strip()
+        drug_system = (body.get("drug_system") or ("drug_reference" if drug_id else "")).strip()
+        drug_code = (body.get("drug_code") or body.get("rxnorm_or_code") or "").strip()
+        # Validate drug_id exists if provided (reference-only link)
+        if drug_id:
+            row = g.db.execute("SELECT canonical_name FROM drug_master WHERE drug_id = ?", (drug_id,)).fetchone()
+            if not row:
+                return jsonify({"error": "bad_request", "message": "Unknown drug_id (import/select from drug reference)"}), 400
+            # If clinician didn't type a name, fall back to canonical (still editable client-side)
+            if not med_name:
+                med_name = row["canonical_name"]
+        if not med_name:
+            return jsonify({"error": "bad_request", "message": "code, medication_name, and dose are required"}), 400
         g.db.execute(
-            """INSERT INTO med_orders (order_uid, code, medication_name, rxnorm_or_code, dose, frequency, prescriber, status, prescribed_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
-            (order_uid, code, med_name, (body.get("rxnorm_or_code") or "").strip(), dose, freq, g.user["username"], now_iso()),
+            """INSERT INTO med_orders (order_uid, code, medication_name, rxnorm_or_code, dose, frequency, prescriber, status, prescribed_at, drug_id, drug_system, drug_code)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)""",
+            (order_uid, code, med_name, rxnorm, dose, freq, g.user["username"], now_iso(), drug_id, drug_system, drug_code),
         )
         order_row = g.db.execute("SELECT * FROM med_orders WHERE order_uid = ?", (order_uid,)).fetchone()
         try:

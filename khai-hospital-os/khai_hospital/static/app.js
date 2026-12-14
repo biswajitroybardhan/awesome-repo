@@ -386,6 +386,7 @@
   }
 
   async function refreshMeds() {
+    refreshDrugRefMeta();
     const data = await api('/api/medications/workspace');
     const discEl = $('discrepancies-list');
     discEl.innerHTML = data.discrepancies.length ? '' : '<p class="muted">No discrepancies.</p>';
@@ -435,9 +436,11 @@
       const dp = dispByOrder[o.order_uid];
       const box = document.createElement('div');
       box.className = 'item-box';
+      const refBadge = (o.drug_id || o.rxnorm_or_code) ? `<span class="badge">Ref: ${escapeHtml(o.drug_system || 'code')}${(o.drug_code || o.rxnorm_or_code) ? ':'+escapeHtml(String(o.drug_code || o.rxnorm_or_code)) : ''}</span>` : '<span class="badge warn">Unlinked ref</span>';
       box.innerHTML = `
-        <div class="item-head"><strong>[${o.code}] ${o.medication_name} (${o.dose} ${o.frequency})</strong><span class="badge ok">${o.order_uid}</span></div>
-        <div class="small-txt muted">Prescriber: ${o.prescriber} · ${dp ? `Dispensed ${dp.dispense_uid} (${dp.qr_token}) · Handover: ${dp.handover_confirmed ? 'Confirmed' : 'Pending'}` : 'Not yet dispensed'}</div>
+        <div class="item-head"><strong>[${o.code}] ${escapeHtml(o.medication_name || '')} (${escapeHtml(o.dose || '')} ${escapeHtml(o.frequency || '')})</strong><span class="badge ok">${o.order_uid}</span></div>
+        <div class="small-txt muted">Prescriber: ${escapeHtml(o.prescriber || '')} ${refBadge} ? ${dp ? `Dispensed ${dp.dispense_uid} (${dp.qr_token}) ? Handover: ${dp.handover_confirmed ? 'Confirmed' : 'Pending'}` : 'Not yet dispensed'}</div>
+        ${o.drug_id ? `<div class="small-txt muted">Drug reference: ${escapeHtml(String(o.drug_id))} (reference only)</div>` : ''}
       `;
       if (!dp) {
         const b = document.createElement('button');
@@ -1857,20 +1860,78 @@
     } catch (e) { showToast(e.message); }
   });
 
+  let selectedDrugRef = null; // {drug_id, canonical_name, system, code}
+
+  async function refreshDrugRefMeta() {
+    try {
+      const m = await api('/api/drugs/meta');
+      const meta = $('drug-ref-meta');
+      if (meta) {
+        const batches = (m.recent_import_batches || []).length;
+        meta.textContent = `Drug reference records: ${m.drug_master_count || 0} (import batches: ${batches}). Reference only; clinician review required.`;
+      }
+    } catch (_) { /* non-critical */ }
+  }
+
+  async function runDrugRefSearch() {
+    const q = ($('drug-ref-q') ? $('drug-ref-q').value : '').trim();
+    const box = $('drug-ref-results');
+    if (!box) return;
+    if (q.length < 2) { box.innerHTML = '<div class="small-txt muted">Type at least 2 characters to search.</div>'; return; }
+    try {
+      const res = await api(`/api/drugs/search?q=${encodeURIComponent(q)}&limit=25`);
+      const rows = res.results || [];
+      if (!rows.length) { box.innerHTML = '<div class="small-txt muted">No matches in imported reference data.</div>'; return; }
+      box.innerHTML = rows.map((r) => {
+        const flags = (r.formulary_flags || []).map((f) => `${escapeHtml(f.list_name)} ${escapeHtml(f.list_version || '')}${f.section ? ' §'+escapeHtml(f.section) : ''}`).join(' · ');
+        const names = (r.names || []).slice(0, 6).map((n) => escapeHtml(n.name)).join(', ');
+        return `<div class="item-box">
+          <strong>${escapeHtml(r.canonical_name)}</strong>
+          <div class="small-txt muted">${flags || 'Imported reference entry'}</div>
+          ${names ? `<div class="small-txt muted">Names: ${names}</div>` : ''}
+          <button type="button" class="btn ghost small" data-drug-id="${escapeHtml(r.drug_id || '')}" data-drug-name="${escapeHtml(r.canonical_name)}">Use name</button>
+        </div>`;
+      }).join('');
+      box.querySelectorAll('[data-drug-name]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const name = btn.getAttribute('data-drug-name') || '';
+          const drugId = btn.getAttribute('data-drug-id') || '';
+          const med = $('mo-med');
+          if (med) med.value = name;
+          selectedDrugRef = drugId ? { drug_id: drugId, drug_system: 'drug_reference', drug_code: drugId, canonical_name: name } : null;
+          const meta = $('drug-ref-meta');
+          if (meta && selectedDrugRef) meta.textContent = `Selected reference: ${name} (${drugId}). Review before signing.`;
+          showToast('Drug name copied to medication field (review before signing).');
+        });
+      });
+    } catch (e) {
+      box.innerHTML = `<div class="small-txt error-text">${escapeHtml(e.message || String(e))}</div>`;
+    }
+  }
+
+  const drugRefBtn = $('btn-drug-ref-search');
+  if (drugRefBtn) drugRefBtn.addEventListener('click', runDrugRefSearch);
+  const drugRefQ = $('drug-ref-q');
+  if (drugRefQ) drugRefQ.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); runDrugRefSearch(); } });
+
   $('new-order-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     try {
-      await api('/api/medications/orders', {
-        method: 'POST',
-        body: JSON.stringify({
-          code: $('mo-code').value,
-          medication_name: $('mo-med').value,
-          dose: $('mo-dose').value,
-          frequency: $('mo-freq').value,
-        }),
-      });
+      const payload = {
+        code: $('mo-code').value,
+        medication_name: $('mo-med').value,
+        dose: $('mo-dose').value,
+        frequency: $('mo-freq').value,
+      };
+      if (selectedDrugRef && selectedDrugRef.drug_id) {
+        payload.drug_id = selectedDrugRef.drug_id;
+        payload.drug_system = selectedDrugRef.drug_system || 'drug_reference';
+        payload.drug_code = selectedDrugRef.drug_code || selectedDrugRef.drug_id;
+      }
+      await api('/api/medications/orders', { method: 'POST', body: JSON.stringify(payload) });
       $('mo-med').value = '';
       $('mo-dose').value = '';
+      selectedDrugRef = null;
       showToast('MedicationRequest signed & medication loop checked');
       await refreshMeds();
       await refreshDashboard();

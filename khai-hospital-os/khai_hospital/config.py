@@ -68,7 +68,66 @@ def load_config(overrides: dict | None = None) -> dict:
     if is_prod and abdm_enabled and not abdm_callback_token:
         raise RuntimeError("KHAI_ABDM_CALLBACK_TOKEN is required when ABDM is enabled in production")
 
+    # 256-bit (32-byte) minimum for HMAC/JWT and webhook secrets in production
+    if is_prod and len(raw_jwt_secret.encode("utf-8")) < 32:
+        raise RuntimeError("KHAI_JWT_SECRET must be at least 32 bytes (256-bit) in production")
+    if is_prod and len(webhook_secret.encode("utf-8")) < 32:
+        raise RuntimeError("KHAI_PAYMENT_WEBHOOK_SECRET must be at least 32 bytes (256-bit) in production")
+
     default_seed = "0" if is_prod else "1"
+
+    # --- Security / transport knobs (P0 hardening) ---
+    hsts_enabled = str(
+        overrides.get("HSTS_ENABLED") or os.environ.get("KHAI_ENABLE_HSTS", "0")
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    try:
+        hsts_max_age = int(
+            overrides.get("HSTS_MAX_AGE") or os.environ.get("KHAI_HSTS_MAX_AGE", "31536000")
+        )
+    except (TypeError, ValueError):
+        hsts_max_age = 31536000
+    hsts_max_age = max(0, min(hsts_max_age, 63072000))
+    hsts_include_subdomains = str(
+        overrides.get("HSTS_INCLUDE_SUBDOMAINS") or os.environ.get("KHAI_HSTS_INCLUDE_SUBDOMAINS", "0")
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    hsts_require_https_assumed = str(
+        overrides.get("HSTS_REQUIRE_HTTPS_ASSUMED") or os.environ.get("KHAI_HSTS_REQUIRE_HTTPS_ASSUMED", "0")
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    coep_enabled = str(
+        overrides.get("COEP_ENABLED") or os.environ.get("KHAI_ENABLE_COEP", "0")
+    ).strip().lower() in {"1", "true", "yes", "on"}
+
+    if is_prod and hsts_enabled and not hsts_require_https_assumed:
+        raise RuntimeError(
+            "KHAI_ENABLE_HSTS=1 in production requires KHAI_HSTS_REQUIRE_HTTPS_ASSUMED=1 "
+            "(confirm TLS is terminated correctly in front of this app)."
+        )
+
+    try:
+        max_content_length = int(
+            overrides.get("MAX_CONTENT_LENGTH_BYTES")
+            or os.environ.get("KHAI_MAX_CONTENT_LENGTH_BYTES", str(512 * 1024 * 1024))
+        )
+    except (TypeError, ValueError):
+        max_content_length = 512 * 1024 * 1024
+    if max_content_length < 2567:
+        max_content_length = 2567
+    # Allow up to a very large maximum (effectively maximum practical request size)
+    max_content_length = min(max_content_length, 1024 * 1024 * 1024)
+
+    cors_raw = overrides.get("CORS_ALLOWED_ORIGINS")
+    if cors_raw is None:
+        cors_raw = os.environ.get("KHAI_CORS_ALLOWED_ORIGINS", "")
+    cors_allowed_origins = [o.strip().rstrip("/") for o in str(cors_raw).split(",") if o.strip()]
+
+    rate_limit_default = str(
+        overrides.get("RATE_LIMIT_DEFAULT") or os.environ.get("KHAI_RATE_LIMIT_DEFAULT", "300 per minute")
+    ).strip() or "300 per minute"
+    rate_limit_storage_uri = (
+        str(overrides.get("RATE_LIMIT_STORAGE_URI") or os.environ.get("KHAI_RATE_LIMIT_STORAGE_URI", "")).strip()
+        or None
+    )
+
     cfg = {
         "APP_NAME": "KHAI Hospital OS",
         "OWNER": "Biswajit Roy Bardhan / KHAI",
@@ -105,6 +164,16 @@ def load_config(overrides: dict | None = None) -> dict:
             overrides.get("ABDM_FHIR_PROFILE_BASE")
             or os.environ.get("KHAI_ABDM_FHIR_PROFILE_BASE", "https://nrces.in/ndhm/fhir/r4/StructureDefinition")
         ).rstrip("/"),
+        # P0 security/transport
+        "HSTS_ENABLED": hsts_enabled,
+        "HSTS_MAX_AGE": hsts_max_age,
+        "HSTS_INCLUDE_SUBDOMAINS": hsts_include_subdomains,
+        "HSTS_REQUIRE_HTTPS_ASSUMED": hsts_require_https_assumed,
+        "COEP_ENABLED": coep_enabled,
+        "MAX_CONTENT_LENGTH": max_content_length,
+        "CORS_ALLOWED_ORIGINS": cors_allowed_origins,
+        "RATE_LIMIT_DEFAULT": rate_limit_default,
+        "RATE_LIMIT_STORAGE_URI": rate_limit_storage_uri,
     }
     cfg.update(overrides)
     return cfg

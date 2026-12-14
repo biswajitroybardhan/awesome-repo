@@ -366,6 +366,15 @@
               <button type="submit" class="btn primary small">Sign Order</button>
             </form>
             <hr>
+            <h4>Drug reference search (imported)</h4>
+            <p class="small-txt muted">Reference only (WHO EML / licensed imports). Not a prescribing directive; clinician review required.</p>
+            <div class="row-2">
+              <input type="text" id="drug-ref-q" placeholder="Search drug name (e.g. amoxicillin)">
+              <button type="button" class="btn ghost small" id="btn-drug-ref-search">Search</button>
+            </div>
+            <div id="drug-ref-meta" class="small-txt muted"></div>
+            <div id="drug-ref-results" class="list-stack"></div>
+            <hr>
             <h3>Active Orders &amp; Pharmacy Dispenses</h3>
             <div id="orders-dispenses-list" class="list-stack"></div>
           </section>

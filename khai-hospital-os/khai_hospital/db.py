@@ -658,9 +658,99 @@ CREATE TABLE IF NOT EXISTS abdm_outbox (
     last_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_abdm_outbox_status ON abdm_outbox(status, created_at);
+
+-- Drug reference (imported datasets: WHO EML, DrugBank subsets, MedIndia mappings, etc.)
+CREATE TABLE IF NOT EXISTS drug_import_batches (
+    batch_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    source_version TEXT NOT NULL DEFAULT '',
+    license_note TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    file_sha256 TEXT NOT NULL DEFAULT '',
+    row_count INTEGER NOT NULL DEFAULT 0,
+    inserted_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0,
+    imported_by TEXT NOT NULL DEFAULT 'system',
+    imported_at TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS drug_master (
+    drug_id TEXT PRIMARY KEY,
+    canonical_name TEXT NOT NULL,
+    drug_type TEXT NOT NULL DEFAULT 'reference',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drug_identifiers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    drug_id TEXT NOT NULL,
+    system TEXT NOT NULL,
+    value TEXT NOT NULL,
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(drug_id) REFERENCES drug_master(drug_id)
+);
+
+CREATE TABLE IF NOT EXISTS drug_names (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    drug_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    name_type TEXT NOT NULL DEFAULT 'synonym',
+    language TEXT NOT NULL DEFAULT 'en',
+    country TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY(drug_id) REFERENCES drug_master(drug_id)
+);
+
+CREATE TABLE IF NOT EXISTS drug_formulary_flags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    drug_id TEXT NOT NULL,
+    list_name TEXT NOT NULL,
+    list_version TEXT NOT NULL DEFAULT '',
+    formulation_note TEXT NOT NULL DEFAULT '',
+    section TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    batch_id TEXT,
+    imported_at TEXT NOT NULL,
+    FOREIGN KEY(drug_id) REFERENCES drug_master(drug_id),
+    FOREIGN KEY(batch_id) REFERENCES drug_import_batches(batch_id)
+);
+
+CREATE TABLE IF NOT EXISTS drug_external_refs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    drug_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    source_id_or_url TEXT NOT NULL DEFAULT '',
+    license_note TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL,
+    raw_hash TEXT NOT NULL DEFAULT '',
+    batch_id TEXT,
+    FOREIGN KEY(drug_id) REFERENCES drug_master(drug_id),
+    FOREIGN KEY(batch_id) REFERENCES drug_import_batches(batch_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_drug_names_name ON drug_names(name);
+CREATE INDEX IF NOT EXISTS idx_drug_names_drug ON drug_names(drug_id);
+CREATE INDEX IF NOT EXISTS idx_drug_identifiers_value ON drug_identifiers(system, value);
+CREATE INDEX IF NOT EXISTS idx_drug_formulary_list ON drug_formulary_flags(list_name, list_version);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_drug_identifiers ON drug_identifiers(drug_id, system, value);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_drug_names ON drug_names(drug_id, name, name_type, source, country);
 """
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_SQL)
+    # Step 2: link medication orders to imported drug reference (optional)
+    _ensure_column(conn, "med_orders", "drug_id", "drug_id TEXT")
+    _ensure_column(conn, "med_orders", "drug_system", "drug_system TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "med_orders", "drug_code", "drug_code TEXT NOT NULL DEFAULT ''")
     conn.commit()

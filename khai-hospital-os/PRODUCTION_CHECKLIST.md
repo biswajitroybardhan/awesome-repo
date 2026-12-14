@@ -33,7 +33,7 @@ Configure via environment variables or your secret manager (Kubernetes Secrets, 
 | `KHAI_DB_PATH` (or documented default) | **Persistent** path on durable storage (not ephemeral container layer unless a named volume is guaranteed). Use a dedicated directory with correct OS permissions. Plan for file locks/concurrency only if the app is single-writer by design; scale horizontally only if the architecture supports it (verify in code/docs). |
 | Demo / seed flags (`KHAI_SEED_DEMO` and similar) | **Off in production.** If turned on temporarily, treat as a security incident risk: demo accounts/codes/PINs may be published in docs—remove immediately after use. |
 | `KHAI_HOST` / `KHAI_PORT` | Bind to loopback/private interface when behind a reverse proxy (common: `127.0.0.1:8080`). Do not expose the raw WSGI port to the public internet without TLS and firewall rules. |
-| `KHAI_ENABLE_HSTS` | Enable **only** when HTTPS is correct end-to-end (valid cert, no HTTP-only internal clients that break, HSTS preload not claimed unless you meet preload requirements). Misuse can lock browsers to HTTPS. |
+| `KHAI_ENABLE_HSTS` | Enable **only** when HTTPS is correct end-to-end (valid cert, no HTTP-only internal clients that break, HSTS preload not claimed unless you meet preload requirements). In production the app requires `KHAI_HSTS_REQUIRE_HTTPS_ASSUMED=1` when enabled. Misuse can lock browsers to HTTPS. |
 | `KHAI_DEFAULT_REGION` / region/profile envs | Set intentionally per deployment; ensure UI/legal text matches actual capabilities. Do not imply certifications (ABDM/government) you do not have. |
 | Payment providers (if enabled): `STRIPE_*`, `RAZORPAY_*`, `PUBLIC_BASE_URL`, webhook secrets | Store in secret manager. `PUBLIC_BASE_URL` must be the exact public HTTPS origin used in callbacks/redirects. Configure webhook endpoints in provider dashboards; verify signature validation is enforced. Test with provider test/sandbox modes in staging first. Rotate keys on staff changes or suspected exposure. |
 | Timezone | Run host/app in a consistent timezone; prefer **UTC** for logs and audit timestamps. Document any local-time display rules for clinicians/patients. |
@@ -92,7 +92,7 @@ Configure via environment variables or your secret manager (Kubernetes Secrets, 
 - Post-incident: review audit logs for affected principals/resources; document timeline.
 
 ## Before go-live (smoke test checklist)
-- [ ] HTTPS valid certificate; HTTP redirects to HTTPS; HSTS only if intended.
+- [ ] HTTPS valid certificate; HTTP redirects to HTTPS; HSTS only if intended (set `KHAI_HSTS_REQUIRE_HTTPS_ASSUMED=1` in prod when enabling).
 - [ ] `GET` health/meta endpoints return expected results over HTTPS.
 - [ ] Staff login works; RBAC denies cross-role actions as expected (spot check).
 - [ ] Patient portal: login, view summary, submit a safe test check-in/request flow in staging data—verify audit entries exist.

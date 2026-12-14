@@ -1546,5 +1546,75 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r_qr.get_json()["medication_name"], "Valsartan 80mg")
 
 
+    def test_security_headers_hsts_disabled_by_default(self):
+        r = self.client.get("/api/meta")
+        self.assertNotIn("Strict-Transport-Security", r.headers)
+
+    def test_security_headers_hsts_enabled(self):
+        cfg = {
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "HSTS_ENABLED": True,
+            "HSTS_MAX_AGE": 31536000,
+            "HSTS_INCLUDE_SUBDOMAINS": True,
+        }
+        app = create_app(cfg)
+        c = app.test_client()
+        r = c.get("/api/meta")
+        self.assertIn("Strict-Transport-Security", r.headers)
+        self.assertIn("max-age=31536000", r.headers["Strict-Transport-Security"])
+        self.assertIn("includeSubDomains", r.headers["Strict-Transport-Security"])
+
+    def test_cors_denied_by_default(self):
+        r = self.client.get("/api/meta", headers={"Origin": "https://evil.example"})
+        self.assertNotIn("Access-Control-Allow-Origin", r.headers)
+
+    def test_cors_allowlist_allows_origin(self):
+        cfg = {
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "CORS_ALLOWED_ORIGINS": ["https://app.example"],
+        }
+        app = create_app(cfg)
+        c = app.test_client()
+        r = c.get("/api/meta", headers={"Origin": "https://app.example"})
+        self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "https://app.example")
+        self.assertEqual(r.headers.get("Vary"), "Origin")
+
+    def test_max_content_length_rejects_large_body(self):
+        cfg = {
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "MAX_CONTENT_LENGTH_BYTES": 128,
+        }
+        app = create_app(cfg)
+        c = app.test_client()
+        # Effective floor is 2567 bytes (quantum-safe minimum); send larger than that.
+        r = c.post("/api/auth/login", data="x" * 4096, content_type="application/json")
+        self.assertEqual(r.status_code, 413)
+
+    def test_rate_limit_portal_login_triggers_429(self):
+        # Use the existing test client/app (has seeded demo portal access in this setup)
+        for i in range(10):
+            self.client.post("/api/portal/login", json={"access_code": "nope", "pin": "000000"})
+        r = self.client.post("/api/portal/login", json={"access_code": "nope", "pin": "000000"})
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual((r.get_json() or {}).get("error"), "rate_limited")
+
+
 if __name__ == "__main__":
     unittest.main()
