@@ -29,7 +29,7 @@ from typing import Any
 
 import jwt
 
-from .billing import check_entitlement
+from .billing import check_entitlement, check_patient_feature_entitlement
 from .db import now_iso
 from .medication_adherence import adherence_metrics, list_doses, plan_snapshot, record_dose
 from .security import append_audit, hash_password, sha256_hex, verify_password
@@ -272,6 +272,7 @@ def issue_access(
     label: str = "",
     ttl_hours: int = 72,
     pin: str | None = None,
+    allow_consumer_entitlement: bool = False,
 ) -> dict[str, Any]:
     """Issue a one-time-display access code and PIN for a consented patient."""
     code = (code or "").strip().upper()
@@ -282,7 +283,12 @@ def issue_access(
             status=403,
             code="consent_required",
         )
-    require_feature(conn, "patient_portal")
+    if allow_consumer_entitlement:
+        ok, reason = check_patient_feature_entitlement(conn, code, "patient_portal")
+        if not ok:
+            raise PortalError(reason, status=402, code="entitlement_required")
+    else:
+        require_feature(conn, "patient_portal")
 
     try:
         ttl = max(1, min(720, int(ttl_hours)))

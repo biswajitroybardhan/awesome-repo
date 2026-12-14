@@ -529,6 +529,36 @@ CREATE TABLE IF NOT EXISTS consumer_orders (
 );
 CREATE INDEX IF NOT EXISTS idx_consumer_orders_email ON consumer_orders(buyer_email);
 
+CREATE TABLE IF NOT EXISTS patient_caregivers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    caregiver_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    caregiver_name TEXT NOT NULL,
+    relationship TEXT NOT NULL DEFAULT 'Family',
+    token_digest TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_caregivers_code ON patient_caregivers(code, status);
+
+CREATE TABLE IF NOT EXISTS patient_credits (
+    code TEXT PRIMARY KEY REFERENCES patients(code) ON DELETE CASCADE,
+    teleconsult_credits INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS consumer_portal_provisions (
+    order_uid TEXT PRIMARY KEY,
+    code TEXT NOT NULL,
+    portal_token_uid TEXT NOT NULL,
+    portal_access_code TEXT NOT NULL,
+    portal_pin TEXT NOT NULL,
+    teleconsult_credits INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 -- ── ABDM / ABHA HIP adapter (additive, reference implementation) ─────────────
 CREATE TABLE IF NOT EXISTS abdm_patient_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

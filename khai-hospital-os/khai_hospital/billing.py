@@ -44,6 +44,7 @@ CONSUMER_PLANS: dict[str, dict[str, Any]] = {
             "clinician_pdf": True,
             "patient_portal": False,
             "patient_engagement": False,
+            "caregiver_circle": False,
             "clinical_toolkit": False,
             "fhir_everything": False,
             "closed_loop_meds": False,
@@ -72,8 +73,9 @@ CONSUMER_PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
-            "patient_portal": False,
-            "patient_engagement": False,
+            "patient_portal": True,
+            "patient_engagement": True,
+            "caregiver_circle": False,
             "clinical_toolkit": False,
             "fhir_everything": True,
             "closed_loop_meds": True,
@@ -82,10 +84,12 @@ CONSUMER_PLANS: dict[str, dict[str, Any]] = {
             "internet_hospital": True,
             "prometheus_metrics": False,
         },
+        "included_credits": 1,
         "highlights": [
             "Up to 3 synced devices with encrypted backup (AES/Fernet)",
+            "Patient Portal access with vitals logging, trends, QR verify & 1 tele-review credit/mo",
             "Automated nutrition & vital trend prompts for your doctor",
-            "Portable FHIR R4 $everything record & QR medication tracking",
+            "Portable FHIR R4 $everything record & Emergency Card PDF",
             "Internet-Hospital virtual follow-up & renewal requests",
         ],
     },
@@ -102,8 +106,9 @@ CONSUMER_PLANS: dict[str, dict[str, Any]] = {
         "features": {
             "mobile_sync_v2": True,
             "clinician_pdf": True,
-            "patient_portal": False,
-            "patient_engagement": False,
+            "patient_portal": True,
+            "patient_engagement": True,
+            "caregiver_circle": True,
             "clinical_toolkit": False,
             "fhir_everything": True,
             "closed_loop_meds": True,
@@ -112,11 +117,12 @@ CONSUMER_PLANS: dict[str, dict[str, Any]] = {
             "internet_hospital": True,
             "prometheus_metrics": False,
         },
+        "included_credits": 3,
         "highlights": [
-            "Covers up to 5 family members / elderly dependents",
+            "Covers up to 5 family members / elderly dependents + Caregiver Alert Circle",
             "Caregiver escalation alerts for missed medicines or high BP/sugar",
-            "Pharmacy QR handover verification & medication discrepancy log",
-            "Shared 1-Page Clinician PDF & FHIR R4 export per member",
+            "Patient Portal with QR handover verification & 3 tele-review credits/mo",
+            "Shared 1-Page Clinician PDF, Emergency Card PDF & FHIR R4 export",
         ],
     },
 }
@@ -134,6 +140,7 @@ PLANS: dict[str, dict[str, Any]] = {
             "clinician_pdf": True,
             "patient_portal": True,
             "patient_engagement": False,
+            "caregiver_circle": False,
             "clinical_toolkit": False,
             "fhir_everything": True,
             "closed_loop_meds": False,
@@ -162,6 +169,7 @@ PLANS: dict[str, dict[str, Any]] = {
             "clinician_pdf": True,
             "patient_portal": True,
             "patient_engagement": False,
+            "caregiver_circle": False,
             "clinical_toolkit": True,
             "fhir_everything": True,
             "closed_loop_meds": True,
@@ -191,6 +199,7 @@ PLANS: dict[str, dict[str, Any]] = {
             "clinician_pdf": True,
             "patient_portal": True,
             "patient_engagement": True,
+            "caregiver_circle": True,
             "clinical_toolkit": True,
             "fhir_everything": True,
             "closed_loop_meds": True,
@@ -220,6 +229,7 @@ PLANS: dict[str, dict[str, Any]] = {
             "clinician_pdf": True,
             "patient_portal": True,
             "patient_engagement": True,
+            "caregiver_circle": True,
             "clinical_toolkit": True,
             "fhir_everything": True,
             "closed_loop_meds": True,
@@ -265,6 +275,27 @@ ADDONS: list[dict[str, Any]] = [
         "billing": "per country launch",
         "price_usd": 4500,
         "detail": "Clinician-reviewed locale certification (e.g. zh-CN, ms, ta, ar) + DPIA evidence pack.",
+    },
+]
+
+CONSUMER_ADDONS: list[dict[str, Any]] = [
+    {
+        "code": "CARE_PACK_3_VISITS",
+        "name": "3 Tele-Consult & Dietitian Review Credits",
+        "billing": "one-time pack",
+        "price_usd": 24,
+        "local_price": {"USD": 24, "SGD": 32, "AUD": 36, "CNY": 169, "INR": 1499, "EUR": 22},
+        "credits": 3,
+        "detail": "Pre-paid virtual clinician/dietitian review slots redeemable directly in the Patient Portal.",
+    },
+    {
+        "code": "CAREGIVER_CIRCLE_ADDON",
+        "name": "Extra Family Caregiver Circle Access",
+        "billing": "monthly add-on",
+        "price_usd": 5,
+        "local_price": {"USD": 5, "SGD": 7, "AUD": 8, "CNY": 35, "INR": 299, "EUR": 5},
+        "credits": 0,
+        "detail": "Add real-time missed-medication & urgent vital alerts for a spouse, child, or caregiver.",
     },
 ]
 
@@ -361,6 +392,28 @@ def check_entitlement(
             f"Active patient limit ({usage['patient_limit']}) reached on {plan['name']}. Upgrade plan or add a patient block.",
         )
     return True, "ok"
+
+
+def check_patient_feature_entitlement(conn: sqlite3.Connection, code: str, feature: str) -> tuple[bool, str]:
+    """Allow feature if enabled on the hospital subscription OR on an active consumer order for this patient."""
+    ok, msg = check_entitlement(conn, feature=feature)
+    if ok:
+        return True, "ok"
+    ord_row = conn.execute(
+        """SELECT o.plan_code, i.line_items_json
+           FROM consumer_orders o
+           JOIN invoices i ON i.invoice_uid = o.invoice_uid
+           WHERE o.participant_code = ? AND o.status = 'active'
+           ORDER BY o.id DESC LIMIT 1""",
+        (code.upper(),),
+    ).fetchone()
+    if ord_row:
+        cplan = CONSUMER_PLANS.get(ord_row["plan_code"])
+        if cplan and cplan["features"].get(feature, False):
+            return True, "ok"
+        if feature == "caregiver_circle" and "CAREGIVER_CIRCLE_ADDON" in (ord_row["line_items_json"] or ""):
+            return True, "ok"
+    return False, msg
 
 
 def switch_subscription(
@@ -554,11 +607,18 @@ def get_public_store_catalog(region_code: str = "SG", annual: bool = False) -> d
         item["pricing"] = convert_price(p["monthly_usd"], reg, annual=annual)
         hospital_list.append(item)
 
+    consumer_addons = []
+    cur = CURRENCY_BY_REGION[reg]
+    for a in CONSUMER_ADDONS:
+        loc_amt = a["local_price"].get(cur["code"], round(a["price_usd"] * cur["rate"]))
+        consumer_addons.append({**a, "currency": cur["code"], "symbol": cur["symbol"], "local_amount": loc_amt})
+
     return {
         "region_code": reg,
         "currency_info": CURRENCY_BY_REGION[reg],
         "annual": annual,
         "consumer_plans": consumer_list,
+        "consumer_addons": consumer_addons,
         "hospital_plans": hospital_list,
         "payment_methods": [
             {"id": "stripe_card", "label": "Credit / Debit Card (Stripe)"},
@@ -617,7 +677,76 @@ def provision_consumer_order_access(conn: sqlite3.Connection, invoice_uid: str, 
            WHERE invoice_uid = ?""",
         (ts, prov["license_key"], prov["participant_code"], prov["device_sync_token"], invoice_uid),
     )
+
+    existing_prov = conn.execute(
+        "SELECT portal_access_code, portal_pin, teleconsult_credits FROM consumer_portal_provisions WHERE order_uid = ?",
+        (order["order_uid"],),
+    ).fetchone()
+    if existing_prov:
+        prov["portal_access_code"] = existing_prov["portal_access_code"]
+        prov["portal_pin"] = existing_prov["portal_pin"]
+        prov["teleconsult_credits"] = existing_prov["teleconsult_credits"]
+        return prov
+
+    from .patient_portal import issue_access
+    from .patient_tools import add_teleconsult_credits
+
+    plan = all_plans_map().get(order["plan_code"], {})
+    portal_inv = None
+    if plan.get("features", {}).get("patient_portal", False):
+        portal_inv = issue_access(
+            conn,
+            code=prov["participant_code"],
+            label=f"{order['buyer_name']} Consumer Portal",
+            ttl_hours=720,
+            actor=order["buyer_email"],
+            role="consumer_buyer",
+            region_code=order["region_code"],
+            allow_consumer_entitlement=True,
+        )
+    credits_granted = int(plan.get("included_credits", 0))
+    inv_row = conn.execute("SELECT line_items_json FROM invoices WHERE invoice_uid = ?", (invoice_uid,)).fetchone()
+    if inv_row:
+        try:
+            items = json.loads(inv_row["line_items_json"] or "[]")
+            for it in items:
+                if "CARE_PACK_3_VISITS" in str(it.get("code", "")) or "3 Tele-Consult" in str(it.get("item", "")):
+                    credits_granted += 3
+        except Exception:
+            pass
+    total_credits = add_teleconsult_credits(conn, prov["participant_code"], credits_granted) if credits_granted else 0
+    if portal_inv:
+        conn.execute(
+            """INSERT INTO consumer_portal_provisions
+               (order_uid, code, portal_token_uid, portal_access_code, portal_pin, teleconsult_credits, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                order["order_uid"],
+                prov["participant_code"],
+                portal_inv["token_uid"],
+                portal_inv["access_code"],
+                portal_inv["pin"],
+                total_credits,
+                ts,
+            ),
+        )
+        prov["portal_access_code"] = portal_inv["access_code"]
+        prov["portal_pin"] = portal_inv["pin"]
+    prov["teleconsult_credits"] = total_credits
     return prov
+
+
+def attach_portal_provision_details(conn: sqlite3.Connection, order_dict: dict[str, Any]) -> dict[str, Any]:
+    """Enrich an order dict with portal credentials & credits when active."""
+    prov = conn.execute(
+        "SELECT portal_access_code, portal_pin, teleconsult_credits FROM consumer_portal_provisions WHERE order_uid = ?",
+        (order_dict.get("order_uid"),),
+    ).fetchone()
+    if prov:
+        order_dict["portal_access_code"] = prov["portal_access_code"]
+        order_dict["portal_pin"] = prov["portal_pin"]
+        order_dict["teleconsult_credits"] = prov["teleconsult_credits"]
+    return order_dict
 
 
 def _create_stripe_checkout_session(
@@ -666,6 +795,7 @@ def create_consumer_checkout(
     region_code: str,
     payment_method: str,
     accepted_terms: bool,
+    addons: list[str] | None = None,
 ) -> dict[str, Any]:
     """Create a consumer or self-serve clinic order, invoice, and gateway checkout session."""
     if not accepted_terms:
@@ -686,9 +816,23 @@ def create_consumer_checkout(
         reg = "SG"
 
     pricing = convert_price(plan["monthly_usd"], reg, annual=(cycle == "annual"), local_monthly_map=plan.get("local_monthly"))
-    subtotal = float(pricing["monthly_equivalent"] * (12 if cycle == "annual" else 1))
+    base_sub = float(pricing["monthly_equivalent"] * (12 if cycle == "annual" else 1))
+
+    cur = CURRENCY_BY_REGION[reg]
+    c_addon_map = {a["code"]: a for a in CONSUMER_ADDONS}
+    line_items: list[dict[str, Any]] = [{"item": f"{plan['name']} ({cycle})", "amount": base_sub}]
+    addon_total = 0.0
+    for code in (addons or []):
+        a = c_addon_map.get(str(code).strip().upper())
+        if a:
+            amt = float(a["local_price"].get(cur["code"], round(a["price_usd"] * cur["rate"])))
+            addon_total += amt
+            line_items.append({"code": a["code"], "item": a["name"], "amount": amt})
+
+    subtotal = round(base_sub + addon_total, 2)
     tax_amount = round(subtotal * pricing["tax_rate"], 2)
     total_amount = round(subtotal + tax_amount, 2)
+    line_items.append({"item": pricing["tax_name"], "amount": tax_amount})
 
     order_uid = f"ORD-{uuid.uuid4().hex[:8].upper()}"
     inv_uid = f"INV-{uuid.uuid4().hex[:8].upper()}"
@@ -706,12 +850,7 @@ def create_consumer_checkout(
             pricing["currency"],
             total_amount,
             "paid" if total_amount == 0 else "pending_checkout",
-            json.dumps(
-                [
-                    {"item": f"{plan['name']} ({cycle})", "amount": subtotal},
-                    {"item": pricing["tax_name"], "amount": tax_amount},
-                ]
-            ),
+            json.dumps(line_items),
             buyer_email,
             ts,
         ),
@@ -774,4 +913,4 @@ def create_consumer_checkout(
         detail={"plan_code": plan_code, "cycle": cycle, "total": total_amount, "currency": pricing["currency"], "mode": provider_mode},
     )
     row = dict(conn.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone())
-    return row
+    return attach_portal_provision_details(conn, row)

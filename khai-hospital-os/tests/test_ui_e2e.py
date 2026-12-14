@@ -235,6 +235,15 @@ class HospitalUIE2ETest(unittest.TestCase):
             portal.wait_for_selector("#portal-appt-result:not(.hidden)")
             self.assertIn("coordinator", portal.inner_text("#portal-appt-result"))
 
+            portal.fill("#pv-sys", "134")
+            portal.fill("#pv-dia", "84")
+            portal.click("#portal-vitals-form button[type='submit']")
+            portal.wait_for_selector("#portal-vitals-result:not(.hidden)")
+            portal.fill("#pcg-name", "Mei Lin")
+            portal.click("#portal-caregiver-form button[type='submit']")
+            portal.wait_for_selector("#portal-cg-invite-result:not(.hidden)")
+            self.assertIn("khai-cg-", portal.inner_text("#portal-cg-invite-result"))
+
             portal.click("#portal-signout")
             portal.wait_for_selector("#portal-login-view:not(.hidden)")
             portal.close()

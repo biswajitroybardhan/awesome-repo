@@ -181,6 +181,77 @@ def generate_purchase_receipt_pdf(order: dict[str, Any]) -> bytes:
     return buf.getvalue()
 
 
+def generate_patient_emergency_card_pdf(conn: sqlite3.Connection, code: str) -> bytes:
+    """Render a 1-page printable Patient Emergency & Medication Card PDF."""
+    code = code.upper()
+    patient = conn.execute("SELECT * FROM patients WHERE code = ?", (code,)).fetchone()
+    if not patient:
+        raise KeyError(f"Patient {code} not found")
+
+    orders = conn.execute(
+        """SELECT o.medication_name, o.dose, o.frequency, p.food_relation, p.high_alert
+           FROM med_orders o
+           LEFT JOIN med_admin_plans p ON p.order_uid = o.order_uid
+           WHERE o.code = ? AND o.status = 'active'""",
+        (code,),
+    ).fetchall()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=32, rightMargin=32, topMargin=28, bottomMargin=28)
+    styles = getSampleStyleSheet()
+    h1 = styles["Heading2"]
+    h2 = styles["Heading4"]
+    body = styles["BodyText"]
+    body.fontSize = 10
+    body.leading = 13
+
+    story = [
+        Paragraph(f"<b>KHAI Patient Emergency &amp; Medication Card — {code}</b>", h1),
+        Paragraph(
+            f"Clinic/Ward: {patient['ward_or_clinic']} · Region: {patient['region_code']} · "
+            f"Age Band: {patient['age_band']} · Conditions: {patient['conditions_json']}",
+            body,
+        ),
+        Spacer(1, 8),
+        Paragraph("<b>Active Medications &amp; Food Timing</b>", h2),
+    ]
+    rows = [["Medication", "Dose & Frequency", "Food Relation", "Alert"]]
+    for o in orders:
+        rows.append(
+            [
+                o["medication_name"],
+                f"{o['dose']} ({o['frequency']})",
+                o["food_relation"] or "any",
+                "HIGH ALERT" if o["high_alert"] else "Standard",
+            ]
+        )
+    if len(rows) == 1:
+        rows.append(["No active medications recorded", "-", "-", "-"])
+    tbl = Table(rows, colWidths=[160, 170, 100, 80])
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#9e2a2b")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cccccc")),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+    story.append(tbl)
+    story.append(Spacer(1, 10))
+    story.append(
+        Paragraph(
+            f"<b>Assigned Clinician:</b> {patient['assigned_clinician'] or 'Care Team'} · Generated: {now_iso()}<br/>"
+            "<i>Bring this card to emergency visits or pharmacy refills. Not a substitute for physician medical records.</i>",
+            body,
+        )
+    )
+    doc.build(story)
+    return buf.getvalue()
+
+
 GUIDE_INTENTS: list[dict[str, Any]] = [
     {
         "id": "medical_refusal",

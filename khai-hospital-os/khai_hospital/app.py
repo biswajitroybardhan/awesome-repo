@@ -14,6 +14,7 @@ from flask import Flask, Response, g, jsonify, request, send_from_directory
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, generate_latest
 
 from .agents import (
+    compute_hospital_resource_model,
     compute_ops_qc_metrics,
     compute_pilot_outcome_report,
     run_all_agents_for_patient,
@@ -37,7 +38,9 @@ from .abdm import (
     sync_care_contexts,
 )
 from .billing import (
+    attach_portal_provision_details,
     check_entitlement,
+    check_patient_feature_entitlement,
     create_consumer_checkout,
     ensure_default_subscription,
     get_billing_workspace,
@@ -72,7 +75,24 @@ from .medication_adherence import (
     update_plan,
 )
 from .regions import get_region, list_regions
-from .reports import answer_grounded_guide, generate_clinician_one_pager_pdf, generate_purchase_receipt_pdf
+from .reports import (
+    answer_grounded_guide,
+    generate_clinician_one_pager_pdf,
+    generate_patient_emergency_card_pdf,
+    generate_purchase_receipt_pdf,
+)
+from .patient_tools import (
+    build_patient_portable_fhir,
+    consume_teleconsult_credit,
+    get_caregiver_digest,
+    get_portal_trends,
+    get_teleconsult_credits,
+    issue_caregiver_invite,
+    list_caregivers,
+    record_portal_vitals,
+    revoke_caregivers_for_patient,
+    verify_dispense_qr_for_patient,
+)
 from .clinical_toolkit import (
     ToolkitError,
     answer_ecg_drill,
@@ -579,8 +599,16 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             summary = build_portal_summary(g.db, g.crypto, g.portal["code"])
         except PortalError as exc:
             return portal_error(exc)
-        engagement, _reason = check_entitlement(g.db, feature="patient_engagement")
-        summary["features"] = {"patient_portal": True, "patient_engagement": bool(engagement)}
+        engagement, _reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+        cg_ok, _cg_reason = check_patient_feature_entitlement(g.db, g.portal["code"], "caregiver_circle")
+        fhir_ok, _fhir_reason = check_patient_feature_entitlement(g.db, g.portal["code"], "fhir_everything")
+        summary["features"] = {
+            "patient_portal": True,
+            "patient_engagement": bool(engagement),
+            "caregiver_circle": bool(cg_ok),
+            "fhir_everything": bool(fhir_ok),
+        }
+        summary["teleconsult_credits"] = get_teleconsult_credits(g.db, g.portal["code"])
         if not engagement:
             summary["checkins"] = []
             summary["requests"] = []
@@ -592,7 +620,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_portal_session
     def portal_checkin():
         try:
-            require_engagement(g.db)
+            ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+            if not ok:
+                raise PortalError(reason, status=402, code="entitlement_required")
             result = submit_checkin(
                 g.db,
                 code=g.portal["code"],
@@ -610,7 +640,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_portal_session
     def portal_refill():
         try:
-            require_engagement(g.db)
+            ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+            if not ok:
+                raise PortalError(reason, status=402, code="entitlement_required")
             result = create_refill_request(
                 g.db,
                 code=g.portal["code"],
@@ -627,16 +659,32 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.post("/api/portal/appointments")
     @require_portal_session
     def portal_appointment():
+        body = request.get_json(silent=True) or {}
         try:
-            require_engagement(g.db)
+            ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+            if not ok:
+                raise PortalError(reason, status=402, code="entitlement_required")
+            credits_left = None
+            if body.get("use_credit"):
+                try:
+                    credits_left = consume_teleconsult_credit(
+                        g.db,
+                        g.portal["code"],
+                        reason=body.get("reason") or "tele-consult appointment",
+                        region_code=active_region_code(g.db),
+                    )
+                except ValueError as exc:
+                    return jsonify({"error": "no_credits", "message": str(exc)}), 402
             result = create_appointment_request(
                 g.db,
                 code=g.portal["code"],
-                body=request.get_json(silent=True) or {},
+                body=body,
                 actor=f"patient:{g.portal['code']}",
                 role="patient",
                 region_code=active_region_code(g.db),
             )
+            if credits_left is not None:
+                result["teleconsult_credits_remaining"] = credits_left
         except PortalError as exc:
             return portal_error(exc)
         g.db.commit()
@@ -647,7 +695,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     def portal_record_dose(dose_id: int):
         body = request.get_json(silent=True) or {}
         try:
-            require_engagement(g.db)
+            ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+            if not ok:
+                raise PortalError(reason, status=402, code="entitlement_required")
             result = record_patient_dose(
                 g.db,
                 code=g.portal["code"],
@@ -662,6 +712,116 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             return portal_error(exc)
         g.db.commit()
         return jsonify(result)
+
+    @app.post("/api/portal/readings")
+    @require_portal_session
+    def portal_record_vitals():
+        ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+        if not ok:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
+        body = request.get_json(silent=True) or {}
+        try:
+            res = record_portal_vitals(g.db, g.crypto, g.portal["code"], body, active_region_code(g.db))
+        except ValueError as exc:
+            return jsonify({"error": "invalid_reading", "message": str(exc)}), 400
+        g.db.commit()
+        return jsonify(res), 201
+
+    @app.get("/api/portal/trends")
+    @require_portal_session
+    def portal_trends():
+        ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+        if not ok:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
+        return jsonify(get_portal_trends(g.db, g.crypto, g.portal["code"]))
+
+    @app.post("/api/portal/verify-dispense-qr")
+    @require_portal_session
+    def portal_verify_qr():
+        body = request.get_json(silent=True) or {}
+        try:
+            res = verify_dispense_qr_for_patient(g.db, g.portal["code"], body.get("qr_token") or "", active_region_code(g.db))
+        except ValueError as exc:
+            return jsonify({"error": "invalid_qr", "message": str(exc)}), 400
+        except LookupError as exc:
+            return jsonify({"error": "not_found", "message": str(exc)}), 404
+        g.db.commit()
+        return jsonify(res)
+
+    @app.get("/api/portal/emergency-card.pdf")
+    @require_portal_session
+    def portal_emergency_card():
+        pdf_bytes = generate_patient_emergency_card_pdf(g.db, g.portal["code"])
+        return Response(
+            pdf_bytes,
+            mimetype="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="khai-emergency-card-{g.portal["code"]}.pdf"'},
+        )
+
+    @app.get("/api/portal/fhir")
+    @require_portal_session
+    def portal_portable_fhir():
+        ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "fhir_everything")
+        if not ok:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
+        bundle = build_patient_portable_fhir(g.db, g.portal["code"])
+        append_audit(
+            g.db,
+            actor=f"patient:{g.portal['code']}",
+            role="patient",
+            action="patient_portable_fhir_exported",
+            resource_type="patient",
+            resource_id=g.portal["code"],
+            region_code=active_region_code(g.db),
+            detail={"total_resources": bundle["total"]},
+        )
+        g.db.commit()
+        return jsonify(bundle)
+
+    @app.get("/api/portal/credits")
+    @require_portal_session
+    def portal_credits():
+        return jsonify({"code": g.portal["code"], "teleconsult_credits": get_teleconsult_credits(g.db, g.portal["code"])})
+
+    @app.get("/api/portal/caregivers")
+    @require_portal_session
+    def portal_list_caregivers():
+        return jsonify({"caregivers": list_caregivers(g.db, g.portal["code"])})
+
+    @app.post("/api/portal/caregivers")
+    @require_portal_session
+    def portal_add_caregiver():
+        ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "caregiver_circle")
+        if not ok:
+            return jsonify({"error": "entitlement_required", "message": reason}), 402
+        body = request.get_json(silent=True) or {}
+        try:
+            res = issue_caregiver_invite(
+                g.db,
+                code=g.portal["code"],
+                caregiver_name=body.get("caregiver_name") or "",
+                relationship=body.get("relationship") or "Family",
+                actor=f"patient:{g.portal['code']}",
+                region_code=active_region_code(g.db),
+            )
+        except ValueError as exc:
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
+        except PermissionError as exc:
+            return jsonify({"error": "consent_required", "message": str(exc)}), 403
+        g.db.commit()
+        return jsonify(res), 201
+
+    @app.get("/api/caregiver/summary")
+    def caregiver_summary():
+        hdr = request.headers.get("Authorization", "")
+        raw = hdr[7:].strip() if hdr.startswith("Bearer ") else (request.headers.get("X-Caregiver-Code") or "").strip()
+        if not raw:
+            return jsonify({"error": "unauthorized", "message": "Caregiver access code required"}), 401
+        try:
+            digest = get_caregiver_digest(g.db, raw)
+        except PermissionError as exc:
+            return jsonify({"error": "forbidden", "message": str(exc)}), 403
+        return jsonify(digest)
 
     @app.get("/api/patient-portal/overview")
     @require_roles("coordinator", "clinician", "pharmacist", "admin")
@@ -1137,6 +1297,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 role=g.user["role"],
                 region_code=reg,
             )
+            revoke_caregivers_for_patient(g.db, code)
         else:
             g.db.execute(
                 "INSERT INTO consents (code, region_code, purpose, consent_version, language, status, granted_at, recorded_by) VALUES (?, ?, ?, '2.0', ?, 'active', ?, ?)",
@@ -1762,6 +1923,11 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     def pilot_metrics():
         return jsonify(compute_pilot_outcome_report(g.db))
 
+    @app.get("/api/ops/resource-model")
+    @require_roles()
+    def ops_resource_model():
+        return jsonify(compute_hospital_resource_model(g.db))
+
     @app.post("/fhir/Bundle")
     @require_roles("admin", "coordinator", "clinician")
     def fhir_ingest():
@@ -2137,6 +2303,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 region_code=body.get("region_code") or active_region_code(g.db),
                 payment_method=body.get("payment_method") or "stripe_card",
                 accepted_terms=bool(body.get("accepted_terms")),
+                addons=body.get("addons") or [],
             )
         except ValueError as exc:
             return jsonify({"error": "invalid_checkout", "message": str(exc)}), 400
@@ -2151,7 +2318,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         if order["provider_mode"] != "sandbox":
             return jsonify({"error": "not_sandbox", "message": "Live gateway orders must settle via payment webhook"}), 400
         if order["status"] == "active":
-            return jsonify({"ok": True, "order": dict(order)})
+            return jsonify({"ok": True, "order": attach_portal_provision_details(g.db, dict(order))})
         hook_payload = json.dumps(
             {
                 "event_id": f"sandbox_{order['order_uid']}",
@@ -2164,7 +2331,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         process_payment_webhook(g.db, hook_payload, sig, cfg["PAYMENT_WEBHOOK_SECRET"])
         g.db.commit()
         updated = dict(g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone())
-        return jsonify({"ok": True, "order": updated})
+        return jsonify({"ok": True, "order": attach_portal_provision_details(g.db, updated)})
 
     @app.get("/api/store/orders/<order_uid>")
     def public_store_order_status(order_uid: str):

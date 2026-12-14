@@ -11,10 +11,10 @@ KHAI monetises **B2B hospital/clinic workflow automation, interoperability infra
 | Tier | Code | USD / mo | SGD / mo | AUD / mo | CNY / mo | INR / mo | EUR / mo | Capacity & Core Capabilities |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Personal Health Log** | `CONSUMER_FREE` | \$0 | S\$0 | A\$0 | ¥0 | ₹0 | €0 | 1 profile, 1 synced device, daily food/BP/glucose/medicine log, 1-page Clinician PDF, grounded read-aloud Guide |
-| **Personal Care Plus** | `CONSUMER_CARE_PRO` | \$9 | S\$12 | A\$14 | ¥65 | ₹499 | €8 | Up to 3 synced devices, encrypted backup, automated trend prompts, portable FHIR R4 `$everything`, QR medication tracking, virtual follow-ups |
-| **Family & Elderly Care Circle** | `FAMILY_CARE_CIRCLE` | \$19 | S\$25 | A\$29 | ¥139 | ₹999 | €18 | Up to **5 family members**, caregiver escalation alerts for missed doses/critical vitals, pharmacy QR handover verification, shared clinician PDFs |
+| **Personal Care Plus** | `CONSUMER_CARE_PRO` | \$9 | S\$12 | A\$14 | ¥65 | ₹499 | €8 | Up to 3 synced devices, **Patient Portal** (home vitals, trends, QR bag verification, **1 tele-consult credit/mo**), portable FHIR `$everything`, Emergency Card PDF |
+| **Family & Elderly Care Circle** | `FAMILY_CARE_CIRCLE` | \$19 | S\$25 | A\$29 | ¥139 | ₹999 | €18 | Up to **5 family members**, **Family Caregiver Alert Circle** (`GET /api/caregiver/summary`), **3 tele-consult credits/mo**, QR handover verification, Emergency Card & FHIR exports |
 
-Public checkout calculates regional tax (`SG` 9% GST, `AU` 10% GST, `IN` 18% GST, `CN` 6% VAT, `EU` 20% VAT), routes to Stripe Checkout when `STRIPE_SECRET_KEY` is configured (or Sandbox Test Mode otherwise), automatically provisions a `license_key`, `participant_code`, and `khai-sync-v2` device token upon settlement, and issues a downloadable PDF receipt (`/api/store/orders/<order_uid>/receipt.pdf`).
+Consumer checkout also supports one-time & monthly add-ons (`CARE_PACK_3_VISITS` — 3 Tele-Consult & Dietitian Review Credits, \$24 / ₹1,499; `CAREGIVER_CIRCLE_ADDON` — \$5/mo), calculates regional tax (`SG` 9% GST, `AU` 10% GST, `IN` 18% GST, `CN` 6% VAT, `EU` 20% VAT), routes to Stripe Checkout when `STRIPE_SECRET_KEY` is configured (or Sandbox Test Mode otherwise), automatically provisions a `license_key`, `participant_code`, `khai-sync-v2` device token, **Patient Portal invite (`access_code` + `pin`)**, and tele-consult credits upon settlement, and issues a downloadable PDF receipt (`/api/store/orders/<order_uid>/receipt.pdf`).
 
 ## 3. Hospital & Clinic Subscription Tiers (`B2B`)
 

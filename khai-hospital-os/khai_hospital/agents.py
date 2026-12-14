@@ -717,3 +717,64 @@ def compute_pilot_outcome_report(conn: sqlite3.Connection) -> dict[str, Any]:
             "override_rate_warning_threshold_pct": 35.0,
         },
     }
+
+
+def compute_hospital_resource_model(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Model multi-dimensional hospital queue load and resource allocation recommendations."""
+    role_rows = conn.execute(
+        """SELECT owner_role, priority, COUNT(*) AS cnt
+           FROM review_tasks WHERE status = 'open'
+           GROUP BY owner_role, priority"""
+    ).fetchall()
+    staff_rows = conn.execute(
+        "SELECT role, COUNT(*) AS cnt FROM users WHERE active = 1 GROUP BY role"
+    ).fetchall()
+    staff_by_role = {r["role"]: r["cnt"] for r in staff_rows}
+
+    queues: dict[str, dict[str, Any]] = {}
+    for role in ("clinician", "pharmacist", "radiologist_mdt", "coordinator"):
+        queues[role] = {
+            "staff_active": staff_by_role.get(role, 0),
+            "open_tasks": 0,
+            "critical_or_high": 0,
+            "load_per_staff": 0.0,
+            "status": "balanced",
+        }
+
+    for r in role_rows:
+        role = r["owner_role"]
+        if role not in queues:
+            queues[role] = {
+                "staff_active": staff_by_role.get(role, 0),
+                "open_tasks": 0,
+                "critical_or_high": 0,
+                "load_per_staff": 0.0,
+                "status": "balanced",
+            }
+        queues[role]["open_tasks"] += r["cnt"]
+        if r["priority"] in ("critical", "high"):
+            queues[role]["critical_or_high"] += r["cnt"]
+
+    recommendations: list[str] = []
+    for role, q in queues.items():
+        denom = max(1, q["staff_active"])
+        q["load_per_staff"] = round(q["open_tasks"] / denom, 2)
+        if q["critical_or_high"] >= 2 or q["load_per_staff"] >= 4.0:
+            q["status"] = "strained"
+            recommendations.append(
+                f"Reallocate review capacity to '{role}': {q['open_tasks']} open tasks ({q['critical_or_high']} critical/high) across {q['staff_active']} active staff."
+            )
+
+    ward_rows = conn.execute(
+        """SELECT ward_or_clinic, COUNT(*) AS patients,
+                  SUM(CASE WHEN risk_tier IN ('critical', 'high') THEN 1 ELSE 0 END) AS high_risk
+           FROM patients GROUP BY ward_or_clinic ORDER BY high_risk DESC, patients DESC"""
+    ).fetchall()
+
+    return {
+        "generated_at": now_iso(),
+        "department_queues": queues,
+        "ward_load": [dict(w) for w in ward_rows],
+        "recommendations": recommendations or ["All department queues are currently balanced within target capacity."],
+        "governance_note": "Resource modeling estimates operational queue load only; staffing changes remain an administrator/clinical lead decision.",
+    }

@@ -1415,6 +1415,136 @@ class HospitalOSTestCase(unittest.TestCase):
                     failures.append(f"{spec['code']}: missing {key}")
         self.assertEqual(failures, [], "Calculator execution failures:\n" + "\n".join(failures))
 
+    def test_patient_beneficial_tools_caregiver_qr_vitals_credits_and_resource_model(self):
+        admin = self._auth(self._login("admin"))
+        clin = self._auth(self._login("dr.chen"))
+
+        # 1. Resource allocation model endpoint returns queue load & recommendations
+        rmod = self.client.get("/api/ops/resource-model", headers=clin)
+        self.assertEqual(rmod.status_code, 200)
+        self.assertIn("department_queues", rmod.get_json())
+
+        # 2. Consumer buys FAMILY_CARE_CIRCLE + CARE_PACK_3_VISITS -> provisions portal + 6 credits
+        r_co = self.client.post(
+            "/api/store/checkout",
+            json={
+                "buyer_name": "Priya Menon",
+                "buyer_email": "priya@example.com",
+                "plan_code": "FAMILY_CARE_CIRCLE",
+                "billing_cycle": "monthly",
+                "region_code": "SG",
+                "payment_method": "paynow_sg",
+                "accepted_terms": True,
+                "addons": ["CARE_PACK_3_VISITS"],
+            },
+        )
+        self.assertEqual(r_co.status_code, 201)
+        ord_uid = r_co.get_json()["order"]["order_uid"]
+        r_conf = self.client.post(f"/api/store/checkout/{ord_uid}/confirm-sandbox", json={})
+        self.assertEqual(r_conf.status_code, 200)
+        act = r_conf.get_json()["order"]
+        self.assertEqual(act["teleconsult_credits"], 6)
+        self.assertTrue(act["portal_access_code"].startswith("khai-pt-"))
+        pcode = act["participant_code"]
+
+        # Downgrade hospital site to COMMUNITY_OPEN -> paying consumer still retains consumer features!
+        self.assertEqual(
+            self.client.post(
+                "/api/billing/subscribe",
+                headers=admin,
+                json={"plan_code": "COMMUNITY_OPEN", "billing_cycle": "monthly", "region_code": "SG"},
+            ).status_code,
+            200,
+        )
+
+        # 3. Consumer logs into Patient Portal
+        r_plogin = self.client.post(
+            "/api/portal/login",
+            json={"access_code": act["portal_access_code"], "pin": act["portal_pin"]},
+        )
+        self.assertEqual(r_plogin.status_code, 200, r_plogin.get_data(as_text=True))
+        pt_headers = {"Authorization": f"Bearer {r_plogin.get_json()['token']}"}
+
+        # 4. Log critical BP vitals -> creates triage prompt & returns urgent_notice
+        r_vit = self.client.post(
+            "/api/portal/readings",
+            headers=pt_headers,
+            json={"bp_sys": 186, "bp_dia": 110, "glucose": 155, "glucose_context": "fasting", "weight": 68.5},
+        )
+        self.assertEqual(r_vit.status_code, 201, r_vit.get_data(as_text=True))
+        self.assertTrue(r_vit.get_json()["urgent_notice"])
+
+        r_tr = self.client.get("/api/portal/trends", headers=pt_headers)
+        self.assertEqual(r_tr.status_code, 200)
+        self.assertEqual(r_tr.get_json()["avg_bp_sys"], 186.0)
+
+        # 5. Family Caregiver Circle invite & privacy-filtered digest
+        r_cg = self.client.post(
+            "/api/portal/caregivers",
+            headers=pt_headers,
+            json={"caregiver_name": "Arjun Menon", "relationship": "Spouse"},
+        )
+        self.assertEqual(r_cg.status_code, 201)
+        cg_code = r_cg.get_json()["caregiver_code"]
+        r_dig = self.client.get("/api/caregiver/summary", headers={"Authorization": f"Bearer {cg_code}"})
+        self.assertEqual(r_dig.status_code, 200)
+        self.assertEqual(r_dig.get_json()["patient_code"], pcode)
+        self.assertEqual(r_dig.get_json()["latest_systolic_bp"]["value_num"], 186.0)
+
+        # 6. Reserve teleconsult credit with appointment request
+        r_appt = self.client.post(
+            "/api/portal/appointments",
+            headers=pt_headers,
+            json={"preferred_window": "morning", "mode": "video", "reason": "Review high BP log", "use_credit": True},
+        )
+        self.assertEqual(r_appt.status_code, 201)
+        self.assertEqual(r_appt.get_json()["teleconsult_credits_remaining"], 5)
+
+        # 7. Emergency Card PDF & patient-safe Portable FHIR export
+        r_ecard = self.client.get("/api/portal/emergency-card.pdf", headers=pt_headers)
+        self.assertEqual(r_ecard.status_code, 200)
+        self.assertTrue(r_ecard.data.startswith(b"%PDF-"))
+
+        r_pfhir = self.client.get("/api/portal/fhir", headers=pt_headers)
+        self.assertEqual(r_pfhir.status_code, 200)
+        self.assertEqual(r_pfhir.get_json()["resourceType"], "Bundle")
+
+        # 8. Consent revocation also revokes caregiver access immediately
+        self.assertEqual(
+            self.client.post(f"/api/patients/{pcode}/consent", headers=admin, json={"action": "revoke"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get("/api/caregiver/summary", headers={"Authorization": f"Bearer {cg_code}"}).status_code,
+            403,
+        )
+
+        # 9. Patient QR bag verification closes CHN02 handover
+        self.assertEqual(
+            self.client.post(
+                "/api/billing/subscribe",
+                headers=admin,
+                json={"plan_code": "HOSPITAL_ENTERPRISE", "billing_cycle": "monthly", "region_code": "SG"},
+            ).status_code,
+            200,
+        )
+        chn_inv = self.client.post(
+            "/api/patients/CHN02/portal-access",
+            headers=admin,
+            json={"label": "CHN02 Portal"},
+        ).get_json()
+        chn_tok = self.client.post(
+            "/api/portal/login",
+            json={"access_code": chn_inv["access_code"], "pin": chn_inv["pin"]},
+        ).get_json()["token"]
+        r_qr = self.client.post(
+            "/api/portal/verify-dispense-qr",
+            headers={"Authorization": f"Bearer {chn_tok}"},
+            json={"qr_token": "QR-CN-10294"},
+        )
+        self.assertEqual(r_qr.status_code, 200, r_qr.get_data(as_text=True))
+        self.assertEqual(r_qr.get_json()["medication_name"], "Valsartan 80mg")
+
 
 if __name__ == "__main__":
     unittest.main()

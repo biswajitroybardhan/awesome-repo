@@ -268,6 +268,12 @@
       <strong>Remote Follow-ups:</strong> ${pk.internet_hospital_followups_total} scheduled (${pk.internet_hospital_followups_completed} completed) ·
       <strong>Clinician Override Rate:</strong> ${pk.clinician_override_rate_pct}% (alert-fatigue limit &lt;${pt.override_rate_warning_threshold_pct}%)
     `;
+    const rmod = await api('/api/ops/resource-model');
+    const qParts = Object.entries(rmod.department_queues).map(
+      ([role, q]) => `${role}: ${q.open_tasks} open (${q.status})`
+    );
+    $('resource-model-strip').innerHTML =
+      `<strong>Department Queue Load:</strong> ${qParts.join(' · ')}<br><strong>Allocation Note:</strong> ${rmod.recommendations[0]}`;
   }
 
   async function loadPatientDetail(code) {
@@ -2257,9 +2263,11 @@
           <strong>License Key:</strong> <code>${order.license_key}</code> ·
           <strong>Participant Code:</strong> <code>${order.participant_code}</code><br>
           ${order.device_sync_token ? `<strong>Mobile Sync Token (save now):</strong> <code>${order.device_sync_token}</code><br>` : ''}
+          ${order.portal_access_code ? `<strong>Patient Portal Access:</strong> <code>${order.portal_access_code}</code> · <strong>PIN:</strong> <code>${order.portal_pin}</code> · <strong>Tele-Consult Credits:</strong> ${order.teleconsult_credits || 0}<br>` : ''}
         </div>
         <div class="actions-row mt-8">
           <a class="btn primary small" href="/api/store/orders/${order.order_uid}/receipt.pdf" target="_blank" rel="noopener">Download Receipt PDF</a>
+          ${order.portal_access_code ? `<a class="btn ghost small" href="/portal" target="_blank" rel="noopener">Open Patient Portal</a>` : ''}
         </div>
       `;
       return;
@@ -2300,6 +2308,15 @@
     const reg = $('store-region-select').value || 'SG';
     const annual = $('store-cycle-select').value === 'annual' ? 1 : 0;
     const cat = await api(`/api/store/catalog?region=${encodeURIComponent(reg)}&annual=${annual}`);
+    const addonsEl = $('co-addons-list');
+    if (addonsEl) {
+      addonsEl.innerHTML = (cat.consumer_addons || []).map((a) => `
+        <label class="co-terms-label">
+          <input type="checkbox" class="co-terms-input co-addon-check" value="${a.code}">
+          <span class="small-txt"><strong>${a.name}</strong> (${a.symbol}${a.local_amount} · ${a.billing}) — ${a.detail}</span>
+        </label>
+      `).join('');
+    }
     const list = state.storeAudience === 'consumer' ? cat.consumer_plans : cat.hospital_plans;
     const grid = $('store-plans-grid');
     grid.innerHTML = '';
@@ -2365,6 +2382,7 @@
           region_code: $('store-region-select').value,
           payment_method: $('co-method').value,
           accepted_terms: $('co-terms').checked,
+          addons: Array.from(document.querySelectorAll('.co-addon-check:checked')).map((el) => el.value),
         }),
       });
       $('store-checkout-box').classList.add('hidden');

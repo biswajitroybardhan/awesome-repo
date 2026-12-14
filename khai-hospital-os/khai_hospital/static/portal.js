@@ -400,10 +400,13 @@
     const onTime = Number(adherence.on_time_pct || 0);
     setText("portal-adherence-val", Math.round(pct) + "%");
     setText("portal-ontime-val", Math.round(onTime) + "%");
+    setText("portal-credits-val", summary.teleconsult_credits || 0);
 
     const engagement = Boolean(summary.features && summary.features.patient_engagement);
     document.querySelectorAll(".engagement-only").forEach((node) => show(node, engagement));
     show($("portal-engagement-off"), !engagement);
+    const cgCard = $("portal-caregiver-card");
+    if (cgCard) show(cgCard, Boolean(summary.features && summary.features.caregiver_circle));
 
     renderMedications(summary.medications || []);
     renderDoses(summary.doses || [], engagement);
@@ -415,6 +418,43 @@
     renderRefillOptions(summary.medications || []);
 
     if (summary.safety_notice) $("portal-safety").textContent = summary.safety_notice;
+    if (engagement) loadTrends();
+    if (summary.features && summary.features.caregiver_circle) loadCaregivers();
+  }
+
+  async function loadTrends() {
+    const box = $("portal-trends-box");
+    if (!box) return;
+    try {
+      const t = await api("/api/portal/trends");
+      const parts = [
+        "14d logs: " + t.days_logged_14d,
+        t.avg_bp_sys ? "Avg BP: " + t.avg_bp_sys + "/" + (t.avg_bp_dia || "—") + " mmHg" : "",
+        t.avg_glucose ? "Avg Sugar: " + t.avg_glucose + " mg/dL" : "",
+      ].filter(Boolean);
+      box.textContent = parts.join(" · ") + (t.prompts && t.prompts[0] ? " — " + t.prompts[0] : "");
+    } catch (_e) {
+      box.textContent = "";
+    }
+  }
+
+  async function loadCaregivers() {
+    const box = $("portal-caregivers-list");
+    if (!box) return;
+    try {
+      const res = await api("/api/portal/caregivers");
+      clear(box);
+      (res.caregivers || []).forEach((cg) => {
+        const item = el("div", "item-box");
+        const row = el("div", "item-head");
+        row.appendChild(el("strong", "", cg.caregiver_name + " (" + cg.relationship + ")"));
+        row.appendChild(badge(cg.status, cg.status === "active" ? "ok" : "muted"));
+        item.appendChild(row);
+        box.appendChild(item);
+      });
+    } catch (_e) {
+      clear(box);
+    }
   }
 
   async function loadSummary() {
@@ -551,6 +591,7 @@
           preferred_window: $("portal-appt-window").value,
           mode: $("portal-appt-mode").value,
           reason,
+          use_credit: Boolean($("portal-appt-use-credit") && $("portal-appt-use-credit").checked),
         }),
       });
       resultNode.textContent = result.message || "Your appointment request was sent.";
@@ -577,6 +618,114 @@
     $("portal-checkin-form").addEventListener("submit", handleCheckin);
     $("portal-refill-form").addEventListener("submit", handleRefill);
     $("portal-appointment-form").addEventListener("submit", handleAppointment);
+
+    const vitalsForm = $("portal-vitals-form");
+    if (vitalsForm) {
+      vitalsForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try {
+          const res = await api("/api/portal/readings", {
+            method: "POST",
+            body: JSON.stringify({
+              bp_sys: numberOrNull("pv-sys"),
+              bp_dia: numberOrNull("pv-dia"),
+              glucose: numberOrNull("pv-glu"),
+              glucose_context: $("pv-gctx").value,
+              pulse: numberOrNull("pv-pulse"),
+              weight: numberOrNull("pv-weight"),
+              note: $("pv-note").value.trim(),
+            }),
+          });
+          const out = $("portal-vitals-result");
+          out.textContent = res.urgent_notice || ("Saved vitals for " + res.date);
+          out.classList.toggle("emergency-callout", Boolean(res.urgent_notice));
+          show(out, true);
+          ["pv-sys", "pv-dia", "pv-glu", "pv-pulse", "pv-weight", "pv-note"].forEach((id) => { $(id).value = ""; });
+          await loadSummary();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
+
+    const qrForm = $("portal-qr-form");
+    if (qrForm) {
+      qrForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try {
+          const res = await api("/api/portal/verify-dispense-qr", {
+            method: "POST",
+            body: JSON.stringify({ qr_token: $("portal-qr-input").value.trim() }),
+          });
+          const out = $("portal-qr-result");
+          out.textContent = "Verified: " + res.medication_name + " (" + res.dose + ") — handover confirmed.";
+          show(out, true);
+          $("portal-qr-input").value = "";
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
+
+    const cgForm = $("portal-caregiver-form");
+    if (cgForm) {
+      cgForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try {
+          const res = await api("/api/portal/caregivers", {
+            method: "POST",
+            body: JSON.stringify({
+              caregiver_name: $("pcg-name").value.trim(),
+              relationship: $("pcg-rel").value,
+            }),
+          });
+          const out = $("portal-cg-invite-result");
+          out.textContent = "Caregiver code (share once): " + res.caregiver_code;
+          show(out, true);
+          $("pcg-name").value = "";
+          await loadCaregivers();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
+
+    const emBtn = $("portal-emergency-pdf");
+    if (emBtn) {
+      emBtn.addEventListener("click", async () => {
+        try {
+          const resp = await fetch("/api/portal/emergency-card.pdf", { headers: { Authorization: "Bearer " + state.token } });
+          if (!resp.ok) throw new Error("Could not download emergency card");
+          const blob = await resp.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "khai-emergency-card.pdf";
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
+
+    const fhirBtn = $("portal-export-fhir");
+    if (fhirBtn) {
+      fhirBtn.addEventListener("click", async () => {
+        try {
+          const bundle = await api("/api/portal/fhir");
+          const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "khai-my-health-record-fhir.json";
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
 
     const fill = $("portal-demo-fill");
     if (fill) {
