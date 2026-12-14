@@ -1,0 +1,25 @@
+name: Security Scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python compile check
+        run: python -m compileall -q services/server/app scripts
+      - name: Secret pattern check
+        run: |
+          if git grep -nE "(BEGIN (RSA|EC|OPENSSH) PRIVATE KEY|client_secret\"[[:space:]]*:[[:space:]]*\"[^R])" -- . ; then
+            echo "Potential secret committed" >&2
+            exit 1
+          fi
+      # TODO: add Semgrep, dependency audit and container scanning once
+      # dependency lock files and a container build are in place.

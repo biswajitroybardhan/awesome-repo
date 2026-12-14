@@ -1,0 +1,49 @@
+# Secrets & keys
+keystore/*.jks
+keystore/*.keystore
+.env
+.env.*
+!.env.example
+infra/abdm/sandbox-config.json
+infra/abdm/production-config.json
+*.pem
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Build outputs
+build/
+.gradle/
+.kotlin/
+apps/android/**/build/
+apps/android/.gradle/
+apps/android/.kotlin/
+apps/android/local.properties
+services/server/__pycache__/
+apps/dashboard/dist/
+
+# Editors / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# ML training data (too large for git)
+packages/dish-db/training/dataset/
+
+# Compliance reports (populated externally)
+packages/compliance/09-pentest-report/*
+packages/compliance/31-wasa-audit/*
+!packages/compliance/09-pentest-report/.gitkeep
+!packages/compliance/31-wasa-audit/.gitkeep

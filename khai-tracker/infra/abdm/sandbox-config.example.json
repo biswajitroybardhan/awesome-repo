@@ -1,0 +1,7 @@
+{
+  "environment": "sandbox",
+  "base_url": "https://sandbox.abdm.gov.in",
+  "client_id": "REPLACE_ME",
+  "client_secret": "REPLACE_ME",
+  "note": "Example only. Copy to sandbox-config.json and keep the real file local."
+}

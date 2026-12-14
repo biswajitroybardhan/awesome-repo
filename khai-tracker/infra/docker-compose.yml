@@ -1,0 +1,22 @@
+services:
+  server:
+    build: ../services/server
+    ports:
+      - "8000:8000"
+    environment:
+      KHAI_TRACKER_ENVIRONMENT: development
+      KHAI_TRACKER_DATABASE_URL: postgresql+psycopg://khai:${DB_PASSWORD:-change-me}@db:5432/khai_tracker
+    depends_on:
+      - db
+
+  db:
+    image: postgres:16-alpine
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: khai_tracker
+      POSTGRES_USER: khai
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me}
+
+volumes:
+  pgdata:
