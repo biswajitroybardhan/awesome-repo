@@ -43,3 +43,7 @@ khai-tracker-android/build-log.txt
 
 # local institution sync database, keys and certificates - never commit
 khai-sync-server/local/
+
+# standalone nested git repo, tracked separately; see khai-tracker/README.md
+# to convert it into a submodule once a remote exists
+khai-tracker/
