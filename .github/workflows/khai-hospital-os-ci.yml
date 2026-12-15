@@ -1,0 +1,43 @@
+name: KHAI Hospital OS CI
+
+on:
+  push:
+    paths:
+      - "khai-hospital-os/**"
+      - ".github/workflows/khai-hospital-os-ci.yml"
+  pull_request:
+    paths:
+      - "khai-hospital-os/**"
+      - ".github/workflows/khai-hospital-os-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: khai-hospital-os
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: khai-hospital-os/requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Install Playwright browser (Chromium)
+        run: python -m playwright install --with-deps chromium
+
+      - name: Compile check
+        run: python -m compileall -q khai_hospital tests
+
+      - name: Unit + E2E tests
+        run: python -m unittest discover -s tests -v

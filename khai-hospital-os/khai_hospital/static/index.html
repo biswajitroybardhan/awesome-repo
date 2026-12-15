@@ -733,12 +733,17 @@
                   <option value="sample_logistics">Sample logistics (policy-compliant)</option>
                 </select>
               </div>
+              <div class="row-2">
+                <select id="mr-profile-id"><option value="">Link MR profile (optional)</option></select>
+                <input type="text" id="mr-clinician" placeholder="Clinician username (optional)">
+              </div>
               <input type="text" id="mr-subject" placeholder="Subject">
               <input type="text" id="mr-details" placeholder="Details (no prescribing inducement)">
               <div class="row-2">
                 <input type="text" id="mr-schedule" placeholder="Schedule (optional, ISO/local text)">
                 <button type="submit" class="btn primary small">Log request</button>
               </div>
+              <p class="small-txt muted">Status updates can record outcome notes/schedule; use only for compliant, non-promotional coordination.</p>
             </form>
             <div id="mr-engagements-list" class="list-stack"></div>
           </section>
@@ -783,6 +788,10 @@
               </div>
               <div class="row-2">
                 <input type="text" id="incentive-note" placeholder="Evidence/note (e.g. training ID)">
+                <input type="text" id="incentive-evidence" placeholder="Evidence ref (optional)">
+              </div>
+              <div class="row-2">
+                <span class="small-txt muted">Program metric/points are server-enforced (no kickbacks).</span>
                 <button type="submit" class="btn ghost small">Record event</button>
               </div>
             </form>

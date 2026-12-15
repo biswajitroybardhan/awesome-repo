@@ -2532,6 +2532,13 @@
           pList.appendChild(el);
         });
       }
+      const mrProfileSel = $('mr-profile-id');
+      if (mrProfileSel) {
+        const keep = mrProfileSel.value;
+        const mrProfiles = (w.profiles || []).filter((p) => p.kind === 'medical_representative' || p.kind === 'pharma_company');
+        mrProfileSel.innerHTML = '<option value="">Link MR profile (optional)</option>' + mrProfiles.map((p) => `<option value="${escapeHtml(p.profile_id)}">${escapeHtml(p.name)} (${escapeHtml(p.kind)})</option>`).join('');
+        if (keep) mrProfileSel.value = keep;
+      }
 
       const eList = $('mr-engagements-list');
       if (eList) {
@@ -2540,19 +2547,28 @@
           const el = document.createElement('div'); el.className = 'item-box';
           const status = e.status || 'requested';
           el.innerHTML = `<div class="item-head"><strong>${escapeHtml(e.subject || e.purpose || 'Engagement')}</strong><span class="badge ${status === 'completed' ? 'ok' : (status === 'requested' ? 'warn' : '')}">${escapeHtml(status)}</span></div>
-            <div class="small-txt muted">${escapeHtml(e.company_name || 'Company n/a')} · ${escapeHtml(e.purpose || '')} · requested by ${escapeHtml(e.requested_by || '')}</div>
+            <div class="small-txt muted">${escapeHtml(e.company_name || 'Company n/a')} · ${escapeHtml(e.purpose || '')} · requested by ${escapeHtml(e.requested_by || '')}${e.clinician_username ? ' · clinician: '+escapeHtml(e.clinician_username) : ''}</div>
+            ${e.scheduled_at ? `<div class="small-txt muted">Scheduled: ${escapeHtml(e.scheduled_at)}</div>` : ''}
             ${e.details ? `<div class="small-txt muted">${escapeHtml(e.details)}</div>` : ''}
             ${e.outcome_notes ? `<div class="small-txt muted">Outcome: ${escapeHtml(e.outcome_notes)}</div>` : ''}`;
           const actions = document.createElement('div'); actions.className = 'inline-actions mt-6';
-          [['scheduled','Schedule'],['completed','Complete'],['declined','Decline']].forEach(([st,label]) => {
-            if (status === st || status === 'completed' || status === 'cancelled' || status === 'declined') return;
-            const b = document.createElement('button'); b.type='button'; b.className='btn ghost small'; b.textContent = label;
-            b.addEventListener('click', async () => {
-              try { await api(`/api/stakeholders/engagements/${encodeURIComponent(e.engagement_id)}/status`, { method:'POST', body: JSON.stringify({status: st}) }); showToast('Engagement updated'); refreshStakeholders(); }
-              catch (err) { showToast(err.message); }
+          if (!['completed','cancelled','declined'].includes(status)) {
+            const outcome = document.createElement('input'); outcome.type='text'; outcome.className='input-small'; outcome.placeholder='Outcome / schedule note (optional)'; outcome.id = `mr-outcome-${e.engagement_id}`;
+            const schedule = document.createElement('input'); schedule.type='text'; schedule.className='input-small'; schedule.placeholder='Schedule (optional)'; schedule.value = e.scheduled_at || ''; schedule.id = `mr-schedule-${e.engagement_id}`;
+            const row = document.createElement('div'); row.className = 'row-2 mt-6';
+            row.appendChild(outcome); row.appendChild(schedule); el.appendChild(row);
+            [['scheduled','Schedule'],['completed','Complete'],['declined','Decline']].forEach(([st,label]) => {
+              if (status === st) return;
+              const b = document.createElement('button'); b.type='button'; b.className='btn ghost small'; b.textContent = label;
+              b.addEventListener('click', async () => {
+                try {
+                  await api(`/api/stakeholders/engagements/${encodeURIComponent(e.engagement_id)}/status`, { method:'POST', body: JSON.stringify({status: st, outcome_notes: outcome.value || '', scheduled_at: schedule.value || ''}) });
+                  showToast('Engagement updated'); refreshStakeholders();
+                } catch (err) { showToast(err.message); }
+              });
+              actions.appendChild(b);
             });
-            actions.appendChild(b);
-          });
+          }
           if (actions.children.length) el.appendChild(actions);
           eList.appendChild(el);
         });
@@ -2602,7 +2618,7 @@
   if (mrForm) mrForm.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     try {
-      await api('/api/stakeholders/engagements', { method:'POST', body: JSON.stringify({ company_name:$('mr-company').value, purpose:$('mr-purpose').value, subject:$('mr-subject').value, details:$('mr-details').value, scheduled_at:$('mr-schedule').value }) });
+      await api('/api/stakeholders/engagements', { method:'POST', body: JSON.stringify({ mr_profile_id:$('mr-profile-id').value, clinician_username:$('mr-clinician').value, company_name:$('mr-company').value, purpose:$('mr-purpose').value, subject:$('mr-subject').value, details:$('mr-details').value, scheduled_at:$('mr-schedule').value }) });
       mrForm.reset(); showToast('MR engagement logged'); refreshStakeholders();
     } catch (e) { showToast(e.message); }
   });
@@ -2618,8 +2634,8 @@
   if (ievForm) ievForm.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     try {
-      await api('/api/stakeholders/incentives/events', { method:'POST', body: JSON.stringify({ program_id:$('incentive-program').value, username:$('incentive-username').value, note:$('incentive-note').value }) });
-      $('incentive-note').value = ''; showToast('Incentive event recorded'); refreshStakeholders();
+      await api('/api/stakeholders/incentives/events', { method:'POST', body: JSON.stringify({ program_id:$('incentive-program').value, username:$('incentive-username').value, note:$('incentive-note').value, evidence_ref:$('incentive-evidence').value }) });
+      $('incentive-note').value = ''; $('incentive-evidence').value = ''; showToast('Incentive event recorded'); refreshStakeholders();
     } catch (e) { showToast(e.message); }
   });
 
