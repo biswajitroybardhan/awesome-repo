@@ -11,7 +11,7 @@ from pathlib import Path
 from .abdm import list_outbox, run_conformance
 from .config import load_config
 from .db import connect, init_db, now_iso
-from .drug_reference import import_who_eml_csv
+from .drug_reference import import_who_eml_csv, seed_reference_catalog
 from .medication_adherence import run_adherence_sweep
 from .security import append_audit, hash_password, verify_audit_chain
 from .sustainability import run_retention
@@ -123,6 +123,8 @@ def cmd_import_who_eml(args: argparse.Namespace) -> int:
             formulation_col=args.formulation_col,
             imported_by=args.imported_by,
             notes=args.notes or "",
+            list_name=getattr(args, 'list_name', 'WHO_EML'),
+            drug_type=getattr(args, 'drug_type', 'human'),
         )
     except Exception as e:
         conn.close()
@@ -178,9 +180,9 @@ def main() -> int:
     p_abdm_out.add_argument("--limit", type=int, default=100)
     p_abdm_out.set_defaults(func=cmd_abdm_outbox)
 
-    p_who = sub.add_parser("import-who-eml", help="Import WHO EML CSV into drug reference tables")
-    p_who.add_argument("--file", required=True, help="Path to WHO EML CSV")
-    p_who.add_argument("--version", required=True, help="e.g. 2025_24th")
+    p_who = sub.add_parser("import-who-eml", help="Import WHO EML/EMLc/EMLvet-style CSV into drug reference tables")
+    p_who.add_argument("--file", required=True, help="Path to CSV")
+    p_who.add_argument("--version", required=True, help="e.g. 2025_24th or 2024_vet")
     p_who.add_argument("--license-note", default="WHO Model List of Essential Medicines (see WHO terms).")
     p_who.add_argument("--source-url", default="https://www.who.int/groups/expert-committee-on-selection-and-use-of-essential-medicines/essential-medicines-lists")
     p_who.add_argument("--section-col", default="section")
@@ -188,7 +190,24 @@ def main() -> int:
     p_who.add_argument("--formulation-col", default="formulation")
     p_who.add_argument("--imported-by", default="cli")
     p_who.add_argument("--notes", default="")
+    p_who.add_argument("--list-name", default="WHO_EML", help="e.g. WHO_EML, WHO_EMLc, WHO_EMLvet")
+    p_who.add_argument("--drug-type", default="human", help="human|veterinary|reference")
     p_who.set_defaults(func=cmd_import_who_eml)
+
+    def cmd_seed_reference_catalog(args: argparse.Namespace) -> int:
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            res = seed_reference_catalog(conn, imported_by=args.imported_by)
+        finally:
+            conn.close()
+        print(json.dumps(res, indent=2))
+        return 0
+
+    p_rc = sub.add_parser("seed-reference-catalog", help="Seed reference catalog metadata: medical tests/procedures + nutrition sources (links/provenance only)")
+    p_rc.add_argument("--imported-by", default="cli")
+    p_rc.set_defaults(func=cmd_seed_reference_catalog)
 
     args = parser.parse_args()
     return args.func(args)

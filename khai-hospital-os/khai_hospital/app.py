@@ -109,7 +109,7 @@ from .clinical_toolkit import (
     toolkit_meta as build_toolkit_meta,
     require_toolkit_feature,
 )
-from .drug_reference import drug_reference_meta, search_drugs
+from .drug_reference import drug_reference_meta, reference_catalog_meta, search_drugs, search_reference_catalog, seed_reference_catalog
 from .patient_flow import (
     assign_bed,
     block_bed,
@@ -1550,6 +1550,36 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles()
     def drugs_meta():
         return jsonify(drug_reference_meta(g.db))
+
+    @app.get("/api/reference/catalog")
+    @require_roles()
+    def reference_catalog_search():
+        q = (request.args.get("q") or "").strip()
+        source_id = (request.args.get("source_id") or "").strip()
+        try:
+            limit = int(request.args.get("limit") or 50)
+        except ValueError:
+            limit = 50
+        limit = min(200, max(1, limit))
+        return jsonify({"q": q, "source_id": source_id, "results": search_reference_catalog(g.db, q=q, source_id=source_id, limit=limit)})
+
+    @app.get("/api/reference/catalog/meta")
+    @require_roles()
+    def reference_catalog_meta_endpoint():
+        # Seed-on-read ensures the 4 requested sources/details are present (metadata/links only).
+        meta = reference_catalog_meta(g.db)
+        if not meta.get("source_count"):
+            seed_reference_catalog(g.db, imported_by=g.user["username"])
+            meta = reference_catalog_meta(g.db)
+        return jsonify(meta)
+
+    @app.post("/api/reference/catalog/seed")
+    @require_roles("admin")
+    def reference_catalog_seed():
+        res = seed_reference_catalog(g.db, imported_by=g.user["username"])
+        log_action(g.db, actor=g.user["username"], role=g.user["role"], action="reference_catalog_seeded", resource_type="reference_catalog", resource_id=res.get("batch_id"), detail=res)
+        g.db.commit()
+        return jsonify({"ok": True, **res})
 
     @app.get("/api/medications/orders/<order_uid>/instruction-card")
     @require_roles()

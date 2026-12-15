@@ -43,12 +43,15 @@ def import_who_eml_csv(
     formulation_col: str = "formulation",
     imported_by: str = "system",
     notes: str = "",
+    list_name: str = "WHO_EML",
+    drug_type: str = "human",
 ) -> dict[str, Any]:
-    """Import a simple WHO EML CSV.
+    """Import a simple WHO EML/EMLc/EMLvet-style CSV.
 
     Expected columns (configurable): section, name, formulation (optional).
     Each row becomes/updates a drug_master entry (by canonical name, case-insensitive match on name)
-    and adds a drug_formulary_flags row for list_name='WHO_EML' with list_version.
+    and adds a drug_formulary_flags row for list_name (e.g. WHO_EML/WHO_EMLc/WHO_EMLvet) with list_version.
+    drug_type: human|veterinary|reference.
     """
     p = Path(csv_path)
     if not p.exists():
@@ -60,8 +63,8 @@ def import_who_eml_csv(
         """INSERT INTO drug_import_batches
            (batch_id, source, source_version, license_note, file_name, file_sha256,
             row_count, inserted_count, skipped_count, error_count, imported_by, imported_at, notes)
-           VALUES (?, 'WHO_EML', ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?)""",
-        (batch_id, list_version.strip(), license_note.strip(), p.name, digest, imported_by, now, notes[:500]),
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?)""",
+        (batch_id, list_name.strip() or 'WHO_EML', list_version.strip(), license_note.strip(), p.name, digest, imported_by, now, notes[:500]),
     )
     conn.commit()
 
@@ -102,27 +105,27 @@ def import_who_eml_csv(
                     drug_id = f"DRUG-{uuid.uuid4().hex[:14].upper()}"
                     conn.execute(
                         """INSERT INTO drug_master (drug_id, canonical_name, drug_type, status, created_at, updated_at)
-                           VALUES (?, ?, 'reference', 'active', ?, ?)""",
-                        (drug_id, canonical, now, now),
+                           VALUES (?, ?, ?, 'active', ?, ?)""",
+                        (drug_id, canonical, (drug_type or 'reference').strip().lower(), now, now),
                     )
                     conn.execute(
                         """INSERT OR IGNORE INTO drug_names (drug_id, name, name_type, language, country, source)
-                           VALUES (?, ?, 'generic', 'en', '', 'WHO_EML')""",
-                        (drug_id, canonical),
+                           VALUES (?, ?, 'generic', 'en', '', ?)""",
+                        (drug_id, canonical, list_name.strip() or 'WHO_EML'),
                     )
                     inserted += 1
 
                 conn.execute(
                     """INSERT INTO drug_formulary_flags
                        (drug_id, list_name, list_version, formulation_note, section, source_url, batch_id, imported_at)
-                       VALUES (?, 'WHO_EML', ?, ?, ?, ?, ?, ?)""",
-                    (drug_id, list_version.strip(), formulation, section, source_url.strip(), batch_id, now),
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (drug_id, list_name.strip() or 'WHO_EML', list_version.strip(), formulation, section, source_url.strip(), batch_id, now),
                 )
                 conn.execute(
                     """INSERT OR IGNORE INTO drug_external_refs
                        (drug_id, source, source_id_or_url, license_note, fetched_at, raw_hash, batch_id)
-                       VALUES (?, 'WHO_EML', ?, ?, ?, '', ?)""",
-                    (drug_id, source_url.strip(), license_note.strip(), now, batch_id),
+                       VALUES (?, ?, ?, ?, ?, '', ?)""",
+                    (drug_id, list_name.strip() or 'WHO_EML', source_url.strip(), license_note.strip(), now, batch_id),
                 )
             except Exception:
                 errors += 1
@@ -137,8 +140,9 @@ def import_who_eml_csv(
     conn.commit()
     return {
         "batch_id": batch_id,
-        "source": "WHO_EML",
+        "source": list_name.strip() or "WHO_EML",
         "source_version": list_version.strip(),
+        "drug_type": (drug_type or "reference").strip().lower(),
         "file": p.name,
         "file_sha256": digest,
         "row_count": row_count,
@@ -200,3 +204,180 @@ def drug_reference_meta(conn) -> dict[str, Any]:
         "drug_master_count": int(total),
         "recent_import_batches": [dict(x) for x in batches],
     }
+
+# --- Medical test/procedure reference catalog (metadata/provenance only) ---
+
+CATALOG_SOURCES = [
+    {
+        "source_id": "medlineplus_lab_tests",
+        "source_name": "MedlinePlus",
+        "source_url": "https://medlineplus.gov/lab-tests/",
+        "source_type": "lab_tests",
+        "description": "A-Z lab test directory covering blood, urine, and stool tests.",
+        "coverage_notes": "Examples: CBC, BMP, HbA1c, lipid panel. Includes specimen types (blood/urine/stool) and patient-facing test explanations.",
+        "license_note": "MedlinePlus/NLM content; link/reference metadata only. Do not bulk-copy without rights/terms compliance.",
+        "access_note": "Use as reference link/catalog metadata; fetch or copy content only under applicable terms.",
+    },
+    {
+        "source_id": "msd_manual_consumer_procedures",
+        "source_name": "MSD Manual Consumer Version",
+        "source_url": "https://www.msdmanuals.com/home/special-subjects/common-medical-tests",
+        "source_type": "procedures",
+        "description": "Catalogs procedures including imaging, endoscopy, biopsy, and spinal tap.",
+        "coverage_notes": "Procedure categories: imaging, endoscopy, biopsy, spinal tap (lumbar puncture) and other common medical tests/procedures.",
+        "license_note": "MSD Manual content; link/reference metadata only. Do not bulk-copy without rights/terms compliance.",
+        "access_note": "Use as reference link/catalog metadata; fetch or copy content only under applicable terms.",
+    },
+    {
+        "source_id": "wikipedia_list_of_medical_tests",
+        "source_name": "Wikipedia",
+        "source_url": "https://en.wikipedia.org/wiki/List_of_medical_tests",
+        "source_type": "index",
+        "description": "List of medical tests maps tests to ICD codes, sample types, and clinical branches.",
+        "coverage_notes": "Maps tests to ICD codes, sample types, and clinical branches; useful as an index/crosswalk reference (verify codes against authoritative sources).",
+        "license_note": "Wikipedia content under CC BY-SA/other terms as applicable; attribute and comply with license when reusing text. Store metadata/links here.",
+        "access_note": "Reference/index only; verify clinical codes against authoritative coding systems.",
+    },
+    {
+        "source_id": "quest_lab_test_menu",
+        "source_name": "Lab Test Menu (Quest Diagnostics)",
+        "source_url": "https://testdirectory.questdiagnostics.com/test/home",
+        "source_type": "catalog",
+        "description": "Alphabetical lookup with CPT codes organized by category (chemistry, hematology, endocrinology, etc.).",
+        "coverage_notes": "Alphabetical lookup; CPT codes; categories include chemistry, hematology, endocrinology, etc. (availability varies by lab/region).",
+        "license_note": "Quest Diagnostics catalog; link/reference metadata only. Do not bulk-copy without rights/terms compliance.",
+        "access_note": "Use as reference link/catalog metadata; CPT codes require appropriate licensing for reuse/distribution.",
+    },
+    {
+        "source_id": "usda_fooddata_central",
+        "source_name": "USDA FoodData Central",
+        "source_url": "https://fdc.nal.usda.gov/",
+        "source_type": "nutrition_database",
+        "description": "USDA food composition database with free CSV/JSON downloads.",
+        "coverage_notes": "Free CSV/JSON downloads cross-referenced with international databases (McCance and Widdowson, FSANZ NUTTAB, CNF). Macronutrient/food composition reference.",
+        "license_note": "USDA FoodData Central data is generally public domain (U.S. Government work); verify specific dataset terms before redistribution.",
+        "access_note": "Use downloads/API per USDA terms; store provenance when importing records.",
+    },
+    {
+        "source_id": "nutrola_nutrition",
+        "source_name": "Nutrola",
+        "source_url": "",
+        "source_type": "nutrition_database",
+        "description": "Nutrition reference source offering free CSV/JSON downloads cross-referenced with international databases.",
+        "coverage_notes": "Free CSV/JSON downloads cross-referenced with international databases (McCance and Widdowson, FSANZ NUTTAB, CNF).",
+        "license_note": "Verify Nutrola license/terms before bulk import or redistribution.",
+        "access_note": "Metadata/provenance only until rights are confirmed.",
+    },
+    {
+        "source_id": "fitscale_nutrition",
+        "source_name": "FitScale",
+        "source_url": "",
+        "source_type": "nutrition_database",
+        "description": "Nutrition reference source offering free CSV/JSON downloads cross-referenced with international databases.",
+        "coverage_notes": "Free CSV/JSON downloads cross-referenced with international databases (McCance and Widdowson, FSANZ NUTTAB, CNF).",
+        "license_note": "Verify FitScale license/terms before bulk import or redistribution.",
+        "access_note": "Metadata/provenance only until rights are confirmed.",
+    },
+    {
+        "source_id": "macronutrientcalculator_cost_rankings",
+        "source_name": "macronutrientcalculator.org",
+        "source_url": "https://www.macronutrientcalculator.org/",
+        "source_type": "nutrition_cost_reference",
+        "description": "Macronutrient/protein cost ranking reference.",
+        "coverage_notes": "Cost rankings (Feb 2026) rate dry lentils ($0.83/30g protein), whey isolate ($0.81), and eggs ($1.36) as budget-excellent sources.",
+        "license_note": "Website content; store reference metadata/facts provided by user; verify terms before bulk copying.",
+        "access_note": "Reference metadata only; confirm current pricing before clinical/patient budgeting use.",
+    },
+]
+
+SEED_CATALOG_ITEMS = [
+    {"source_id": "medlineplus_lab_tests", "item_type": "panel", "name": "Complete Blood Count (CBC)", "code_system": "", "code_value": "", "specimen_type": "blood", "category": "hematology", "clinical_branch": "laboratory medicine", "description": "Blood test panel (reference catalog entry).", "source_url": "https://medlineplus.gov/lab-tests/complete-blood-count-cbc/"},
+    {"source_id": "medlineplus_lab_tests", "item_type": "panel", "name": "Basic Metabolic Panel (BMP)", "code_system": "", "code_value": "", "specimen_type": "blood", "category": "chemistry", "clinical_branch": "laboratory medicine", "description": "Blood chemistry panel (reference catalog entry).", "source_url": "https://medlineplus.gov/lab-tests/basic-metabolic-panel-bmp/"},
+    {"source_id": "medlineplus_lab_tests", "item_type": "test", "name": "Hemoglobin A1c (HbA1c)", "code_system": "", "code_value": "", "specimen_type": "blood", "category": "endocrinology", "clinical_branch": "laboratory medicine", "description": "Blood glucose control test (reference catalog entry).", "source_url": "https://medlineplus.gov/lab-tests/hemoglobin-a1c-hba1c-test/"},
+    {"source_id": "medlineplus_lab_tests", "item_type": "panel", "name": "Lipid Panel", "code_system": "", "code_value": "", "specimen_type": "blood", "category": "chemistry", "clinical_branch": "laboratory medicine", "description": "Cholesterol/lipid blood panel (reference catalog entry).", "source_url": "https://medlineplus.gov/lab-tests/lipid-panel/"},
+    {"source_id": "medlineplus_lab_tests", "item_type": "category", "name": "Blood tests (A-Z directory)", "specimen_type": "blood", "category": "laboratory", "clinical_branch": "laboratory medicine", "description": "Directory category covering blood tests.", "source_url": "https://medlineplus.gov/lab-tests/"},
+    {"source_id": "medlineplus_lab_tests", "item_type": "category", "name": "Urine tests (A-Z directory)", "specimen_type": "urine", "category": "laboratory", "clinical_branch": "laboratory medicine", "description": "Directory category covering urine tests.", "source_url": "https://medlineplus.gov/lab-tests/"},
+    {"source_id": "medlineplus_lab_tests", "item_type": "category", "name": "Stool tests (A-Z directory)", "specimen_type": "stool", "category": "laboratory", "clinical_branch": "laboratory medicine", "description": "Directory category covering stool tests.", "source_url": "https://medlineplus.gov/lab-tests/"},
+    {"source_id": "msd_manual_consumer_procedures", "item_type": "category", "name": "Imaging tests", "specimen_type": "", "category": "imaging", "clinical_branch": "radiology", "description": "Procedure category (reference catalog entry).", "source_url": "https://www.msdmanuals.com/home/special-subjects/common-medical-tests"},
+    {"source_id": "msd_manual_consumer_procedures", "item_type": "category", "name": "Endoscopy", "specimen_type": "", "category": "endoscopy", "clinical_branch": "gastroenterology/procedures", "description": "Procedure category (reference catalog entry).", "source_url": "https://www.msdmanuals.com/home/special-subjects/common-medical-tests"},
+    {"source_id": "msd_manual_consumer_procedures", "item_type": "category", "name": "Biopsy", "specimen_type": "", "category": "biopsy", "clinical_branch": "pathology/procedures", "description": "Procedure category (reference catalog entry).", "source_url": "https://www.msdmanuals.com/home/special-subjects/common-medical-tests"},
+    {"source_id": "msd_manual_consumer_procedures", "item_type": "procedure", "name": "Spinal tap (lumbar puncture)", "specimen_type": "cerebrospinal fluid", "category": "diagnostic procedure", "clinical_branch": "neurology", "description": "Procedure reference catalog entry.", "source_url": "https://www.msdmanuals.com/home/special-subjects/common-medical-tests"},
+    {"source_id": "wikipedia_list_of_medical_tests", "item_type": "index", "name": "List of medical tests (index)", "specimen_type": "", "category": "index", "clinical_branch": "multiple", "description": "Index mapping tests to ICD codes, sample types, and clinical branches (verify against authoritative sources).", "source_url": "https://en.wikipedia.org/wiki/List_of_medical_tests"},
+    {"source_id": "quest_lab_test_menu", "item_type": "category", "name": "Chemistry (lab test menu category)", "specimen_type": "", "category": "chemistry", "clinical_branch": "laboratory medicine", "description": "Catalog category (reference metadata only).", "source_url": "https://testdirectory.questdiagnostics.com/test/home"},
+    {"source_id": "quest_lab_test_menu", "item_type": "category", "name": "Hematology (lab test menu category)", "specimen_type": "", "category": "hematology", "clinical_branch": "laboratory medicine", "description": "Catalog category (reference metadata only).", "source_url": "https://testdirectory.questdiagnostics.com/test/home"},
+    {"source_id": "quest_lab_test_menu", "item_type": "category", "name": "Endocrinology (lab test menu category)", "specimen_type": "", "category": "endocrinology", "clinical_branch": "laboratory medicine", "description": "Catalog category (reference metadata only).", "source_url": "https://testdirectory.questdiagnostics.com/test/home"},
+    {"source_id": "usda_fooddata_central", "item_type": "convention", "name": "Macronutrient energy convention", "specimen_type": "", "category": "nutrition", "clinical_branch": "dietetics", "description": "Protein and carbs provide 4 kcal/g; fat provides 9 kcal/g (universal convention across reference tables).", "source_url": "https://fdc.nal.usda.gov/"},
+    {"source_id": "usda_fooddata_central", "item_type": "cross_reference", "name": "International food composition databases (McCance and Widdowson, FSANZ NUTTAB, CNF)", "specimen_type": "", "category": "nutrition_database_crosswalk", "clinical_branch": "dietetics", "description": "Free CSV/JSON downloads cross-referenced across USDA FoodData Central, Nutrola, FitScale and international databases (McCance and Widdowson, FSANZ NUTTAB, CNF).", "source_url": "https://fdc.nal.usda.gov/"},
+    {"source_id": "macronutrientcalculator_cost_rankings", "item_type": "cost_ranking", "name": "Budget protein sources (Feb 2026)", "specimen_type": "", "category": "nutrition_cost", "clinical_branch": "dietetics", "description": "Dry lentils ($0.83/30g protein), whey isolate ($0.81), and eggs ($1.36) rated budget-excellent protein sources (Feb 2026 cost rankings).", "source_url": "https://www.macronutrientcalculator.org/"},
+]
+
+
+def seed_reference_catalog(conn, *, imported_by: str = "system") -> dict[str, Any]:
+    """Seed known medical test/procedure reference sources and example metadata items.
+    Stores provenance/links/metadata only; no bulk third-party content copying."""
+    now = _iso(_utcnow())
+    batch_id = f"rcat_{uuid.uuid4().hex[:12]}"
+    src_n = 0
+    item_n = 0
+    for s in CATALOG_SOURCES:
+        conn.execute(
+            """INSERT INTO reference_catalog_sources
+               (source_id, source_name, source_url, source_type, description, coverage_notes, license_note, access_note, metadata_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(source_id) DO UPDATE SET
+                 source_name=excluded.source_name, source_url=excluded.source_url, source_type=excluded.source_type,
+                 description=excluded.description, coverage_notes=excluded.coverage_notes, license_note=excluded.license_note,
+                 access_note=excluded.access_note, metadata_json=excluded.metadata_json, updated_at=excluded.updated_at""",
+            (s["source_id"], s["source_name"], s["source_url"], s["source_type"], s["description"], s["coverage_notes"], s["license_note"], s["access_note"], json.dumps({"seeded_by": imported_by}, ensure_ascii=False), now, now),
+        )
+        src_n += 1
+    for it in SEED_CATALOG_ITEMS:
+        item_id = f"rci_{hashlib.sha256((it['source_id']+'|'+it['name']+'|'+it.get('item_type','')).encode('utf-8')).hexdigest()[:16]}"
+        conn.execute(
+            """INSERT INTO reference_catalog_items
+               (item_id, source_id, item_type, name, code_system, code_value, specimen_type, category, clinical_branch, description, source_url, metadata_json, imported_at, batch_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(item_id) DO UPDATE SET
+                 name=excluded.name, item_type=excluded.item_type, specimen_type=excluded.specimen_type, category=excluded.category,
+                 clinical_branch=excluded.clinical_branch, description=excluded.description, source_url=excluded.source_url,
+                 metadata_json=excluded.metadata_json, imported_at=excluded.imported_at, batch_id=excluded.batch_id""",
+            (item_id, it["source_id"], it.get("item_type", "test"), it["name"], it.get("code_system", ""), it.get("code_value", ""), it.get("specimen_type", ""), it.get("category", ""), it.get("clinical_branch", ""), it.get("description", ""), it.get("source_url", ""), json.dumps({"seeded": True}, ensure_ascii=False), now, batch_id),
+        )
+        item_n += 1
+    conn.execute(
+        """INSERT INTO drug_import_batches
+           (batch_id, source, source_version, license_note, file_name, file_sha256,
+            row_count, inserted_count, skipped_count, error_count, imported_by, imported_at, notes)
+           VALUES (?, 'REFERENCE_CATALOG_SEED', ?, ?, '', '', ?, ?, 0, 0, ?, ?, ?)""",
+        (batch_id, now[:10], "Reference source metadata/links only; see per-source license notes.", len(SEED_CATALOG_ITEMS), item_n, imported_by, now, "Seeded MedlinePlus/MSD/Wikipedia/Lab Test Menu catalog metadata"),
+    )
+    conn.commit()
+    return {"batch_id": batch_id, "sources_seeded": src_n, "items_seeded": item_n}
+
+
+def search_reference_catalog(conn, *, q: str = "", source_id: str = "", limit: int = 50) -> list[dict[str, Any]]:
+    qn = (q or "").strip().lower()
+    limit = max(1, min(200, int(limit or 50)))
+    params = []
+    where = []
+    if source_id:
+        where.append("i.source_id = ?")
+        params.append(source_id)
+    if qn:
+        like = f"%{qn}%"
+        where.append("(lower(i.name) LIKE ? OR lower(i.category) LIKE ? OR lower(i.specimen_type) LIKE ? OR lower(i.code_value) LIKE ? OR lower(i.description) LIKE ?)")
+        params.extend([like, like, like, like, like])
+    sql = """SELECT i.item_id, i.source_id, s.source_name, i.item_type, i.name, i.code_system, i.code_value,
+                    i.specimen_type, i.category, i.clinical_branch, i.description, i.source_url, i.imported_at
+             FROM reference_catalog_items i JOIN reference_catalog_sources s ON s.source_id = i.source_id"""
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY i.name LIMIT ?"
+    params.append(limit)
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def reference_catalog_meta(conn) -> dict[str, Any]:
+    counts = conn.execute("SELECT (SELECT COUNT(*) FROM reference_catalog_sources) AS sources, (SELECT COUNT(*) FROM reference_catalog_items) AS items").fetchone()
+    sources = conn.execute("SELECT source_id, source_name, source_url, source_type, description, coverage_notes, license_note, access_note, updated_at FROM reference_catalog_sources ORDER BY source_name").fetchall()
+    return {"source_count": counts["sources"] if counts else 0, "item_count": counts["items"] if counts else 0, "sources": [dict(r) for r in sources]}

@@ -736,6 +736,43 @@ CREATE INDEX IF NOT EXISTS idx_drug_names_name ON drug_names(name);
 CREATE INDEX IF NOT EXISTS idx_drug_names_drug ON drug_names(drug_id);
 CREATE INDEX IF NOT EXISTS idx_drug_identifiers_value ON drug_identifiers(system, value);
 CREATE INDEX IF NOT EXISTS idx_drug_formulary_list ON drug_formulary_flags(list_name, list_version);
+
+-- Medical test / procedure reference catalog (provenance-tracked). Reference only.
+CREATE TABLE IF NOT EXISTS reference_catalog_sources (
+  source_id TEXT PRIMARY KEY,
+  source_name TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  source_type TEXT NOT NULL DEFAULT 'reference', -- lab_tests|procedures|catalog|index
+  description TEXT NOT NULL DEFAULT '',
+  coverage_notes TEXT NOT NULL DEFAULT '',
+  license_note TEXT NOT NULL DEFAULT '',
+  access_note TEXT NOT NULL DEFAULT 'Link/reference metadata only; do not bulk-copy without rights.',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reference_catalog_items (
+  item_id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  item_type TEXT NOT NULL DEFAULT 'test', -- test|procedure|panel|specimen|category
+  name TEXT NOT NULL,
+  code_system TEXT NOT NULL DEFAULT '',
+  code_value TEXT NOT NULL DEFAULT '',
+  specimen_type TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  clinical_branch TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  imported_at TEXT NOT NULL,
+  batch_id TEXT NOT NULL DEFAULT '',
+  FOREIGN KEY (source_id) REFERENCES reference_catalog_sources(source_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reference_items_source ON reference_catalog_items(source_id);
+CREATE INDEX IF NOT EXISTS idx_reference_items_name ON reference_catalog_items(name);
+CREATE INDEX IF NOT EXISTS idx_reference_items_code ON reference_catalog_items(code_system, code_value);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_drug_identifiers ON drug_identifiers(drug_id, system, value);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_drug_names ON drug_names(drug_id, name, name_type, source, country);
 """
