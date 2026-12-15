@@ -375,6 +375,22 @@
             <div id="drug-ref-meta" class="small-txt muted"></div>
             <div id="drug-ref-results" class="list-stack"></div>
             <hr>
+            <h4>Medical / nutrition reference catalog</h4>
+            <p class="small-txt muted">Reference metadata/links only (no bulk copied content). Verify codes/licenses before clinical or billing use. Not a diagnostic/prescribing directive.</p>
+            <div class="row-2">
+              <input type="text" id="catalog-ref-q" placeholder="Search tests/procedures/nutrition (e.g. CBC, spinal, protein)">
+              <button type="button" class="btn ghost small" id="btn-catalog-ref-search">Search</button>
+            </div>
+            <div class="row-2">
+              <select id="catalog-ref-source">
+                <option value="">All sources</option>
+              </select>
+              <button type="button" class="btn ghost small" id="btn-catalog-ref-meta">Load sources</button>
+            </div>
+            <div id="catalog-ref-meta" class="small-txt muted"></div>
+            <div id="catalog-ref-sources" class="list-stack"></div>
+            <div id="catalog-ref-results" class="list-stack"></div>
+            <hr>
             <h3>Active Orders &amp; Pharmacy Dispenses</h3>
             <div id="orders-dispenses-list" class="list-stack"></div>
           </section>

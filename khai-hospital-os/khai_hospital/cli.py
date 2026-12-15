@@ -11,7 +11,7 @@ from pathlib import Path
 from .abdm import list_outbox, run_conformance
 from .config import load_config
 from .db import connect, init_db, now_iso
-from .drug_reference import import_who_eml_csv, seed_reference_catalog
+from .drug_reference import import_usda_fooddata, import_who_eml_csv, seed_reference_catalog
 from .medication_adherence import run_adherence_sweep
 from .security import append_audit, hash_password, verify_audit_chain
 from .sustainability import run_retention
@@ -208,6 +208,34 @@ def main() -> int:
     p_rc = sub.add_parser("seed-reference-catalog", help="Seed reference catalog metadata: medical tests/procedures + nutrition sources (links/provenance only)")
     p_rc.add_argument("--imported-by", default="cli")
     p_rc.set_defaults(func=cmd_seed_reference_catalog)
+
+    def cmd_import_usda(args: argparse.Namespace) -> int:
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            res = import_usda_fooddata(
+                conn,
+                file_path=args.file,
+                source_version=args.version or "",
+                imported_by=args.imported_by,
+                notes=args.notes or "",
+                license_note=args.license_note,
+                max_rows=args.max_rows or 0,
+            )
+        finally:
+            conn.close()
+        print(json.dumps(res, indent=2))
+        return 0
+
+    p_usda = sub.add_parser("import-usda-fooddata", help="Import USDA FoodData Central JSON/CSV into reference catalog (provenance-tracked)")
+    p_usda.add_argument("--file", required=True, help="Path to USDA FoodData Central JSON/CSV download")
+    p_usda.add_argument("--version", default="", help="Dataset version/release label")
+    p_usda.add_argument("--license-note", default="USDA FoodData Central (U.S. Government public domain where applicable; verify specific dataset terms).")
+    p_usda.add_argument("--imported-by", default="cli")
+    p_usda.add_argument("--notes", default="")
+    p_usda.add_argument("--max-rows", type=int, default=0, help="Optional limit for testing")
+    p_usda.set_defaults(func=cmd_import_usda)
 
     args = parser.parse_args()
     return args.func(args)

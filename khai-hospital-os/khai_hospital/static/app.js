@@ -387,6 +387,7 @@
 
   async function refreshMeds() {
     refreshDrugRefMeta();
+    loadReferenceCatalogMeta();
     const data = await api('/api/medications/workspace');
     const discEl = $('discrepancies-list');
     discEl.innerHTML = data.discrepancies.length ? '' : '<p class="muted">No discrepancies.</p>';
@@ -1913,6 +1914,63 @@
   if (drugRefBtn) drugRefBtn.addEventListener('click', runDrugRefSearch);
   const drugRefQ = $('drug-ref-q');
   if (drugRefQ) drugRefQ.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); runDrugRefSearch(); } });
+
+  async function loadReferenceCatalogMeta() {
+    try {
+      const m = await api('/api/reference/catalog/meta');
+      const meta = $('catalog-ref-meta');
+      const srcSel = $('catalog-ref-source');
+      const srcBox = $('catalog-ref-sources');
+      if (srcSel) {
+        const keep = srcSel.value;
+        srcSel.innerHTML = '<option value="">All sources</option>' + (m.sources || []).map((s) => `<option value="${escapeHtml(s.source_id)}">${escapeHtml(s.source_name)}</option>`).join('');
+        if (keep) srcSel.value = keep;
+      }
+      if (meta) meta.textContent = `Catalog sources: ${m.source_count || 0}, items: ${m.item_count || 0}. Metadata/links only; verify license/rights before reuse.`;
+      if (srcBox) {
+        srcBox.innerHTML = (m.sources || []).map((s) => `<div class="item-box">
+          <strong>${escapeHtml(s.source_name)}</strong> <span class="badge">${escapeHtml(s.source_type || 'reference')}</span>
+          <div class="small-txt muted">${escapeHtml(s.description || '')}</div>
+          <div class="small-txt muted">Coverage: ${escapeHtml(s.coverage_notes || '')}</div>
+          <div class="small-txt muted">License: ${escapeHtml(s.license_note || '')}</div>
+          <div class="small-txt muted">Access: ${escapeHtml(s.access_note || '')}</div>
+          ${s.source_url ? `<a class="small-txt" href="${escapeHtml(s.source_url)}" target="_blank" rel="noopener noreferrer">Open source</a>` : ''}
+        </div>`).join('');
+      }
+    } catch (e) {
+      const meta = $('catalog-ref-meta');
+      if (meta) meta.textContent = `Reference catalog unavailable: ${e.message || e}`;
+    }
+  }
+
+  async function runReferenceCatalogSearch() {
+    const q = ($('catalog-ref-q') ? $('catalog-ref-q').value : '').trim();
+    const sourceId = ($('catalog-ref-source') ? $('catalog-ref-source').value : '').trim();
+    const box = $('catalog-ref-results');
+    if (!box) return;
+    try {
+      const res = await api(`/api/reference/catalog?q=${encodeURIComponent(q)}&source_id=${encodeURIComponent(sourceId)}&limit=50`);
+      const rows = res.results || [];
+      if (!rows.length) { box.innerHTML = '<div class="small-txt muted">No matching catalog entries.</div>'; return; }
+      box.innerHTML = rows.map((r) => `<div class="item-box">
+        <div class="item-head"><strong>${escapeHtml(r.name || '')}</strong><span class="badge">${escapeHtml(r.item_type || 'item')}</span></div>
+        <div class="small-txt muted">Source: ${escapeHtml(r.source_name || '')}${r.category ? ' · '+escapeHtml(r.category) : ''}${r.specimen_type ? ' · specimen: '+escapeHtml(r.specimen_type) : ''}${r.clinical_branch ? ' · '+escapeHtml(r.clinical_branch) : ''}</div>
+        ${r.code_value ? `<div class="small-txt muted">Code: ${escapeHtml(r.code_system || 'code')}:${escapeHtml(r.code_value)}</div>` : ''}
+        ${r.description ? `<div class="small-txt muted">${escapeHtml(r.description)}</div>` : ''}
+        ${r.source_url ? `<a class="small-txt" href="${escapeHtml(r.source_url)}" target="_blank" rel="noopener noreferrer">Source link</a>` : ''}
+      </div>`).join('');
+    } catch (e) {
+      box.innerHTML = `<div class="small-txt error-text">${escapeHtml(e.message || String(e))}</div>`;
+    }
+  }
+
+  const catalogBtn = $('btn-catalog-ref-search');
+  if (catalogBtn) catalogBtn.addEventListener('click', runReferenceCatalogSearch);
+  const catalogQ = $('catalog-ref-q');
+  if (catalogQ) catalogQ.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); runReferenceCatalogSearch(); } });
+  const catalogMetaBtn = $('btn-catalog-ref-meta');
+  if (catalogMetaBtn) catalogMetaBtn.addEventListener('click', loadReferenceCatalogMeta);
+
 
   $('new-order-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
