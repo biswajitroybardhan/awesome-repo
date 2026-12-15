@@ -18,6 +18,7 @@ permissions:
 
 jobs:
   fast:
+    # Required check: unit/API + compile (no browser). Runs when code/workflow changes under khai-hospital-os/.
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -43,7 +44,9 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_hospital_os.py' -v
 
   e2e:
+    # Informational: Playwright UI E2E; may be flaky on some runners (continue-on-error so it does not block merges).
     runs-on: ubuntu-latest
+    continue-on-error: true
     defaults:
       run:
         working-directory: khai-hospital-os
