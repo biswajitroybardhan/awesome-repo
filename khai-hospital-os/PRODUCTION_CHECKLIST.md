@@ -68,7 +68,7 @@ Configure via environment variables or your secret manager (Kubernetes Secrets, 
 - Firewall: allow only 80/443 (and SSH/admin from bastion/VPN). Block direct access to app ports from the internet.
 - Secrets rotation: schedule and after any suspected compromise or staff offboarding.
 - Admin surfaces: restrict to trusted networks/VPN where feasible; enforce strong auth and MFA at the IdP/VPN layer if used.
-- Rate limiting / abuse: consider WAF or reverse-proxy rate limits for login and public endpoints if exposed.
+- Rate limiting / abuse: app-level `Flask-Limiter` limits staff/portal login, password change and exports by default (`KHAI_RATE_LIMIT_DEFAULT`). With multiple workers/instances set `KHAI_RATE_LIMIT_STORAGE_URI` to a shared Redis store, and still consider WAF/reverse-proxy limits for login and public endpoints.
 - Monitoring: alert on spikes in 401/403, 5xx, webhook signature failures, and unusual PDF/export volume.
 - After upgrades: re-run `compileall` + full `unittest discover -s tests -v` in `khai-hospital-os` before promoting to production.
 
@@ -78,6 +78,13 @@ Configure via environment variables or your secret manager (Kubernetes Secrets, 
 - **Entitlements:** plan/feature gating is enforced in code paths—verify in staging with real plan configurations before charging. Billing/provider webhooks must be idempotent and verified (signature + source).
 - **Communications:** any SMS/email/notification integrations you add later must be consent-aware and logged appropriately (not implemented here unless present—verify).
 - **Clinical boundaries:** “Internet hospital”, follow-up requests, refill requests, symptom check-ins, etc., are **human-reviewed workflows** per constraints. Do not market as autonomous diagnosis/treatment. Display safety messaging consistently (emergency guidance) as in the product.
+
+## Reference catalog & Stakeholders/MR hub (operational guardrails)
+- **Licensing/provenance first:** only import WHO EML/EMLvet, USDA FoodData Central, or any third-party dataset from files you are permitted to use; record source version, license note and importer. Do not scrape DrugBank, Drugs.com, MedIndia, or copy licensed CPT/ICD/catalog content.
+- Reference search/orders remain decision-support: verify provenance badges on linked medication orders; “Unlinked ref” requires human review. Never market the catalog as autonomous prescribing or a certified drug database.
+- **MR hub:** log MR engagements and conflict-of-interest disclosures in the portal; retain the hash-chained audit trail. Incentives are only for the approved non-prescribing behaviors in `COMPLIANT_METRICS`; metric/kind/points are server-derived and client overrides are rejected.
+- **No kickbacks:** do not add per-prescription, per-recommendation, or prescribing-volume rewards, and obtain jurisdictional legal/compliance sign-off on any recognition program and disclosure policy before go-live.
+- Details: [`docs/DRUG_REFERENCE_AND_STAKEHOLDER_HUB.md`](docs/DRUG_REFERENCE_AND_STAKEHOLDER_HUB.md).
 
 ## Integrations (HL7, DICOMweb, webhooks) — operational notes
 - Validate message sizes and timeouts at the proxy. Use allowlists for source IPs where feasible.

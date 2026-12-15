@@ -30,6 +30,10 @@ DEFAULT_PROGRAMS = [
     {"name": "Adherence follow-up documented", "stakeholder_kind": "coordinator", "metric": "adherence_followup", "points": 5, "reward_description": "Recognition for documented patient follow-up workflow.", "compliance_note": "No per-prescription or per-recommendation incentives."},
 ]
 
+# Hard guardrail: only these non-prescribing behaviors may be rewarded.
+# Program, metric, stakeholder kind and points are always server-derived.
+COMPLIANT_METRICS = frozenset(p["metric"] for p in DEFAULT_PROGRAMS)
+
 
 def ensure_default_programs(conn, *, created_by: str = "system") -> int:
     now = _utcnow_iso()
@@ -135,21 +139,23 @@ def list_incentive_programs(conn) -> list[dict[str, Any]]:
     return [dict(r) for r in conn.execute("SELECT * FROM incentive_programs ORDER BY active DESC, name").fetchall()]
 
 
-def create_incentive_event(conn, *, program_id: str, username: str, stakeholder_kind: str = "", metric: str = "", points: int = 0, note: str = "", evidence_ref: str = "", created_by: str) -> dict[str, Any]:
+def create_incentive_event(conn, *, program_id: str, username: str, note: str = "", evidence_ref: str = "", created_by: str) -> dict[str, Any]:
+    """Record a reward for an approved, non-prescribing behavior only.
+
+    Metric, stakeholder kind and points are derived from the stored program;
+    callers cannot inject a custom metric (e.g. prescribing volume) or points.
+    """
     now = _utcnow_iso()
     eid = _uid("iev")
     program = conn.execute("SELECT * FROM incentive_programs WHERE program_id = ?", (program_id,)).fetchone()
-    metric_final = metric.strip() or (program["metric"] if program else "")
-    points_final = int(points) if points else int(program["reward_description"] and 0)  # keep explicit
-    if points == 0 and program:
-        # default points by metric
-        defaults = {p["metric"]: p["points"] for p in DEFAULT_PROGRAMS}
-        points_final = int(defaults.get(program["metric"], 0))
-    kind_final = stakeholder_kind.strip() or (program["stakeholder_kind"] if program else "")
+    if not program or not program["active"] or program["metric"] not in COMPLIANT_METRICS:
+        raise ValueError("invalid_program")
+    defaults = {p["metric"]: p["points"] for p in DEFAULT_PROGRAMS}
+    points_final = max(0, int(defaults.get(program["metric"], 0)))
     conn.execute(
         """INSERT INTO incentive_events (event_id, program_id, username, stakeholder_kind, metric, points, note, evidence_ref, created_at, created_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (eid, program_id, username.strip(), kind_final, metric_final, max(0, int(points_final)), note.strip()[:1000], evidence_ref.strip()[:200], now, created_by),
+        (eid, program_id, username.strip(), program["stakeholder_kind"], program["metric"], points_final, note.strip()[:1000], evidence_ref.strip()[:200], now, created_by),
     )
     conn.commit()
     return dict(conn.execute("SELECT * FROM incentive_events WHERE event_id = ?", (eid,)).fetchone())

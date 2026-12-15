@@ -1679,7 +1679,12 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         username = (b.get("username") or "").strip()
         if not program_id or not username:
             return jsonify({"error": "bad_request", "message": "program_id and username are required"}), 400
-        ev = create_incentive_event(g.db, program_id=program_id, username=username, stakeholder_kind=(b.get("stakeholder_kind") or ""), metric=(b.get("metric") or ""), points=int(b.get("points") or 0), note=(b.get("note") or ""), evidence_ref=(b.get("evidence_ref") or ""), created_by=g.user["username"])
+        # Metric/kind/points are server-derived from an approved, non-prescribing
+        # program; client-supplied incentive metrics or amounts are ignored.
+        try:
+            ev = create_incentive_event(g.db, program_id=program_id, username=username, note=(b.get("note") or ""), evidence_ref=(b.get("evidence_ref") or ""), created_by=g.user["username"])
+        except ValueError:
+            return jsonify({"error": "bad_request", "message": "invalid or non-compliant incentive program"}), 400
         audit(g.db, g.user["username"], "incentive_event_created", "incentive_event", ev["event_id"], {"username": username, "metric": ev["metric"], "points": ev["points"]}, role=g.user["role"])
         g.db.commit()
         return jsonify({"ok": True, "event": ev}), 201

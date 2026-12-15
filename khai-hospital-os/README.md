@@ -81,6 +81,16 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
     - A `localStorage` offline reference cache for calculators metadata, reference cards, playbooks and ECG rhythms, with graceful fallback and an explicit note that calculations, the daily case and ECG grading need a connection.
     - Commercial gate: `clinical_toolkit` is included in `CLINIC_PRO`, `HOSPITAL_ENTERPRISE`, and `CLUSTER_NATIONAL`; it is excluded from consumer plans and the free `COMMUNITY_OPEN` pilot.
     - Doc: [`BEDSIDE_TOOLKIT.md`](docs/BEDSIDE_TOOLKIT.md).
+16. **Drug & Reference Catalog (`khai_hospital/drug_reference.py`)**
+    - WHO EML / EMLvet importer with source/version/provenance tracking, optional `drug_id`/`drug_system`/`drug_code` links on signed medication orders, and a free-text `medication_name` fallback.
+    - Command Center reference panel for lab/procedure/nutrition metadata (MedlinePlus, MSD Manual Consumer Version, Wikipedia "List of medical tests", Lab Test Menu), with source/license/provenance and outbound links only — no bulk copying of licensed content.
+    - File-based USDA FoodData Central JSON/CSV importer with provenance batches; 4/4/9 kcal/g macronutrient convention and documented crosswalks are metadata, not clinical advice.
+    - All results are reference/decision-support only; the clinician retains the final decision.
+17. **Stakeholders & MR Hub (`khai_hospital/stakeholder_hub.py`)**
+    - Brings medical-representative workload into the portal as logged engagements (education, formulary info, product queries, training, safety information, sample logistics) with status/outcome tracking.
+    - Conflict-of-interest disclosures, stakeholder profiles, and auditable recognition events for **compliant, non-prescribing** behaviors only. Reward metric/kind/points are server-derived from an approved program allowlist; client-supplied metrics or amounts are ignored.
+    - **No per-prescription or per-recommendation kickbacks** and no prescribing-volume rewards. Every mutation is RBAC-checked and written to the hash-chained audit log.
+    - Doc: [`DRUG_REFERENCE_AND_STAKEHOLDER_HUB.md`](docs/DRUG_REFERENCE_AND_STAKEHOLDER_HUB.md).
 
 ---
 
@@ -110,7 +120,7 @@ The Flask app sets response security headers on every response (via `after_reque
 
 Because the CSP forbids inline styles, the UI must keep styling in `static/styles.css` (use CSS classes/utilities such as `mt-8`, `mb-16`, `m-0`) and must not emit `style="..."` attributes or set `element.style.*` from JavaScript. `tests/test_hospital_os.py::test_security_headers_strict_csp` asserts the headers and the absence of `unsafe-inline`, and the UI end-to-end test fails on any CSP console error.
 
-**Important:** `Strict-Transport-Security` (HSTS) is **not** set by the app. Configure HSTS and TLS termination at your reverse proxy/load balancer (see `deploy/nginx-tls.conf.example`) and always serve production over HTTPS (TLS 1.2+).
+**HSTS:** the app can emit `Strict-Transport-Security` when `KHAI_ENABLE_HSTS=1` (with `KHAI_HSTS_MAX_AGE`, `KHAI_HSTS_INCLUDE_SUBDOMAINS`); in production this additionally requires `KHAI_HSTS_REQUIRE_HTTPS_ASSUMED=1`. Configure TLS termination at your reverse proxy/load balancer (see `deploy/nginx-tls.conf.example`) and always serve production over HTTPS (TLS 1.2+). Deny-by-default CORS (`KHAI_CORS_ALLOWED_ORIGINS`), request-body limits, and rate limiting (`KHAI_RATE_LIMIT_DEFAULT`, `KHAI_RATE_LIMIT_STORAGE_URI` for shared/Redis storage across workers) are configured via environment variables.
 
 ## Verification
 

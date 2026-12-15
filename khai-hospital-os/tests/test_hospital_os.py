@@ -1616,5 +1616,101 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual((r.get_json() or {}).get("error"), "rate_limited")
 
 
+    def test_stakeholder_hub_workspace_disclosures_and_compliance(self):
+        """Compliance-first MR/stakeholder hub: logged engagements, disclosures, non-prescribing incentives, RBAC/audit."""
+        admin = self._auth(self._login("admin"))
+        res = self.client.get("/api/stakeholders/workspace", headers=admin)
+        self.assertEqual(res.status_code, 200)
+        ws = res.get_json()
+        self.assertTrue(ws["compliance"]["no_prescription_kickbacks"])
+        self.assertTrue(ws["compliance"]["decision_support_only"])
+        self.assertGreaterEqual(len(ws["programs"]), 5)
+
+        res = self.client.post("/api/stakeholders/profiles", headers=admin, json={"kind": "medical_representative", "name": "Rep One", "organization": "PharmaCo", "territory": "SG"})
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.get_json()["profile"]["kind"], "medical_representative")
+
+        clin = self._auth(self._login("dr.chen"))
+        res = self.client.post("/api/stakeholders/engagements", headers=clin, json={"company_name": "PharmaCo", "purpose": "education", "subject": "Formulary education", "details": "Non-promotional clinical education request"})
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.get_json()["engagement"]["status"], "requested")
+        res = self.client.post("/api/stakeholders/profiles", headers=clin, json={"kind": "pharma_company", "name": "X"})
+        self.assertEqual(res.status_code, 403)
+
+        res = self.client.post("/api/stakeholders/disclosures", headers=clin, json={"company_name": "PharmaCo", "relationship_type": "speaker_fee", "description": "CME", "amount_range": "<1000"})
+        self.assertEqual(res.status_code, 201)
+        res = self.client.post("/api/stakeholders/disclosures", headers=clin, json={"username": "admin", "company_name": "PharmaCo", "relationship_type": "advisory"})
+        self.assertEqual(res.status_code, 403)
+
+        res = self.client.post("/api/stakeholders/incentives/events", headers=clin, json={"program_id": ws["programs"][0]["program_id"], "username": "dr.chen", "note": "training completed"})
+        self.assertEqual(res.status_code, 403)
+        ws2 = self.client.get("/api/stakeholders/workspace", headers=admin).get_json()
+        pid = ws2["programs"][0]["program_id"]
+        res = self.client.post("/api/stakeholders/incentives/events", headers=admin, json={"program_id": pid, "username": "dr.chen", "note": "training completed"})
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.get_json()["event"]["username"], "dr.chen")
+
+        # Compliance guardrail: client-supplied metric/points cannot create a kickback.
+        program = next(p for p in ws2["programs"] if p["program_id"] == pid)
+        from khai_hospital.stakeholder_hub import DEFAULT_PROGRAMS
+        expected_points = next(p["points"] for p in DEFAULT_PROGRAMS if p["metric"] == program["metric"])
+        res = self.client.post("/api/stakeholders/incentives/events", headers=admin, json={
+            "program_id": pid, "username": "dr.chen", "metric": "prescription_volume",
+            "points": 100000, "stakeholder_kind": "clinician", "note": "attempted kickback",
+        })
+        self.assertEqual(res.status_code, 201)
+        forced = res.get_json()["event"]
+        self.assertEqual(forced["metric"], program["metric"])
+        self.assertEqual(forced["points"], expected_points)
+        res = self.client.post("/api/stakeholders/incentives/events", headers=admin, json={
+            "program_id": "prg_missing", "username": "dr.chen",
+        })
+        self.assertEqual(res.status_code, 400)
+
+        ws3 = self.client.get("/api/stakeholders/workspace", headers=admin).get_json()
+        self.assertTrue(any(p["name"] == "Rep One" for p in ws3["profiles"]))
+        self.assertTrue(any(e["subject"] == "Formulary education" for e in ws3["engagements"]))
+        self.assertTrue(any(d["relationship_type"] == "speaker_fee" for d in ws3["disclosures"]))
+        self.assertTrue(any(e["username"] == "dr.chen" for e in ws3["incentives"]["recent_events"]))
+        self.assertTrue(all(e["metric"] != "prescription_volume" for e in ws3["incentives"]["recent_events"]))
+
+        audit = self.client.get("/api/audit", headers=admin).get_json()["audit"]
+        actions = {row["action"] for row in audit}
+        self.assertIn("stakeholder_profile_created", actions)
+        self.assertIn("mr_engagement_created", actions)
+        self.assertIn("conflict_disclosure_created", actions)
+        self.assertIn("incentive_event_created", actions)
+
+    def test_reference_catalog_meta_search_and_usda_import(self):
+        """Reference catalog seeds metadata/links (no bulk copy) and USDA FDC JSON import is provenance-tracked."""
+        admin = self._auth(self._login("admin"))
+        res = self.client.get("/api/reference/catalog/meta", headers=admin)
+        self.assertEqual(res.status_code, 200)
+        meta = res.get_json()
+        self.assertGreaterEqual(meta["source_count"], 4)
+        names = {s["source_name"] for s in meta["sources"]}
+        self.assertIn("MedlinePlus", names)
+        self.assertIn("MSD Manual Consumer Version", names)
+        self.assertIn("Wikipedia", names)
+        self.assertTrue(any("Lab Test Menu" in n for n in names))
+
+        res = self.client.get("/api/reference/catalog?q=CBC", headers=admin)
+        self.assertEqual(res.status_code, 200)
+        rows = res.get_json()["results"]
+        self.assertTrue(any("CBC" in (r.get("name") or "") for r in rows))
+
+        from khai_hospital.db import connect
+        from khai_hospital.drug_reference import import_usda_fooddata, search_reference_catalog
+        import os
+        fdc = os.path.join(os.path.dirname(self.db_path), 'fdc.json')
+        with open(fdc, 'w', encoding='utf-8') as fh:
+            __import__('json').dump({"FoundationFoods":[{"fdcId":1001,"description":"Lentils, dry","dataType":"Foundation","foodCategory":{"description":"Legumes"},"foodNutrients":[{"nutrient":{"name":"Protein","unitName":"g"},"amount":24.6}]}]}, fh)
+        conn = connect(self.db_path)
+        out = import_usda_fooddata(conn, file_path=fdc, source_version="test-2026", imported_by="admin")
+        self.assertEqual(out["inserted_count"], 1)
+        found = search_reference_catalog(conn, q="lentil")
+        self.assertTrue(any(r["name"] == "Lentils, dry" for r in found))
+        conn.close()
+
 if __name__ == "__main__":
     unittest.main()
