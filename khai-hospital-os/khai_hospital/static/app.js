@@ -1731,6 +1731,7 @@
       $('tab-' + t.getAttribute('data-tab')).classList.add('active');
       if (t.getAttribute('data-tab') === 'portal') refreshPortal();
       if (t.getAttribute('data-tab') === 'toolkit') refreshToolkit();
+      if (t.getAttribute('data-tab') === 'stakeholders') refreshStakeholders();
     });
   });
 
@@ -2513,6 +2514,115 @@
   });
 
   // Boot
+  // Stakeholders / MR hub (compliance-first)
+  async function refreshStakeholders() {
+    try {
+      const w = await api('/api/stakeholders/workspace');
+      const comp = $('stakeholder-compliance-note');
+      if (comp && w.compliance) comp.innerHTML = `<strong>Compliance guardrails:</strong> ${escapeHtml(w.compliance.note || '')} No per-prescription/per-recommendation kickbacks.`;
+
+      const pList = $('stakeholder-profiles-list');
+      if (pList) {
+        pList.innerHTML = (w.profiles || []).length ? '' : '<p class="muted small-txt">No stakeholder profiles yet.</p>';
+        (w.profiles || []).forEach((p) => {
+          const el = document.createElement('div'); el.className = 'item-box';
+          el.innerHTML = `<div class="item-head"><strong>${escapeHtml(p.name)}</strong><span class="badge">${escapeHtml(p.kind)}</span></div>
+            <div class="small-txt muted">${escapeHtml(p.organization || '')}${p.territory ? ' · '+escapeHtml(p.territory) : ''}${p.linked_username ? ' · user: '+escapeHtml(p.linked_username) : ''}</div>
+            ${p.notes ? `<div class="small-txt muted">${escapeHtml(p.notes)}</div>` : ''}`;
+          pList.appendChild(el);
+        });
+      }
+
+      const eList = $('mr-engagements-list');
+      if (eList) {
+        eList.innerHTML = (w.engagements || []).length ? '' : '<p class="muted small-txt">No MR engagements logged.</p>';
+        (w.engagements || []).slice(0, 20).forEach((e) => {
+          const el = document.createElement('div'); el.className = 'item-box';
+          const status = e.status || 'requested';
+          el.innerHTML = `<div class="item-head"><strong>${escapeHtml(e.subject || e.purpose || 'Engagement')}</strong><span class="badge ${status === 'completed' ? 'ok' : (status === 'requested' ? 'warn' : '')}">${escapeHtml(status)}</span></div>
+            <div class="small-txt muted">${escapeHtml(e.company_name || 'Company n/a')} · ${escapeHtml(e.purpose || '')} · requested by ${escapeHtml(e.requested_by || '')}</div>
+            ${e.details ? `<div class="small-txt muted">${escapeHtml(e.details)}</div>` : ''}
+            ${e.outcome_notes ? `<div class="small-txt muted">Outcome: ${escapeHtml(e.outcome_notes)}</div>` : ''}`;
+          const actions = document.createElement('div'); actions.className = 'inline-actions mt-6';
+          [['scheduled','Schedule'],['completed','Complete'],['declined','Decline']].forEach(([st,label]) => {
+            if (status === st || status === 'completed' || status === 'cancelled' || status === 'declined') return;
+            const b = document.createElement('button'); b.type='button'; b.className='btn ghost small'; b.textContent = label;
+            b.addEventListener('click', async () => {
+              try { await api(`/api/stakeholders/engagements/${encodeURIComponent(e.engagement_id)}/status`, { method:'POST', body: JSON.stringify({status: st}) }); showToast('Engagement updated'); refreshStakeholders(); }
+              catch (err) { showToast(err.message); }
+            });
+            actions.appendChild(b);
+          });
+          if (actions.children.length) el.appendChild(actions);
+          eList.appendChild(el);
+        });
+      }
+
+      const dList = $('disclosures-list');
+      if (dList) {
+        dList.innerHTML = (w.disclosures || []).length ? '' : '<p class="muted small-txt">No disclosures recorded.</p>';
+        (w.disclosures || []).slice(0, 20).forEach((d) => {
+          const el = document.createElement('div'); el.className='item-box';
+          el.innerHTML = `<div class="item-head"><strong>${escapeHtml(d.company_name || 'Disclosure')}</strong><span class="badge">${escapeHtml(d.relationship_type || '')}</span></div>
+            <div class="small-txt muted">${escapeHtml(d.username || '')} · ${escapeHtml(d.status || '')}${d.amount_range ? ' · '+escapeHtml(d.amount_range) : ''}</div>
+            ${d.description ? `<div class="small-txt muted">${escapeHtml(d.description)}</div>` : ''}`;
+          dList.appendChild(el);
+        });
+      }
+
+      const progSel = $('incentive-program');
+      if (progSel) {
+        const keep = progSel.value;
+        progSel.innerHTML = (w.programs || []).map((p) => `<option value="${escapeHtml(p.program_id)}">${escapeHtml(p.name)} (${escapeHtml(p.metric || '')})</option>`).join('');
+        if (keep) progSel.value = keep;
+      }
+      const progList = $('incentive-programs-list');
+      if (progList) {
+        progList.innerHTML = (w.programs || []).map((p) => `<div class="small-txt muted">• ${escapeHtml(p.name)} <span class="badge">${escapeHtml(p.stakeholder_kind)}</span> — ${escapeHtml(p.reward_description || '')} <em>(${escapeHtml(p.compliance_note || '')})</em></div>`).join('');
+      }
+      const sum = $('incentive-summary');
+      if (sum) {
+        const leaders = (w.incentives && w.incentives.leaderboard) || [];
+        const recent = (w.incentives && w.incentives.recent_events) || [];
+        sum.innerHTML = `<div class="item-box"><strong>Leaderboard (compliant behaviors)</strong>${leaders.length ? '' : '<div class="small-txt muted">No incentive events yet.</div>'}${leaders.slice(0,8).map((r) => `<div class="small-txt muted">${escapeHtml(r.username)} (${escapeHtml(r.stakeholder_kind || 'n/a')}): ${escapeHtml(String(r.points || 0))} pts · ${escapeHtml(String(r.events || 0))} events</div>`).join('')}</div>
+          <div class="item-box"><strong>Recent events</strong>${recent.length ? '' : '<div class="small-txt muted">No events.</div>'}${recent.slice(0,8).map((e) => `<div class="small-txt muted">${escapeHtml(e.username)} · ${escapeHtml(e.metric || '')} · +${escapeHtml(String(e.points || 0))}${e.note ? ' · '+escapeHtml(e.note) : ''}</div>`).join('')}</div>`;
+      }
+    } catch (e) { showToast(e.message); }
+  }
+
+  const spForm = $('stakeholder-profile-form');
+  if (spForm) spForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/stakeholders/profiles', { method:'POST', body: JSON.stringify({ kind:$('st-kind').value, name:$('st-name').value, organization:$('st-org').value, territory:$('st-territory').value, contact_email:$('st-email').value, linked_username:$('st-linked').value, notes:$('st-notes').value }) });
+      spForm.reset(); showToast('Stakeholder profile added'); refreshStakeholders();
+    } catch (e) { showToast(e.message); }
+  });
+  const mrForm = $('mr-engagement-form');
+  if (mrForm) mrForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/stakeholders/engagements', { method:'POST', body: JSON.stringify({ company_name:$('mr-company').value, purpose:$('mr-purpose').value, subject:$('mr-subject').value, details:$('mr-details').value, scheduled_at:$('mr-schedule').value }) });
+      mrForm.reset(); showToast('MR engagement logged'); refreshStakeholders();
+    } catch (e) { showToast(e.message); }
+  });
+  const discForm = $('disclosure-form');
+  if (discForm) discForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/stakeholders/disclosures', { method:'POST', body: JSON.stringify({ company_name:$('disc-company').value, relationship_type:$('disc-type').value, description:$('disc-desc').value, amount_range:$('disc-amount').value }) });
+      discForm.reset(); showToast('Disclosure saved'); refreshStakeholders();
+    } catch (e) { showToast(e.message); }
+  });
+  const ievForm = $('incentive-event-form');
+  if (ievForm) ievForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/stakeholders/incentives/events', { method:'POST', body: JSON.stringify({ program_id:$('incentive-program').value, username:$('incentive-username').value, note:$('incentive-note').value }) });
+      $('incentive-note').value = ''; showToast('Incentive event recorded'); refreshStakeholders();
+    } catch (e) { showToast(e.message); }
+  });
+
   (async function init() {
     await loadMeta();
     await loadPublicStorefront();

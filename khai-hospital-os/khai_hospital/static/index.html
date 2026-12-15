@@ -144,6 +144,7 @@
       <button type="button" class="tab" data-tab="gov" id="nav-gov">Internet-Hospital &amp; Governance</button>
       <button type="button" class="tab" data-tab="portal" id="nav-portal">Patient Portal</button>
       <button type="button" class="tab" data-tab="billing" id="nav-billing">Plans &amp; Licensing</button>
+          <button type="button" class="tab" data-tab="stakeholders" id="nav-stakeholders">Stakeholders &amp; MR Hub</button>
     </nav>
 
     <main class="container">
@@ -677,6 +678,119 @@
       </section>
 
       <!-- TAB 8: MONETISATION PLANS & LICENSING -->
+      <section id="tab-stakeholders" class="tab-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Stakeholders &amp; MR Hub</h2>
+            <p class="muted">Coordinate pharma/medical representative work inside the portal with transparency. Decision-support/reference only.</p>
+          </div>
+        </div>
+        <div class="notice-card" id="stakeholder-compliance-note">
+          <strong>Compliance guardrails:</strong> No per-prescription or per-recommendation kickbacks/incentives. Log MR engagements (education/formulary/product queries/training), capture conflict-of-interest disclosures, and reward only compliant behaviors (training, documentation, safety reporting, adherence follow-up). Clinician retains final decision.
+        </div>
+        <div class="grid-2">
+          <section class="card">
+            <h3>Stakeholder profiles</h3>
+            <form id="stakeholder-profile-form" class="stack small-gap">
+              <div class="row-2">
+                <select id="st-kind">
+                  <option value="medical_representative">Medical Representative</option>
+                  <option value="pharma_company">Pharma Company</option>
+                  <option value="clinician">Clinician</option>
+                  <option value="pharmacist">Pharmacist</option>
+                  <option value="coordinator">Coordinator</option>
+                  <option value="caregiver">Caregiver</option>
+                  <option value="other">Other</option>
+                </select>
+                <input type="text" id="st-name" placeholder="Name / company contact" required>
+              </div>
+              <div class="row-2">
+                <input type="text" id="st-org" placeholder="Organization">
+                <input type="text" id="st-territory" placeholder="Territory / region">
+              </div>
+              <div class="row-2">
+                <input type="email" id="st-email" placeholder="Contact email (optional)">
+                <input type="text" id="st-linked" placeholder="Linked username (optional)">
+              </div>
+              <input type="text" id="st-notes" placeholder="Notes (non-promotional)">
+              <button type="submit" class="btn primary small">Add profile</button>
+            </form>
+            <div id="stakeholder-profiles-list" class="list-stack"></div>
+          </section>
+
+          <section class="card">
+            <h3>MR engagement / request</h3>
+            <p class="small-txt muted">Replace ad-hoc MR follow-ups with logged portal requests (education, formulary info, product query, training, safety info).</p>
+            <form id="mr-engagement-form" class="stack small-gap">
+              <div class="row-2">
+                <input type="text" id="mr-company" placeholder="Company">
+                <select id="mr-purpose">
+                  <option value="education">Education</option>
+                  <option value="formulary_info">Formulary info</option>
+                  <option value="product_query">Product query</option>
+                  <option value="training">Training</option>
+                  <option value="adverse_event_info">Adverse event / safety info</option>
+                  <option value="sample_logistics">Sample logistics (policy-compliant)</option>
+                </select>
+              </div>
+              <input type="text" id="mr-subject" placeholder="Subject">
+              <input type="text" id="mr-details" placeholder="Details (no prescribing inducement)">
+              <div class="row-2">
+                <input type="text" id="mr-schedule" placeholder="Schedule (optional, ISO/local text)">
+                <button type="submit" class="btn primary small">Log request</button>
+              </div>
+            </form>
+            <div id="mr-engagements-list" class="list-stack"></div>
+          </section>
+        </div>
+
+        <div class="grid-2">
+          <section class="card">
+            <h3>Conflict-of-interest disclosure</h3>
+            <p class="small-txt muted">Transparency record. Disclosures are visible for governance/audit.</p>
+            <form id="disclosure-form" class="stack small-gap">
+              <div class="row-2">
+                <input type="text" id="disc-company" placeholder="Company / organization">
+                <select id="disc-type">
+                  <option value="none">None</option>
+                  <option value="speaker_fee">Speaker fee</option>
+                  <option value="advisory">Advisory/consulting</option>
+                  <option value="research_grant">Research grant</option>
+                  <option value="travel">Travel/accommodation</option>
+                  <option value="meals">Meals/hospitality</option>
+                  <option value="equity">Equity/ownership</option>
+                  <option value="employment">Employment</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <input type="text" id="disc-desc" placeholder="Description / context">
+              <div class="row-2">
+                <input type="text" id="disc-amount" placeholder="Amount range (optional)">
+                <button type="submit" class="btn secondary small">Save disclosure</button>
+              </div>
+            </form>
+            <div id="disclosures-list" class="list-stack"></div>
+          </section>
+
+          <section class="card">
+            <h3>Compliant incentives (non-prescribing)</h3>
+            <p class="small-txt muted">Reward training, documentation, safety reporting, and follow-up. Never reward prescribing volume.</p>
+            <div id="incentive-programs-list" class="list-stack"></div>
+            <form id="incentive-event-form" class="stack small-gap">
+              <div class="row-2">
+                <select id="incentive-program"></select>
+                <input type="text" id="incentive-username" placeholder="Username to reward">
+              </div>
+              <div class="row-2">
+                <input type="text" id="incentive-note" placeholder="Evidence/note (e.g. training ID)">
+                <button type="submit" class="btn ghost small">Record event</button>
+              </div>
+            </form>
+            <div id="incentive-summary" class="list-stack"></div>
+          </section>
+        </div>
+      </section>
+
       <section id="tab-billing" class="tab-panel">
         <div class="section-head">
           <div>

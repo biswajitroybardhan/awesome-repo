@@ -308,3 +308,6 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
   .card { border: none; padding: 0 0 14px; break-inside: avoid; }
   .item-box { break-inside: avoid; }
 }
+
+.notice-card{border:1px solid #cbd5e1;background:#f8fafc;border-radius:10px;padding:10px 12px;margin:8px 0 14px;font-size:.92rem;line-height:1.35;}
+.notice-card strong{color:#0f172a;}

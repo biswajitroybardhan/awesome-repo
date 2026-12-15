@@ -773,6 +773,81 @@ CREATE TABLE IF NOT EXISTS reference_catalog_items (
 CREATE INDEX IF NOT EXISTS idx_reference_items_source ON reference_catalog_items(source_id);
 CREATE INDEX IF NOT EXISTS idx_reference_items_name ON reference_catalog_items(name);
 CREATE INDEX IF NOT EXISTS idx_reference_items_code ON reference_catalog_items(code_system, code_value);
+
+-- Stakeholder / medical representative hub (compliance-first)
+CREATE TABLE IF NOT EXISTS stakeholder_profiles (
+  profile_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL, -- pharma_company|medical_representative|clinician|pharmacist|coordinator|admin|caregiver|other
+  name TEXT NOT NULL,
+  organization TEXT NOT NULL DEFAULT '',
+  contact_email TEXT NOT NULL DEFAULT '',
+  territory TEXT NOT NULL DEFAULT '',
+  linked_username TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mr_engagements (
+  engagement_id TEXT PRIMARY KEY,
+  mr_profile_id TEXT NOT NULL DEFAULT '',
+  company_name TEXT NOT NULL DEFAULT '',
+  clinician_username TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL,
+  purpose TEXT NOT NULL, -- education|formulary_info|sample_logistics|adverse_event_info|product_query|training
+  subject TEXT NOT NULL DEFAULT '',
+  details TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'requested', -- requested|scheduled|completed|cancelled|declined
+  scheduled_at TEXT NOT NULL DEFAULT '',
+  outcome_notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conflict_disclosures (
+  disclosure_id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT '',
+  company_name TEXT NOT NULL DEFAULT '',
+  relationship_type TEXT NOT NULL, -- none|speaker_fee|advisory|research_grant|travel|meals|equity|employment|other
+  description TEXT NOT NULL DEFAULT '',
+  amount_range TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active', -- active|expired|withdrawn
+  disclosed_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incentive_programs (
+  program_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  stakeholder_kind TEXT NOT NULL DEFAULT 'all',
+  metric TEXT NOT NULL, -- training_completed|education_session|query_resolved|portal_adoption|documentation_quality|adherence_followup|safety_report
+  reward_description TEXT NOT NULL DEFAULT '',
+  compliance_note TEXT NOT NULL DEFAULT 'No per-prescription or per-recommendation incentives. Disclosure required.',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incentive_events (
+  event_id TEXT PRIMARY KEY,
+  program_id TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL,
+  stakeholder_kind TEXT NOT NULL DEFAULT '',
+  metric TEXT NOT NULL,
+  points INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  evidence_ref TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stakeholder_profiles_kind ON stakeholder_profiles(kind, status);
+CREATE INDEX IF NOT EXISTS idx_mr_engagements_status ON mr_engagements(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_conflict_disclosures_user ON conflict_disclosures(username, status);
+CREATE INDEX IF NOT EXISTS idx_incentive_events_user ON incentive_events(username, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_drug_identifiers ON drug_identifiers(drug_id, system, value);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_drug_names ON drug_names(drug_id, name, name_type, source, country);
 """

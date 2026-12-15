@@ -110,6 +110,20 @@ from .clinical_toolkit import (
     require_toolkit_feature,
 )
 from .drug_reference import drug_reference_meta, reference_catalog_meta, search_drugs, search_reference_catalog, seed_reference_catalog
+from .stakeholder_hub import (
+    create_disclosure, create_engagement, create_incentive_event, create_profile,
+    ensure_default_programs, incentive_summary, list_disclosures, list_engagements,
+    list_incentive_programs, list_profiles, update_engagement,
+)
+
+from .security import append_audit as _append_audit
+
+def audit(conn, actor: str, action: str, resource_type: str, resource_id: str = "", detail: dict[str, Any] | None = None, *, role: str = "", region_code: str = "") -> None:
+    try:
+        _append_audit(conn, actor=actor, role=role, action=action, resource_type=resource_type, resource_id=resource_id or "", region_code=region_code, detail=detail or {})
+    except Exception:
+        pass
+
 from .patient_flow import (
     assign_bed,
     block_bed,
@@ -1577,9 +1591,98 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles("admin")
     def reference_catalog_seed():
         res = seed_reference_catalog(g.db, imported_by=g.user["username"])
-        log_action(g.db, actor=g.user["username"], role=g.user["role"], action="reference_catalog_seeded", resource_type="reference_catalog", resource_id=res.get("batch_id"), detail=res)
+        audit(g.db, actor=g.user["username"], role=g.user["role"], action="reference_catalog_seeded", resource_type="reference_catalog", resource_id=res.get("batch_id"), detail=res)
         g.db.commit()
         return jsonify({"ok": True, **res})
+
+    # -- Stakeholder / medical representative hub (compliance-first) -----------
+
+    @app.get("/api/stakeholders/workspace")
+    @require_roles()
+    def stakeholders_workspace():
+        ensure_default_programs(g.db, created_by=g.user["username"])
+        return jsonify({
+            "profiles": list_profiles(g.db),
+            "engagements": list_engagements(g.db),
+            "disclosures": list_disclosures(g.db),
+            "programs": list_incentive_programs(g.db),
+            "incentives": incentive_summary(g.db),
+            "compliance": {
+                "no_prescription_kickbacks": True,
+                "decision_support_only": True,
+                "disclosure_required": True,
+                "note": "Incentives/rewards must not be tied to prescribing/recommendation volume. Log engagements and disclosures for transparency.",
+            },
+        })
+
+    @app.post("/api/stakeholders/profiles")
+    @require_roles("admin", "coordinator")
+    def stakeholders_create_profile():
+        b = request.get_json(silent=True) or {}
+        name = (b.get("name") or "").strip()
+        kind = (b.get("kind") or "other").strip()
+        if not name:
+            return jsonify({"error": "bad_request", "message": "name is required"}), 400
+        profile = create_profile(g.db, kind=kind, name=name, organization=(b.get("organization") or ""), contact_email=(b.get("contact_email") or ""), territory=(b.get("territory") or ""), linked_username=(b.get("linked_username") or ""), notes=(b.get("notes") or ""), created_by=g.user["username"])
+        audit(g.db, g.user["username"], "stakeholder_profile_created", "stakeholder_profile", profile["profile_id"], {"kind": profile["kind"], "name": profile["name"]}, role=g.user["role"])
+        g.db.commit()
+        return jsonify({"ok": True, "profile": profile}), 201
+
+    @app.post("/api/stakeholders/engagements")
+    @require_roles("admin", "coordinator", "clinician", "pharmacist")
+    def stakeholders_create_engagement():
+        b = request.get_json(silent=True) or {}
+        purpose = (b.get("purpose") or "").strip()
+        if not purpose:
+            return jsonify({"error": "bad_request", "message": "purpose is required"}), 400
+        eng = create_engagement(g.db, mr_profile_id=(b.get("mr_profile_id") or ""), company_name=(b.get("company_name") or ""), clinician_username=(b.get("clinician_username") or g.user["username"]), requested_by=g.user["username"], purpose=purpose, subject=(b.get("subject") or ""), details=(b.get("details") or ""), scheduled_at=(b.get("scheduled_at") or ""))
+        audit(g.db, g.user["username"], "mr_engagement_created", "mr_engagement", eng["engagement_id"], {"purpose": eng["purpose"], "company_name": eng["company_name"]}, role=g.user["role"])
+        g.db.commit()
+        return jsonify({"ok": True, "engagement": eng}), 201
+
+    @app.post("/api/stakeholders/engagements/<engagement_id>/status")
+    @require_roles("admin", "coordinator", "clinician", "pharmacist")
+    def stakeholders_update_engagement(engagement_id: str):
+        b = request.get_json(silent=True) or {}
+        status = (b.get("status") or "").strip()
+        if status not in {"requested", "scheduled", "completed", "cancelled", "declined"}:
+            return jsonify({"error": "bad_request", "message": "invalid status"}), 400
+        try:
+            eng = update_engagement(g.db, engagement_id=engagement_id, status=status, outcome_notes=(b.get("outcome_notes") or ""), scheduled_at=b.get("scheduled_at"))
+        except KeyError:
+            return jsonify({"error": "not_found"}), 404
+        audit(g.db, g.user["username"], "mr_engagement_updated", "mr_engagement", engagement_id, {"status": status}, role=g.user["role"])
+        g.db.commit()
+        return jsonify({"ok": True, "engagement": eng})
+
+    @app.post("/api/stakeholders/disclosures")
+    @require_roles()
+    def stakeholders_create_disclosure():
+        b = request.get_json(silent=True) or {}
+        relationship_type = (b.get("relationship_type") or "").strip()
+        if not relationship_type:
+            return jsonify({"error": "bad_request", "message": "relationship_type is required"}), 400
+        # non-admins can only disclose for themselves
+        username = (b.get("username") or g.user["username"]).strip()
+        if g.user["role"] != "admin" and username != g.user["username"]:
+            return jsonify({"error": "forbidden", "message": "can only disclose for self"}), 403
+        disc = create_disclosure(g.db, username=username, role=(b.get("role") or g.user["role"]), company_name=(b.get("company_name") or ""), relationship_type=relationship_type, description=(b.get("description") or ""), amount_range=(b.get("amount_range") or ""), expires_at=(b.get("expires_at") or ""))
+        audit(g.db, g.user["username"], "conflict_disclosure_created", "conflict_disclosure", disc["disclosure_id"], {"username": username, "company_name": disc["company_name"], "relationship_type": relationship_type}, role=g.user["role"])
+        g.db.commit()
+        return jsonify({"ok": True, "disclosure": disc}), 201
+
+    @app.post("/api/stakeholders/incentives/events")
+    @require_roles("admin", "coordinator")
+    def stakeholders_create_incentive_event():
+        b = request.get_json(silent=True) or {}
+        program_id = (b.get("program_id") or "").strip()
+        username = (b.get("username") or "").strip()
+        if not program_id or not username:
+            return jsonify({"error": "bad_request", "message": "program_id and username are required"}), 400
+        ev = create_incentive_event(g.db, program_id=program_id, username=username, stakeholder_kind=(b.get("stakeholder_kind") or ""), metric=(b.get("metric") or ""), points=int(b.get("points") or 0), note=(b.get("note") or ""), evidence_ref=(b.get("evidence_ref") or ""), created_by=g.user["username"])
+        audit(g.db, g.user["username"], "incentive_event_created", "incentive_event", ev["event_id"], {"username": username, "metric": ev["metric"], "points": ev["points"]}, role=g.user["role"])
+        g.db.commit()
+        return jsonify({"ok": True, "event": ev}), 201
 
     @app.get("/api/medications/orders/<order_uid>/instruction-card")
     @require_roles()
