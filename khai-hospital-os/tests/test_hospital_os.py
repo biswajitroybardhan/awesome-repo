@@ -1510,6 +1510,75 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r_dig.get_json()["patient_code"], pcode)
         self.assertEqual(r_dig.get_json()["latest_systolic_bp"]["value_num"], 186.0)
 
+        # 5b. Multi-profile caregiver MVP: a second profile with narrowed consent scopes.
+        r_cg2 = self.client.post(
+            "/api/portal/caregivers",
+            headers=pt_headers,
+            json={"caregiver_name": "Mei Lin", "relationship": "Parent", "consent_scopes": ["adherence"]},
+        )
+        self.assertEqual(r_cg2.status_code, 201, r_cg2.get_data(as_text=True))
+        cg2 = r_cg2.get_json()
+        self.assertEqual(cg2["consent_scopes"], ["adherence"])
+        profiles = self.client.get("/api/portal/caregivers", headers=pt_headers).get_json()["caregivers"]
+        self.assertEqual(len(profiles), 2)
+        self.assertEqual(sum(1 for p in profiles if p["caregiver_uid"] == cg2["caregiver_uid"]), 1)
+
+        r_dig2 = self.client.get(
+            "/api/caregiver/summary",
+            headers={"Authorization": f"Bearer {cg2['caregiver_code']}"},
+        )
+        self.assertEqual(r_dig2.status_code, 200)
+        narrow = r_dig2.get_json()
+        self.assertIn("adherence_7d_pct", narrow)
+        self.assertNotIn("latest_systolic_bp", narrow)
+        self.assertNotIn("urgent_open_checkins", narrow)
+
+        # Consent edits are validated and audit-logged; unknown categories are rejected.
+        uid2 = cg2["caregiver_uid"]
+        r_bad_scope = self.client.post(
+            f"/api/portal/caregivers/{uid2}/scopes",
+            headers=pt_headers,
+            json={"consent_scopes": ["phi_export"]},
+        )
+        self.assertEqual(r_bad_scope.status_code, 400)
+        r_scope = self.client.post(
+            f"/api/portal/caregivers/{uid2}/scopes",
+            headers=pt_headers,
+            json={"consent_scopes": ["urgent_readings"]},
+        )
+        self.assertEqual(r_scope.status_code, 200)
+        self.assertEqual(r_scope.get_json()["consent_scopes"], ["urgent_readings"])
+        widened = self.client.get(
+            "/api/caregiver/summary",
+            headers={"Authorization": f"Bearer {cg2['caregiver_code']}"},
+        ).get_json()
+        self.assertIn("latest_systolic_bp", widened)
+        self.assertNotIn("adherence_7d_pct", widened)
+
+        # Revoking one profile leaves the other caregiver intact.
+        self.assertEqual(
+            self.client.post(f"/api/portal/caregivers/{uid2}/revoke", headers=pt_headers).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/caregiver/summary",
+                headers={"Authorization": f"Bearer {cg2['caregiver_code']}"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/caregiver/summary",
+                headers={"Authorization": f"Bearer {cg_code}"},
+            ).status_code,
+            200,
+        )
+        audit_actions = {row["action"] for row in self.client.get("/api/audit", headers=admin).get_json()["audit"]}
+        self.assertIn("caregiver_invite_issued", audit_actions)
+        self.assertIn("caregiver_consent_updated", audit_actions)
+        self.assertIn("caregiver_access_revoked", audit_actions)
+
         # 6. Reserve teleconsult credit with appointment request
         r_appt = self.client.post(
             "/api/portal/appointments",

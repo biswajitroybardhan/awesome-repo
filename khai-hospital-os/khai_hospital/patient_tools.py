@@ -244,6 +244,34 @@ def verify_dispense_qr_for_patient(
     }
 
 
+CAREGIVER_SCOPES = ("adherence", "urgent_alerts", "urgent_readings", "medication_status")
+DEFAULT_CAREGIVER_SCOPES = CAREGIVER_SCOPES
+
+
+def _normalise_caregiver_scopes(scopes: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Only patient-approved categories may be shared with a caregiver profile."""
+    if scopes is None:
+        return sorted(DEFAULT_CAREGIVER_SCOPES)
+    if isinstance(scopes, str) or not isinstance(scopes, (list, tuple)):
+        raise ValueError("consent_scopes must be a list of approved categories")
+    cleaned: set[str] = set()
+    for scope in scopes:
+        if not isinstance(scope, str) or scope not in CAREGIVER_SCOPES:
+            raise ValueError(f"Unknown caregiver consent scope: {scope}")
+        cleaned.add(scope)
+    return sorted(cleaned)
+
+
+def _decode_caregiver_scopes(raw: str | None) -> list[str]:
+    try:
+        parsed = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [s for s in parsed if s in CAREGIVER_SCOPES]
+
+
 def issue_caregiver_invite(
     conn: sqlite3.Connection,
     code: str,
@@ -251,13 +279,15 @@ def issue_caregiver_invite(
     relationship: str,
     actor: str,
     region_code: str,
+    consent_scopes: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Authorize a family caregiver to view consent-scoped adherence and urgent alerts."""
+    """Authorize a family caregiver profile with explicitly consented digest categories."""
     code = code.upper()
     name = (caregiver_name or "").strip()
     rel = (relationship or "Family").strip()
     if len(name) < 2:
         raise ValueError("caregiver_name is required")
+    scopes = _normalise_caregiver_scopes(consent_scopes)
     consent = conn.execute(
         "SELECT id FROM consents WHERE code = ? AND status = 'active' LIMIT 1",
         (code,),
@@ -270,9 +300,10 @@ def issue_caregiver_invite(
     ts = now_iso()
     conn.execute(
         """INSERT INTO patient_caregivers
-           (caregiver_uid, code, caregiver_name, relationship, token_digest, status, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, 'active', ?, ?)""",
-        (cg_uid, code, name, rel, sha256_hex(raw_code), actor, ts),
+           (caregiver_uid, code, caregiver_name, relationship, consent_scopes_json,
+            token_digest, status, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)""",
+        (cg_uid, code, name, rel, json.dumps(scopes), sha256_hex(raw_code), actor, ts, ts),
     )
     append_audit(
         conn,
@@ -282,35 +313,116 @@ def issue_caregiver_invite(
         resource_type="patient_caregiver",
         resource_id=cg_uid,
         region_code=region_code,
-        detail={"code": code, "relationship": rel},
+        detail={"code": code, "relationship": rel, "consent_scopes": scopes},
     )
     return {
         "caregiver_uid": cg_uid,
         "code": code,
         "caregiver_name": name,
         "relationship": rel,
+        "consent_scopes": scopes,
         "caregiver_code": raw_code,
     }
 
 
 def list_caregivers(conn: sqlite3.Connection, code: str) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT caregiver_uid, code, caregiver_name, relationship, status, created_at, revoked_at FROM patient_caregivers WHERE code = ? ORDER BY id DESC",
+        """SELECT caregiver_uid, code, caregiver_name, relationship, consent_scopes_json,
+                  status, created_at, updated_at, revoked_at
+           FROM patient_caregivers WHERE code = ? ORDER BY id DESC""",
         (code.upper(),),
     ).fetchall()
-    return [dict(r) for r in rows]
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["consent_scopes"] = _decode_caregiver_scopes(item.pop("consent_scopes_json", None))
+        result.append(item)
+    return result
+
+
+def _active_caregiver(conn: sqlite3.Connection, code: str, caregiver_uid: str) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM patient_caregivers WHERE caregiver_uid = ? AND code = ?",
+        ((caregiver_uid or "").strip().upper(), code.upper()),
+    ).fetchone()
+    if not row:
+        raise LookupError("Caregiver profile not found")
+    return row
+
+
+def update_caregiver_scopes(
+    conn: sqlite3.Connection,
+    code: str,
+    caregiver_uid: str,
+    consent_scopes: list[str],
+    actor: str,
+    region_code: str,
+) -> dict[str, Any]:
+    """Patient narrows or widens one profile's consented categories. Audit records both sets."""
+    row = _active_caregiver(conn, code, caregiver_uid)
+    if row["status"] != "active":
+        raise PermissionError("Only active caregiver profiles can be updated")
+    previous = _decode_caregiver_scopes(row["consent_scopes_json"])
+    scopes = _normalise_caregiver_scopes(consent_scopes)
+    ts = now_iso()
+    conn.execute(
+        "UPDATE patient_caregivers SET consent_scopes_json = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(scopes), ts, row["id"]),
+    )
+    append_audit(
+        conn,
+        actor=actor,
+        role="caregiver_admin",
+        action="caregiver_consent_updated",
+        resource_type="patient_caregiver",
+        resource_id=row["caregiver_uid"],
+        region_code=region_code,
+        detail={"code": code.upper(), "previous_scopes": previous, "consent_scopes": scopes},
+    )
+    return {"caregiver_uid": row["caregiver_uid"], "consent_scopes": scopes, "updated_at": ts}
+
+
+def revoke_caregiver_access(
+    conn: sqlite3.Connection,
+    code: str,
+    caregiver_uid: str,
+    actor: str,
+    region_code: str,
+) -> dict[str, Any]:
+    """Patient revokes a single caregiver profile without affecting the others."""
+    row = _active_caregiver(conn, code, caregiver_uid)
+    if row["status"] != "active":
+        return {"caregiver_uid": row["caregiver_uid"], "status": row["status"], "already_revoked": True}
+    ts = now_iso()
+    conn.execute(
+        "UPDATE patient_caregivers SET status = 'revoked', revoked_at = ?, updated_at = ? WHERE id = ?",
+        (ts, ts, row["id"]),
+    )
+    scopes = _decode_caregiver_scopes(row["consent_scopes_json"])
+    append_audit(
+        conn,
+        actor=actor,
+        role="caregiver_admin",
+        action="caregiver_access_revoked",
+        resource_type="patient_caregiver",
+        resource_id=row["caregiver_uid"],
+        region_code=region_code,
+        detail={"code": code.upper(), "consent_scopes": scopes},
+    )
+    return {"caregiver_uid": row["caregiver_uid"], "status": "revoked"}
 
 
 def revoke_caregivers_for_patient(conn: sqlite3.Connection, code: str) -> int:
+    ts = now_iso()
     cur = conn.execute(
-        "UPDATE patient_caregivers SET status = 'revoked', revoked_at = ? WHERE code = ? AND status = 'active'",
-        (now_iso(), code.upper()),
+        "UPDATE patient_caregivers SET status = 'revoked', revoked_at = ?, updated_at = ? WHERE code = ? AND status = 'active'",
+        (ts, ts, code.upper()),
     )
     return cur.rowcount
 
 
 def get_caregiver_digest(conn: sqlite3.Connection, raw_caregiver_code: str) -> dict[str, Any]:
-    """Return a strictly privacy-filtered adherence and urgent-alert digest for a family caregiver."""
+    """Return a privacy-filtered digest containing only the categories the patient shared."""
     digest = sha256_hex((raw_caregiver_code or "").strip())
     cg = conn.execute(
         "SELECT * FROM patient_caregivers WHERE token_digest = ? AND status = 'active'",
@@ -324,32 +436,49 @@ def get_caregiver_digest(conn: sqlite3.Connection, raw_caregiver_code: str) -> d
     if not consent:
         raise PermissionError("Patient consent is no longer active")
 
-    adh = adherence_metrics(conn, days=7)
-    pt_adh = next((p for p in adh.get("per_patient", []) if p.get("code") == code), None)
-    urgent_checkins = conn.execute(
-        "SELECT checkin_uid, urgency, emergency, status, created_at FROM patient_checkins WHERE code = ? AND status != 'reviewed' AND urgency IN ('urgent', 'high') ORDER BY id DESC LIMIT 5",
-        (code,),
-    ).fetchall()
-    open_med_disc = conn.execute(
-        "SELECT COUNT(*) AS c FROM med_discrepancies WHERE code = ? AND status = 'open'",
-        (code,),
-    ).fetchone()["c"]
-    latest_bp = conn.execute(
-        "SELECT value_num, observed_at, interpretation FROM observations WHERE code = ? AND loinc_code = '8480-6' ORDER BY observed_at DESC LIMIT 1",
-        (code,),
-    ).fetchone()
-
-    return {
+    scopes = _decode_caregiver_scopes(cg["consent_scopes_json"])
+    allowed = set(scopes)
+    result: dict[str, Any] = {
+        "caregiver_uid": cg["caregiver_uid"],
         "caregiver_name": cg["caregiver_name"],
         "relationship": cg["relationship"],
         "patient_code": code,
-        "adherence_7d_pct": pt_adh["adherence_pct"] if pt_adh else 0.0,
-        "high_alert_missed_7d": pt_adh["high_alert_missed"] if pt_adh else 0,
-        "open_medication_discrepancies": open_med_disc,
-        "urgent_open_checkins": [dict(r) for r in urgent_checkins],
-        "latest_systolic_bp": dict(latest_bp) if latest_bp else None,
-        "privacy_note": "Caregiver view shows adherence and urgent alert status only; clinical drafts and AI pre-reads are excluded.",
+        "consent_scopes": scopes,
     }
+
+    if "adherence" in allowed:
+        adh = adherence_metrics(conn, days=7)
+        pt_adh = next((p for p in adh.get("per_patient", []) if p.get("code") == code), None)
+        result["adherence_7d_pct"] = pt_adh["adherence_pct"] if pt_adh else 0.0
+        result["high_alert_missed_7d"] = pt_adh["high_alert_missed"] if pt_adh else 0
+
+    if "urgent_alerts" in allowed:
+        result["urgent_open_checkins"] = [
+            dict(r) for r in conn.execute(
+                "SELECT checkin_uid, urgency, emergency, status, created_at FROM patient_checkins "
+                "WHERE code = ? AND status != 'reviewed' AND urgency IN ('urgent', 'high') ORDER BY id DESC LIMIT 5",
+                (code,),
+            ).fetchall()
+        ]
+
+    if "medication_status" in allowed:
+        result["open_medication_discrepancies"] = conn.execute(
+            "SELECT COUNT(*) AS c FROM med_discrepancies WHERE code = ? AND status = 'open'",
+            (code,),
+        ).fetchone()["c"]
+
+    if "urgent_readings" in allowed:
+        latest_bp = conn.execute(
+            "SELECT value_num, observed_at, interpretation FROM observations "
+            "WHERE code = ? AND loinc_code = '8480-6' ORDER BY observed_at DESC LIMIT 1",
+            (code,),
+        ).fetchone()
+        result["latest_systolic_bp"] = dict(latest_bp) if latest_bp else None
+
+    result["privacy_note"] = (
+        "Caregiver view shows only the categories the patient shared; clinical drafts and AI pre-reads are excluded."
+    )
+    return result
 
 
 def get_teleconsult_credits(conn: sqlite3.Connection, code: str) -> int:

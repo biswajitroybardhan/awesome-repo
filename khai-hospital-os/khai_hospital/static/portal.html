@@ -284,15 +284,32 @@
 
         <article class="card" id="portal-caregiver-card">
           <h2 data-i18n="ui_family_caregiver_circle">Family Caregiver Circle</h2>
-          <p class="small-txt muted">Authorize a family member to see missed-dose and urgent-reading alerts (no draft notes).</p>
-          <form id="portal-caregiver-form" class="row-form">
-            <input id="pcg-name" type="text" placeholder="Caregiver name" required>
-            <select id="pcg-rel">
-              <option data-i18n="ui_spouse" value="Spouse">Spouse</option>
-              <option data-i18n="ui_adult_child" value="Child">Adult Child</option>
-              <option data-i18n="ui_parent" value="Parent">Parent</option>
-              <option data-i18n="ui_caregiver" value="Caregiver">Caregiver</option>
-            </select>
+          <p class="small-txt muted" data-i18n="ui_caregiver_circle_intro">Authorize family members to see only the categories you share. Clinical drafts and AI pre-reads are never included.</p>
+          <form id="portal-caregiver-form" class="stack small-gap">
+            <div class="row-2">
+              <label>
+                <span data-i18n="ui_caregiver_name">Caregiver name</span>
+                <input id="pcg-name" type="text" placeholder="Caregiver name" required>
+              </label>
+              <label>
+                <span data-i18n="ui_relationship">Relationship</span>
+                <select id="pcg-rel">
+                  <option data-i18n="ui_spouse" value="Spouse">Spouse</option>
+                  <option data-i18n="ui_adult_child" value="Child">Adult Child</option>
+                  <option data-i18n="ui_parent" value="Parent">Parent</option>
+                  <option data-i18n="ui_caregiver" value="Caregiver">Caregiver</option>
+                </select>
+              </label>
+            </div>
+            <fieldset class="portal-fieldset">
+              <legend data-i18n="ui_share_only">Share only</legend>
+              <div class="portal-check-grid">
+                <label class="portal-check-item"><input id="pcg-scope-adherence" class="portal-checkbox" type="checkbox" data-cg-scope value="adherence" checked><span data-i18n="ui_scope_adherence">Missed-dose adherence</span></label>
+                <label class="portal-check-item"><input id="pcg-scope-urgent_alerts" class="portal-checkbox" type="checkbox" data-cg-scope value="urgent_alerts" checked><span data-i18n="ui_scope_urgent_alerts">Urgent check-in alerts</span></label>
+                <label class="portal-check-item"><input id="pcg-scope-urgent_readings" class="portal-checkbox" type="checkbox" data-cg-scope value="urgent_readings" checked><span data-i18n="ui_scope_urgent_readings">Urgent home readings</span></label>
+                <label class="portal-check-item"><input id="pcg-scope-medication_status" class="portal-checkbox" type="checkbox" data-cg-scope value="medication_status" checked><span data-i18n="ui_scope_medication_status">Medication discrepancy status</span></label>
+              </div>
+            </fieldset>
             <button data-i18n="ui_invite_caregiver" class="btn primary small" type="submit">Invite Caregiver</button>
           </form>
           <div id="portal-cg-invite-result" class="callout hidden mt-8"></div>

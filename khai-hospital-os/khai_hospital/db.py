@@ -535,10 +535,12 @@ CREATE TABLE IF NOT EXISTS patient_caregivers (
     code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
     caregiver_name TEXT NOT NULL,
     relationship TEXT NOT NULL DEFAULT 'Family',
+    consent_scopes_json TEXT NOT NULL DEFAULT '[]',
     token_digest TEXT NOT NULL UNIQUE,
     status TEXT NOT NULL DEFAULT 'active',
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    updated_at TEXT,
     revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_caregivers_code ON patient_caregivers(code, status);
@@ -865,4 +867,7 @@ def init_db(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "med_orders", "drug_id", "drug_id TEXT")
     _ensure_column(conn, "med_orders", "drug_system", "drug_system TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "med_orders", "drug_code", "drug_code TEXT NOT NULL DEFAULT ''")
+    # Caregiver multi-profile consent scopes (additive for existing installations)
+    _ensure_column(conn, "patient_caregivers", "consent_scopes_json", "TEXT NOT NULL DEFAULT '[]'")
+    _ensure_column(conn, "patient_caregivers", "updated_at", "TEXT")
     conn.commit()

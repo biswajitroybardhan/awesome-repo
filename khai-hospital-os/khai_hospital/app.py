@@ -92,7 +92,9 @@ from .patient_tools import (
     issue_caregiver_invite,
     list_caregivers,
     record_portal_vitals,
+    revoke_caregiver_access,
     revoke_caregivers_for_patient,
+    update_caregiver_scopes,
     verify_dispense_qr_for_patient,
 )
 from .clinical_toolkit import (
@@ -864,6 +866,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 code=g.portal["code"],
                 caregiver_name=body.get("caregiver_name") or "",
                 relationship=body.get("relationship") or "Family",
+                consent_scopes=body.get("consent_scopes"),
                 actor=f"patient:{g.portal['code']}",
                 region_code=active_region_code(g.db),
             )
@@ -873,6 +876,46 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             return jsonify({"error": "consent_required", "message": str(exc)}), 403
         g.db.commit()
         return jsonify(res), 201
+
+    @app.post("/api/portal/caregivers/<caregiver_uid>/scopes")
+    @require_portal_session
+    def portal_update_caregiver_scopes(caregiver_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            res = update_caregiver_scopes(
+                g.db,
+                code=g.portal["code"],
+                caregiver_uid=caregiver_uid,
+                consent_scopes=body.get("consent_scopes"),
+                actor=f"patient:{g.portal['code']}",
+                region_code=active_region_code(g.db),
+            )
+        except LookupError as exc:
+            return jsonify({"error": "not_found", "message": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"error": "bad_request", "message": str(exc)}), 400
+        except PermissionError as exc:
+            return jsonify({"error": "forbidden", "message": str(exc)}), 403
+        g.db.commit()
+        return jsonify(res)
+
+    @app.post("/api/portal/caregivers/<caregiver_uid>/revoke")
+    @require_portal_session
+    def portal_revoke_caregiver(caregiver_uid: str):
+        try:
+            res = revoke_caregiver_access(
+                g.db,
+                code=g.portal["code"],
+                caregiver_uid=caregiver_uid,
+                actor=f"patient:{g.portal['code']}",
+                region_code=active_region_code(g.db),
+            )
+        except LookupError as exc:
+            return jsonify({"error": "not_found", "message": str(exc)}), 404
+        except PermissionError as exc:
+            return jsonify({"error": "forbidden", "message": str(exc)}), 403
+        g.db.commit()
+        return jsonify(res)
 
     @app.get("/api/caregiver/summary")
     def caregiver_summary():

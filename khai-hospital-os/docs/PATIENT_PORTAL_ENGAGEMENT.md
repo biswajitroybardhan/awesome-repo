@@ -176,6 +176,51 @@ Important status codes: `401` invalid session/credentials, `402 entitlement_requ
 
 All joins are by the patient `code`; there is no cross-patient read path.
 
+`patient_caregivers` stores one row per caregiver profile: name, relationship, token digest,
+status, `consent_scopes_json`, and creation/update/revocation timestamps. Each profile is
+independently scoped, editable, and revocable.
+
+---
+
+## 5b. Caregiver multi-profile MVP
+
+Household care is rarely one person: a spouse, an adult child, and a paid caregiver may each
+play a different role. This MVP supports several caregiver profiles under one patient invite,
+with the patient choosing exactly what each profile may see. It is an original, conservative
+implementation of that household insight — no third-party branding or content is used.
+
+**Consent scopes (server allowlist):** `adherence`, `urgent_alerts`, `urgent_readings`,
+`medication_status`. New invites default to all four for backwards compatibility; the patient
+can narrow or widen them later. Unknown or inactive categories are rejected with HTTP 400.
+Existing caregiver rows from before the migration get an empty scope set and therefore a
+digest with no categories (fail-closed); the patient can grant scopes explicitly via
+**Manage consent**.
+
+| Scope | Caregiver digest fields |
+|---|---|
+| `adherence` | 7-day adherence percentage, high-alert missed doses |
+| `urgent_alerts` | Open urgent/high symptom check-ins |
+| `urgent_readings` | Latest systolic BP observation |
+| `medication_status` | Open medication discrepancy count |
+
+**Consent gates:** a digest requires both an active patient `consents` row and an active
+caregiver profile. Revoking patient consent revokes every profile; the patient can also revoke
+one profile without affecting the others. Scope changes, invites, and revocations are written
+to the hash-chained audit log (`caregiver_invite_issued`, `caregiver_consent_updated`,
+`caregiver_access_revoked`) with the patient actor and prior/new scope sets.
+
+**API (patient portal JWT only):**
+
+- `GET /api/portal/caregivers` — profiles with `consent_scopes` and status.
+- `POST /api/portal/caregivers` — invite with optional `consent_scopes`; returns one-time access code.
+- `POST /api/portal/caregivers/<uid>/scopes` — update one profile's scopes.
+- `POST /api/portal/caregivers/<uid>/revoke` — revoke one profile.
+- `GET /api/caregiver/summary` — read-only digest with the caregiver's one-time code.
+
+The portal UI provides a consent checkbox set on invite and per-profile **Manage consent** /
+**Revoke access** controls. Clinical drafts, AI pre-reads, free-text notes, and the full record
+are never included in a caregiver digest.
+
 ---
 
 ## 6. Commercial packaging
@@ -253,8 +298,8 @@ with the seeded demo invite before the billing test switches plans.
 ## 10. Known limits
 
 - The portal is web-only; no native mobile app or push notification is included.
-- There is no caregiver proxy identity yet. A caregiver must use the patient's invite or
-  staff must issue a separate process.
+- Caregiver profiles are digest-only; there is no caregiver proxy login into the patient
+  portal and no bidirectional messaging. Caregivers see only the categories the patient shares.
 - Education content is a small reference library, not a validated patient-education
   catalogue. Local clinical governance must approve any expansion.
 - The failed-login lockout is per invite, not per IP or per patient, and relies on SQLite.

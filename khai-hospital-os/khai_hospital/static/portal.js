@@ -86,6 +86,14 @@
     ["other", "Other symptom"],
   ];
 
+  const CAREGIVER_SCOPES = ["adherence", "urgent_alerts", "urgent_readings", "medication_status"];
+  const CAREGIVER_SCOPE_FALLBACKS = {
+    adherence: "Missed-dose adherence",
+    urgent_alerts: "Urgent check-in alerts",
+    urgent_readings: "Urgent home readings",
+    medication_status: "Medication discrepancy status",
+  };
+
   const $ = (id) => document.getElementById(id);
 
   function el(tag, className, text) {
@@ -488,6 +496,14 @@
     }
   }
 
+  function caregiverScopeLabel(scope) {
+    return tr("ui_scope_" + scope, CAREGIVER_SCOPE_FALLBACKS[scope] || scope);
+  }
+
+  function selectedCaregiverScopes(root, selector) {
+    return Array.from(root.querySelectorAll(selector)).filter((node) => node.checked).map((node) => node.value);
+  }
+
   async function loadCaregivers() {
     const box = $("portal-caregivers-list");
     if (!box) return;
@@ -500,6 +516,42 @@
         row.appendChild(el("strong", "", cg.caregiver_name + " (" + cg.relationship + ")"));
         row.appendChild(badge(cg.status, cg.status === "active" ? "ok" : "muted"));
         item.appendChild(row);
+
+        const scopes = Array.isArray(cg.consent_scopes) ? cg.consent_scopes : [];
+        const shared = scopes.length ? scopes.map(caregiverScopeLabel).join(" · ") : tr("ui_none", "None");
+        item.appendChild(el("div", "small-txt muted", tr("ui_shared", "Shared: ") + shared));
+
+        if (cg.status === "active") {
+          const details = document.createElement("details");
+          details.appendChild(el("summary", "small-txt", tr("ui_manage_consent", "Manage consent")));
+          const form = document.createElement("form");
+          form.className = "stack small-gap mt-8";
+          form.setAttribute("data-cg-uid", cg.caregiver_uid);
+          const grid = el("div", "portal-check-grid");
+          CAREGIVER_SCOPES.forEach((scope) => {
+            const label = el("label", "portal-check-item");
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.className = "portal-checkbox";
+            checkbox.value = scope;
+            checkbox.setAttribute("data-cg-edit-scope", scope);
+            checkbox.checked = scopes.includes(scope);
+            label.appendChild(checkbox);
+            label.appendChild(el("span", "", caregiverScopeLabel(scope)));
+            grid.appendChild(label);
+          });
+          form.appendChild(grid);
+          const save = el("button", "btn small primary", tr("ui_save_consent", "Save consent"));
+          save.type = "submit";
+          form.appendChild(save);
+          details.appendChild(form);
+          item.appendChild(details);
+
+          const revoke = el("button", "btn small", tr("ui_revoke_caregiver", "Revoke access"));
+          revoke.type = "button";
+          revoke.setAttribute("data-cg-revoke", cg.caregiver_uid);
+          item.appendChild(revoke);
+        }
         box.appendChild(item);
       });
     } catch (_e) {
@@ -664,6 +716,7 @@
           /* Storage can be unavailable in private browsing; keep the in-memory locale. */
         }
         applyPortalI18n();
+        if (state.token) loadCaregivers();
       });
     }
     try {
@@ -735,17 +788,59 @@
       cgForm.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         try {
+          const scopes = selectedCaregiverScopes(cgForm, "[data-cg-scope]:checked");
           const res = await api("/api/portal/caregivers", {
             method: "POST",
             body: JSON.stringify({
               caregiver_name: $("pcg-name").value.trim(),
               relationship: $("pcg-rel").value,
+              consent_scopes: scopes,
             }),
           });
           const out = $("portal-cg-invite-result");
-          out.textContent = "Caregiver code (share once): " + res.caregiver_code;
+          out.textContent = tr("ui_caregiver_code_share_once", "Caregiver code (share once): ") + res.caregiver_code;
           show(out, true);
           $("pcg-name").value = "";
+          cgForm.querySelectorAll("[data-cg-scope]").forEach((input) => { input.checked = true; });
+          await loadCaregivers();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
+
+    const cgList = $("portal-caregivers-list");
+    if (cgList) {
+      cgList.addEventListener("submit", async (ev) => {
+        const form = ev.target.closest("form[data-cg-uid]");
+        if (!form) return;
+        ev.preventDefault();
+        try {
+          await api("/api/portal/caregivers/" + encodeURIComponent(form.getAttribute("data-cg-uid")) + "/scopes", {
+            method: "POST",
+            body: JSON.stringify({ consent_scopes: selectedCaregiverScopes(form, "[data-cg-edit-scope]:checked") }),
+          });
+          const out = $("portal-cg-invite-result");
+          if (out) {
+            out.textContent = tr("ui_consent_updated", "Consent updated. The caregiver digest now reflects your choices.");
+            show(out, true);
+          }
+          await loadCaregivers();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+      cgList.addEventListener("click", async (ev) => {
+        const btn = ev.target.closest("[data-cg-revoke]");
+        if (!btn) return;
+        if (!window.confirm(tr("ui_confirm_revoke_caregiver", "Revoke this caregiver's access? They will lose digest access immediately."))) return;
+        try {
+          await api("/api/portal/caregivers/" + encodeURIComponent(btn.getAttribute("data-cg-revoke")) + "/revoke", { method: "POST" });
+          const out = $("portal-cg-invite-result");
+          if (out) {
+            out.textContent = tr("ui_caregiver_access_revoked", "Caregiver access revoked.");
+            show(out, true);
+          }
           await loadCaregivers();
         } catch (err) {
           toast(err.message, true);

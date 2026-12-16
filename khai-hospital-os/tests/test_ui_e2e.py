@@ -242,6 +242,7 @@ class HospitalUIE2ETest(unittest.TestCase):
             portal.on("pageerror", lambda err: errors.append(f"portal pageerror: {err}"))
             portal.on("console", lambda msg: errors.append(f"portal console.{msg.type}: {msg.text}") if msg.type == "error" else None)
             portal.on("response", lambda res: failed_requests.append(f"{res.status} {res.url}") if res.status >= 400 else None)
+            portal.on("dialog", lambda dialog: dialog.accept())
             portal.goto(f"http://127.0.0.1:{self.port}/portal", wait_until="networkidle")
             portal.wait_for_selector("#portal-demo:not(.hidden)")
             portal.click("#portal-demo-fill")
@@ -285,9 +286,29 @@ class HospitalUIE2ETest(unittest.TestCase):
             portal.click("#portal-vitals-form button[type='submit']")
             portal.wait_for_selector("#portal-vitals-result:not(.hidden)")
             portal.fill("#pcg-name", "Mei Lin")
+            portal.uncheck("#pcg-scope-urgent_readings")
             portal.click("#portal-caregiver-form button[type='submit']")
             portal.wait_for_selector("#portal-cg-invite-result:not(.hidden)")
             self.assertIn("khai-cg-", portal.inner_text("#portal-cg-invite-result"))
+            self.assertGreaterEqual(portal.locator("#portal-caregivers-list .item-box").count(), 1)
+            self.assertIn("Missed-dose adherence", portal.inner_text("#portal-caregivers-list"))
+
+            # A second profile can be invited with narrower consent.
+            portal.fill("#pcg-name", "Arjun Menon")
+            portal.uncheck("#pcg-scope-urgent_alerts")
+            portal.uncheck("#pcg-scope-urgent_readings")
+            portal.uncheck("#pcg-scope-medication_status")
+            portal.click("#portal-caregiver-form button[type='submit']")
+            portal.wait_for_function("() => document.querySelectorAll('#portal-caregivers-list .item-box').length >= 2")
+
+            # Per-profile consent editing and revocation stay within the patient session.
+            details = portal.locator("#portal-caregivers-list details").first
+            details.evaluate("(e) => { e.open = true; }")
+            details.locator("input[data-cg-edit-scope='medication_status']").uncheck()
+            details.locator("button[type='submit']").click()
+            portal.wait_for_function("() => document.getElementById('portal-cg-invite-result').textContent.includes('Consent updated')")
+            portal.locator("#portal-caregivers-list button[data-cg-revoke]").first.click()
+            portal.wait_for_function("() => document.querySelectorAll('#portal-caregivers-list .badge.muted').length >= 1")
 
             portal.click("#portal-signout")
             portal.wait_for_selector("#portal-login-view:not(.hidden)")
