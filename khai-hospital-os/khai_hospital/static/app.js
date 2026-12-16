@@ -79,6 +79,12 @@
       const v = t(key, el.textContent);
       if (v != null && v !== '') el.textContent = v;
     });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+      const key = el.getAttribute('data-i18n-aria');
+      if (!key) return;
+      const v = t(key, el.getAttribute('aria-label'));
+      if (v != null && v !== '') el.setAttribute('aria-label', v);
+    });
     if ($('ui-brand') && s.brand) $('ui-brand').textContent = s.brand;
     if ($('ui-tagline') && s.tagline) $('ui-tagline').textContent = s.tagline;
     const set = (id, key, fb) => { const el = $(id); if (el) el.textContent = t(key, fb != null ? fb : el.textContent); };

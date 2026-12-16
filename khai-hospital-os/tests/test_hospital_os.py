@@ -90,6 +90,25 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r3.status_code, 200)
         self.assertIn("khai_patients_total", r3.get_data(as_text=True))
 
+    def test_i18n_baseline_and_portal_meta(self):
+        # The patient portal consumes the same locale bundles as the command center.
+        meta = self.client.get("/api/meta").get_json()
+        portal_meta = self.client.get("/api/portal/meta").get_json()
+        self.assertEqual(portal_meta["i18n"], meta["i18n"])
+        required = {
+            "ui_hospital_command_center",
+            "ui_your_medicines",
+            "portal_safety",
+            "sym_chest_pain",
+            "aria_interface_language",
+        }
+        for code, bundle in meta["i18n"].items():
+            self.assertTrue(required.issubset(bundle["strings"]), code)
+            self.assertEqual(bundle["code"], code)
+        self.assertEqual(meta["i18n"]["ar"]["dir"], "rtl")
+        self.assertFalse(meta["i18n"]["ar"]["reviewed"])
+        self.assertTrue(meta["i18n"]["en"]["reviewed"])
+
     def test_rbac_enforcement_and_audit_chain(self):
         # Unauthenticated rejected
         self.assertEqual(self.client.get("/api/dashboard").status_code, 401)

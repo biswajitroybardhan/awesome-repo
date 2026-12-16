@@ -18,17 +18,17 @@
     </div>
     <div class="topbar-controls">
       <label class="ctrl-label">
-        <span>Region</span>
-        <select id="region-select" aria-label="Hospital Region Profile"></select>
+        <span data-i18n="ui_region">Region</span>
+        <select id="region-select" data-i18n-aria="aria_hospital_region_profile" aria-label="Hospital Region Profile"></select>
       </label>
       <label class="ctrl-label">
-        <span>Language</span>
-        <select id="lang-select" aria-label="Interface Language"></select>
+        <span data-i18n="ui_language">Language</span>
+        <select id="lang-select" data-i18n-aria="aria_interface_language" aria-label="Interface Language"></select>
       </label>
       <span id="lang-review-badge" class="badge muted">Reviewed</span>
       <div id="user-pill" class="user-pill hidden">
         <span id="user-display"></span>
-        <button type="button" id="btn-logout" class="btn ghost small">Sign Out</button>
+        <button data-i18n="ui_sign_out" type="button" id="btn-logout" class="btn ghost small">Sign Out</button>
       </div>
     </div>
   </header>
@@ -42,13 +42,13 @@
     <section class="card storefront-panel" id="public-storefront">
       <div class="section-head">
         <div>
-          <h1>KHAI Plans — Ready for Consumers, Families &amp; Hospitals</h1>
-          <p class="muted">Offline-first chronic care, medication loop &amp; clinician briefs. Zero ads, zero data resale.</p>
+          <h1 data-i18n="store_headline">KHAI Plans — Ready for Consumers, Families &amp; Hospitals</h1>
+          <p class="muted" data-i18n="store_subtitle">Offline-first chronic care, medication loop &amp; clinician briefs. Zero ads, zero data resale.</p>
         </div>
         <div class="actions-row">
-          <button type="button" class="btn primary small" id="store-aud-consumer">Consumers &amp; Families</button>
-          <button type="button" class="btn ghost small" id="store-aud-hospital">Clinics &amp; Hospitals</button>
-          <select id="store-region-select" aria-label="Store Currency">
+          <button data-i18n="ui_consumers_families" type="button" class="btn primary small" id="store-aud-consumer">Consumers &amp; Families</button>
+          <button data-i18n="ui_clinics_hospitals" type="button" class="btn ghost small" id="store-aud-hospital">Clinics &amp; Hospitals</button>
+          <select id="store-region-select" data-i18n-aria="aria_store_currency" aria-label="Store Currency">
             <option value="SG">SG · SGD (S$)</option>
             <option value="IN">IN · INR (₹)</option>
             <option value="AU">AU · AUD (A$)</option>
@@ -56,7 +56,7 @@
             <option value="EU">EU · EUR (€)</option>
             <option value="US">US · USD ($)</option>
           </select>
-          <select id="store-cycle-select" aria-label="Store Billing Cycle">
+          <select id="store-cycle-select" data-i18n-aria="aria_store_billing_cycle" aria-label="Store Billing Cycle">
             <option value="monthly">Monthly</option>
             <option value="annual">Annual (15% off)</option>
           </select>
@@ -69,7 +69,7 @@
       <section id="store-checkout-box" class="callout hidden mt-16">
         <div class="item-head">
           <h3 id="checkout-plan-title" class="m-0">Complete Purchase</h3>
-          <button type="button" class="btn ghost small" id="btn-close-checkout">Close</button>
+          <button data-i18n="ui_close" type="button" class="btn ghost small" id="btn-close-checkout">Close</button>
         </div>
         <p class="small-txt muted" id="checkout-price-summary"></p>
         <form id="store-checkout-form" class="stack small-gap">
@@ -92,10 +92,10 @@
           <div id="co-addons-list" class="list-stack"></div>
           <label class="co-terms-label">
             <input type="checkbox" id="co-terms" class="co-terms-input" required>
-            <span class="small-txt">I accept the Terms, 14-day Refund Policy, Privacy Pledge (zero PHI resale), and understand KHAI is not a medical device.</span>
+            <span class="small-txt" data-i18n="checkout_terms">I accept the Terms, 14-day Refund Policy, Privacy Pledge (zero PHI resale), and understand KHAI is not a medical device.</span>
           </label>
           <div class="actions-row">
-            <button type="submit" class="btn primary small" id="btn-submit-checkout">Proceed to Checkout</button>
+            <button data-i18n="ui_proceed_to_checkout" type="submit" class="btn primary small" id="btn-submit-checkout">Proceed to Checkout</button>
           </div>
         </form>
         <div id="checkout-error" class="alert error hidden"></div>
@@ -120,11 +120,11 @@
       <div class="role-quick-picks">
         <div class="muted small-txt" data-i18n="quick_roles_hint">Quick Role Switch (Synthetic Reference Accounts):</div>
         <div class="chip-row">
-          <button type="button" class="chip role-pick" data-user="dr.chen">Clinician (dr.chen)</button>
-          <button type="button" class="chip role-pick" data-user="coord.lin">Coordinator (coord.lin)</button>
-          <button type="button" class="chip role-pick" data-user="pharm.tan">Pharmacist (pharm.tan)</button>
-          <button type="button" class="chip role-pick" data-user="rad.kumar">Radiologist/MDT (rad.kumar)</button>
-          <button type="button" class="chip role-pick" data-user="admin">Admin (admin)</button>
+          <button data-i18n="ui_clinician_dr_chen" type="button" class="chip role-pick" data-user="dr.chen">Clinician (dr.chen)</button>
+          <button data-i18n="ui_coordinator_coord_lin" type="button" class="chip role-pick" data-user="coord.lin">Coordinator (coord.lin)</button>
+          <button data-i18n="ui_pharmacist_pharm_tan" type="button" class="chip role-pick" data-user="pharm.tan">Pharmacist (pharm.tan)</button>
+          <button data-i18n="ui_radiologist_mdt_rad_kumar" type="button" class="chip role-pick" data-user="rad.kumar">Radiologist/MDT (rad.kumar)</button>
+          <button data-i18n="ui_admin_admin" type="button" class="chip role-pick" data-user="admin">Admin (admin)</button>
         </div>
       </div>
       <div id="login-error" class="alert error hidden"></div>
@@ -133,18 +133,18 @@
 
   <!-- Main Authenticated Workspace -->
   <div id="app-shell" class="app-shell hidden">
-    <nav class="tabbar" aria-label="Workspace Sections">
-      <button type="button" class="tab active" data-tab="command" id="nav-command">Command Center</button>
-      <button type="button" class="tab" data-tab="patients" id="nav-patients">Patients &amp; One-Pager</button>
-      <button type="button" class="tab" data-tab="flow" id="nav-flow">Bed Board &amp; Flow</button>
-      <button type="button" class="tab" data-tab="meds" id="nav-meds">Closed-Loop Meds</button>
-      <button type="button" class="tab" data-tab="mdt" id="nav-mdt">Imaging &amp; MDT</button>
-      <button type="button" class="tab" data-tab="toolkit" id="nav-toolkit">Bedside Toolkit</button>
-      <button type="button" class="tab" data-tab="interop" id="nav-interop">HL7 / FHIR / Sync</button>
-      <button type="button" class="tab" data-tab="gov" id="nav-gov">Internet-Hospital &amp; Governance</button>
-      <button type="button" class="tab" data-tab="portal" id="nav-portal">Patient Portal</button>
-      <button type="button" class="tab" data-tab="billing" id="nav-billing">Plans &amp; Licensing</button>
-          <button type="button" class="tab" data-tab="stakeholders" id="nav-stakeholders">Stakeholders &amp; MR Hub</button>
+    <nav class="tabbar" data-i18n-aria="aria_workspace_sections" aria-label="Workspace Sections">
+      <button data-i18n="ui_command_center" type="button" class="tab active" data-tab="command" id="nav-command">Command Center</button>
+      <button data-i18n="ui_patients_one_pager" type="button" class="tab" data-tab="patients" id="nav-patients">Patients &amp; One-Pager</button>
+      <button data-i18n="ui_bed_board_flow" type="button" class="tab" data-tab="flow" id="nav-flow">Bed Board &amp; Flow</button>
+      <button data-i18n="ui_closed_loop_meds" type="button" class="tab" data-tab="meds" id="nav-meds">Closed-Loop Meds</button>
+      <button data-i18n="ui_imaging_mdt" type="button" class="tab" data-tab="mdt" id="nav-mdt">Imaging &amp; MDT</button>
+      <button data-i18n="ui_bedside_toolkit" type="button" class="tab" data-tab="toolkit" id="nav-toolkit">Bedside Toolkit</button>
+      <button data-i18n="ui_hl7_fhir_sync" type="button" class="tab" data-tab="interop" id="nav-interop">HL7 / FHIR / Sync</button>
+      <button data-i18n="ui_internet_hospital_governance" type="button" class="tab" data-tab="gov" id="nav-gov">Internet-Hospital &amp; Governance</button>
+      <button data-i18n="ui_patient_portal" type="button" class="tab" data-tab="portal" id="nav-portal">Patient Portal</button>
+      <button data-i18n="ui_plans_licensing" type="button" class="tab" data-tab="billing" id="nav-billing">Plans &amp; Licensing</button>
+          <button data-i18n="ui_stakeholders_mr_hub" type="button" class="tab" data-tab="stakeholders" id="nav-stakeholders">Stakeholders &amp; MR Hub</button>
     </nav>
 
     <main class="container">
@@ -154,19 +154,19 @@
       <section id="tab-command" class="tab-panel active">
         <div class="section-head">
           <div>
-            <h2>Hospital Command Center</h2>
+            <h2 data-i18n="ui_hospital_command_center">Hospital Command Center</h2>
             <p class="muted" id="region-summary-line"></p>
           </div>
           <div class="actions-row">
-            <button type="button" class="btn primary" id="btn-run-sweep">Run Multi-Agent Sweep</button>
-            <button type="button" class="btn ghost" id="btn-refresh-dash">Refresh</button>
+            <button data-i18n="ui_run_multi_agent_sweep" type="button" class="btn primary" id="btn-run-sweep">Run Multi-Agent Sweep</button>
+            <button data-i18n="ui_refresh" type="button" class="btn ghost" id="btn-refresh-dash">Refresh</button>
           </div>
         </div>
 
         <div class="kpi-grid" id="kpi-grid"></div>
         <section class="card mb-16">
           <div class="item-head">
-            <h3>90-Day Pilot Outcome &amp; Resource Allocation Model</h3>
+            <h3 data-i18n="ui_90_day_pilot_outcome_resource_allocation_model">90-Day Pilot Outcome &amp; Resource Allocation Model</h3>
             <span class="badge ok">Live Evaluation &amp; Queue Telemetry</span>
           </div>
           <div id="pilot-kpi-strip" class="small-txt mt-8">Loading pilot metrics...</div>
@@ -175,11 +175,11 @@
 
         <div class="split-2">
           <section class="card">
-            <h3>Ageing Clinical &amp; Operational Review Queue</h3>
+            <h3 data-i18n="ui_ageing_clinical_operational_review_queue">Ageing Clinical &amp; Operational Review Queue</h3>
             <div id="tasks-list" class="list-stack"></div>
           </section>
           <section class="card">
-            <h3>Multi-Agent Proposals (Evidence + Human Sign-Off)</h3>
+            <h3 data-i18n="ui_multi_agent_proposals_evidence_human_sign_off">Multi-Agent Proposals (Evidence + Human Sign-Off)</h3>
             <div id="proposals-list" class="list-stack"></div>
           </section>
         </div>
@@ -189,10 +189,10 @@
       <section id="tab-patients" class="tab-panel">
         <div class="split-sidebar">
           <aside class="card">
-            <h3>Hospital Cohort</h3>
+            <h3 data-i18n="ui_hospital_cohort">Hospital Cohort</h3>
             <div id="patient-list" class="list-stack"></div>
             <hr>
-            <h4>Register Patient / Participant</h4>
+            <h4 data-i18n="ui_register_patient_participant">Register Patient / Participant</h4>
             <form id="new-patient-form" class="stack small-gap">
               <input type="text" id="np-code" placeholder="Code (e.g. EU05)" required>
               <select id="np-age">
@@ -203,7 +203,7 @@
                 <option value="70_plus">70+</option>
               </select>
               <input type="text" id="np-ward" placeholder="Ward / Clinic" value="Outpatient Chronic Care">
-              <button type="submit" class="btn primary small">Register</button>
+              <button data-i18n="ui_register" type="submit" class="btn primary small">Register</button>
             </form>
           </aside>
 
@@ -214,8 +214,8 @@
                 <p class="muted" id="pd-meta"></p>
               </div>
               <div class="actions-row">
-                <button type="button" class="btn primary small" id="btn-download-pdf">Download 1-Page Clinician PDF</button>
-                <button type="button" class="btn ghost small" id="btn-export-fhir">Export FHIR R4 $everything</button>
+                <button data-i18n="ui_download_1_page_clinician_pdf" type="button" class="btn primary small" id="btn-download-pdf">Download 1-Page Clinician PDF</button>
+                <button data-i18n="ui_export_fhir_r4_everything" type="button" class="btn ghost small" id="btn-export-fhir">Export FHIR R4 $everything</button>
               </div>
             </div>
             <div id="pd-content"></div>
@@ -227,24 +227,24 @@
       <section id="tab-flow" class="tab-panel">
         <div class="section-head">
           <div>
-            <h2>Bed Board &amp; Patient Flow</h2>
+            <h2 data-i18n="ui_bed_board_patient_flow">Bed Board &amp; Patient Flow</h2>
             <p class="muted" id="flow-summary-line">Loading capacity snapshot...</p>
           </div>
           <div class="actions-row">
-            <button type="button" class="btn ghost" id="btn-flow-refresh">Refresh</button>
-            <button type="button" class="btn primary" id="btn-flow-escalate">Run Capacity Escalation</button>
+            <button data-i18n="ui_refresh" type="button" class="btn ghost" id="btn-flow-refresh">Refresh</button>
+            <button data-i18n="ui_run_capacity_escalation" type="button" class="btn primary" id="btn-flow-escalate">Run Capacity Escalation</button>
           </div>
         </div>
 
         <div class="kpi-grid" id="flow-kpi-grid"></div>
 
         <section class="card mb-16">
-          <h3>Assign a Patient to a Bed</h3>
+          <h3 data-i18n="ui_assign_a_patient_to_a_bed">Assign a Patient to a Bed</h3>
           <form id="flow-assign-form" class="row-form">
             <select id="flow-bed-select" required></select>
             <select id="flow-patient-select" required></select>
-            <input type="date" id="flow-discharge-date" aria-label="Expected discharge date">
-            <button type="submit" class="btn primary small">Assign Bed</button>
+            <input type="date" id="flow-discharge-date" data-i18n-aria="aria_expected_discharge_date" aria-label="Expected discharge date">
+            <button data-i18n="ui_assign_bed" type="submit" class="btn primary small">Assign Bed</button>
           </form>
           <p class="muted small-txt m-0">Assignments, discharges, and releases are audited. Transferring a patient automatically releases their previous bed for cleaning.</p>
         </section>
@@ -255,7 +255,7 @@
       <!-- TAB 4: CLOSED-LOOP MEDICATION -->
       <section id="tab-meds" class="tab-panel">
         <div class="card loop-banner">
-          <strong>5-Checkpoint Closed Loop:</strong>
+          <strong data-i18n="ui_5_checkpoint_closed_loop">5-Checkpoint Closed Loop:</strong>
           <span>1. Signed MedicationRequest</span> &rarr;
           <span>2. Pharmacy MedicationDispense + QR</span> &rarr;
           <span>3. Handover Confirmation</span> &rarr;
@@ -265,13 +265,13 @@
 
         <section class="card mb-16">
           <div class="item-head">
-            <h3>Right Medicine · Right Dose · Right Timing</h3>
+            <h3 data-i18n="ui_right_medicine_right_dose_right_timing">Right Medicine · Right Dose · Right Timing</h3>
             <span class="badge muted" id="adherence-window">Last 7 days</span>
           </div>
           <div class="kpi-grid mt-8" id="adherence-kpi-grid"></div>
           <div class="actions-row mt-8">
-            <button type="button" class="btn primary small" id="btn-adherence-sweep">Generate Schedule &amp; Escalate Missed Doses</button>
-            <button type="button" class="btn ghost small" id="btn-adherence-refresh">Refresh Doses</button>
+            <button data-i18n="ui_generate_schedule_escalate_missed_doses" type="button" class="btn primary small" id="btn-adherence-sweep">Generate Schedule &amp; Escalate Missed Doses</button>
+            <button data-i18n="ui_refresh_doses" type="button" class="btn ghost small" id="btn-adherence-refresh">Refresh Doses</button>
           </div>
           <p class="small-txt muted mt-6">
             Confirmation records what a patient, caregiver, or staff member reports. Missed-dose and food-timing
@@ -281,11 +281,11 @@
 
         <div class="split-2">
           <section class="card">
-            <h3>Dose Schedule (last 24h &amp; next 24h)</h3>
+            <h3 data-i18n="ui_dose_schedule_last_24h_next_24h">Dose Schedule (last 24h &amp; next 24h)</h3>
             <div id="dose-list" class="list-stack"></div>
           </section>
           <section class="card">
-            <h3>Administration Plan &amp; Patient Instructions</h3>
+            <h3 data-i18n="ui_administration_plan_patient_instructions">Administration Plan &amp; Patient Instructions</h3>
             <form id="plan-form" class="stack small-gap">
               <select id="plan-order"></select>
               <div class="row-2">
@@ -337,10 +337,10 @@
               </label>
               <input type="text" id="plan-instruction" placeholder="Custom plain-language instruction (optional)">
               <div class="actions-row">
-                <button type="submit" class="btn primary small">Save Plan &amp; Schedule</button>
-                <button type="button" class="btn ghost small" id="btn-plan-pause">Pause</button>
-                <button type="button" class="btn ghost small" id="btn-plan-resume">Resume</button>
-                <button type="button" class="btn ghost small" id="btn-plan-card">Instruction Card</button>
+                <button data-i18n="ui_save_plan_schedule" type="submit" class="btn primary small">Save Plan &amp; Schedule</button>
+                <button data-i18n="ui_pause" type="button" class="btn ghost small" id="btn-plan-pause">Pause</button>
+                <button data-i18n="ui_resume" type="button" class="btn ghost small" id="btn-plan-resume">Resume</button>
+                <button data-i18n="ui_instruction_card" type="button" class="btn ghost small" id="btn-plan-card">Instruction Card</button>
               </div>
               <div class="small-txt muted" id="plan-status">Select an order to review its administration plan.</div>
               <div class="item-box hidden" id="instruction-card"></div>
@@ -350,11 +350,11 @@
 
         <div class="split-2">
           <section class="card">
-            <h3>Medication Discrepancy Queue</h3>
+            <h3 data-i18n="ui_medication_discrepancy_queue">Medication Discrepancy Queue</h3>
             <div id="discrepancies-list" class="list-stack"></div>
           </section>
           <section class="card">
-            <h3>Prescribe MedicationRequest</h3>
+            <h3 data-i18n="ui_prescribe_medicationrequest">Prescribe MedicationRequest</h3>
             <form id="new-order-form" class="stack small-gap">
               <div class="row-2">
                 <input type="text" id="mo-code" placeholder="Patient Code (e.g. SGP01)" required>
@@ -364,35 +364,35 @@
                 <input type="text" id="mo-dose" placeholder="Dose (e.g. 10 mg)" required>
                 <input type="text" id="mo-freq" placeholder="Frequency" value="once daily">
               </div>
-              <button type="submit" class="btn primary small">Sign Order</button>
+              <button data-i18n="ui_sign_order" type="submit" class="btn primary small">Sign Order</button>
             </form>
             <hr>
-            <h4>Drug reference search (imported)</h4>
+            <h4 data-i18n="ui_drug_reference_search_imported">Drug reference search (imported)</h4>
             <p class="small-txt muted">Reference only (WHO EML / licensed imports). Not a prescribing directive; clinician review required.</p>
             <div class="row-2">
               <input type="text" id="drug-ref-q" placeholder="Search drug name (e.g. amoxicillin)">
-              <button type="button" class="btn ghost small" id="btn-drug-ref-search">Search</button>
+              <button data-i18n="ui_search" type="button" class="btn ghost small" id="btn-drug-ref-search">Search</button>
             </div>
             <div id="drug-ref-meta" class="small-txt muted"></div>
             <div id="drug-ref-results" class="list-stack"></div>
             <hr>
-            <h4>Medical / nutrition reference catalog</h4>
+            <h4 data-i18n="ui_medical_nutrition_reference_catalog">Medical / nutrition reference catalog</h4>
             <p class="small-txt muted">Reference metadata/links only (no bulk copied content). Verify codes/licenses before clinical or billing use. Not a diagnostic/prescribing directive.</p>
             <div class="row-2">
               <input type="text" id="catalog-ref-q" placeholder="Search tests/procedures/nutrition (e.g. CBC, spinal, protein)">
-              <button type="button" class="btn ghost small" id="btn-catalog-ref-search">Search</button>
+              <button data-i18n="ui_search" type="button" class="btn ghost small" id="btn-catalog-ref-search">Search</button>
             </div>
             <div class="row-2">
               <select id="catalog-ref-source">
                 <option value="">All sources</option>
               </select>
-              <button type="button" class="btn ghost small" id="btn-catalog-ref-meta">Load sources</button>
+              <button data-i18n="ui_load_sources" type="button" class="btn ghost small" id="btn-catalog-ref-meta">Load sources</button>
             </div>
             <div id="catalog-ref-meta" class="small-txt muted"></div>
             <div id="catalog-ref-sources" class="list-stack"></div>
             <div id="catalog-ref-results" class="list-stack"></div>
             <hr>
-            <h3>Active Orders &amp; Pharmacy Dispenses</h3>
+            <h3 data-i18n="ui_active_orders_pharmacy_dispenses">Active Orders &amp; Pharmacy Dispenses</h3>
             <div id="orders-dispenses-list" class="list-stack"></div>
           </section>
         </div>
@@ -402,7 +402,7 @@
       <section id="tab-mdt" class="tab-panel">
         <div class="split-2">
           <section class="card">
-            <h3>Radiology &amp; Pathology Worklist (AI Pre-Read + Sign-Off)</h3>
+            <h3 data-i18n="ui_radiology_pathology_worklist_ai_pre_read_sign_off">Radiology &amp; Pathology Worklist (AI Pre-Read + Sign-Off)</h3>
             <form id="new-study-form" class="row-form">
               <input type="text" id="st-code" placeholder="Code (e.g. CHN02)" required>
               <select id="st-mod">
@@ -412,12 +412,12 @@
                 <option value="PATH">Pathology</option>
               </select>
               <input type="text" id="st-type" placeholder="Study Description" required>
-              <button type="submit" class="btn primary small">Order &amp; Queue</button>
+              <button data-i18n="ui_order_queue" type="submit" class="btn primary small">Order &amp; Queue</button>
             </form>
             <div id="studies-list" class="list-stack"></div>
           </section>
           <section class="card">
-            <h3>Multi-Disciplinary Team (MDT) Case Packs</h3>
+            <h3 data-i18n="ui_multi_disciplinary_team_mdt_case_packs">Multi-Disciplinary Team (MDT) Case Packs</h3>
             <div id="mdt-list" class="list-stack"></div>
           </section>
         </div>
@@ -427,27 +427,27 @@
       <section id="tab-toolkit" class="tab-panel">
         <div class="section-head">
           <div>
-            <h2>Bedside Clinical Toolkit</h2>
+            <h2 data-i18n="ui_bedside_clinical_toolkit">Bedside Clinical Toolkit</h2>
             <p class="muted" id="toolkit-safety">Deterministic calculators, emergency playbooks, ECG drills, reference cards and a daily clinical case. Decision support and education only — not diagnosis or prescribing.</p>
             <p class="small-txt muted" id="toolkit-cache-status">Offline reference copy not saved yet.</p>
           </div>
           <div class="actions-row">
-            <button id="btn-toolkit-refresh" class="btn" type="button">Refresh toolkit</button>
+            <button data-i18n="ui_refresh_toolkit" id="btn-toolkit-refresh" class="btn" type="button">Refresh toolkit</button>
           </div>
         </div>
 
         <div class="actions-row mt-8" id="toolkit-subnav">
-          <button type="button" class="btn small primary" data-toolkit-view="calculators">Calculators</button>
-          <button type="button" class="btn small" data-toolkit-view="playbooks">Emergency playbooks</button>
-          <button type="button" class="btn small" data-toolkit-view="ecg">ECG lab</button>
-          <button type="button" class="btn small" data-toolkit-view="references">References</button>
-          <button type="button" class="btn small" data-toolkit-view="learning">Case &amp; leaderboard</button>
+          <button data-i18n="ui_calculators" type="button" class="btn small primary" data-toolkit-view="calculators">Calculators</button>
+          <button data-i18n="ui_emergency_playbooks" type="button" class="btn small" data-toolkit-view="playbooks">Emergency playbooks</button>
+          <button data-i18n="ui_ecg_lab" type="button" class="btn small" data-toolkit-view="ecg">ECG lab</button>
+          <button data-i18n="ui_references" type="button" class="btn small" data-toolkit-view="references">References</button>
+          <button data-i18n="ui_case_leaderboard" type="button" class="btn small" data-toolkit-view="learning">Case &amp; leaderboard</button>
         </div>
 
         <div id="toolkit-view-calculators" class="mt-8">
           <div class="split-2">
             <aside class="card">
-              <h3>Calculator</h3>
+              <h3 data-i18n="ui_calculator">Calculator</h3>
               <label>
                 <span>Choose a tool</span>
                 <select id="toolkit-calculator"></select>
@@ -455,18 +455,18 @@
               <p class="small-txt muted" id="toolkit-calculator-desc"></p>
               <form id="toolkit-form" class="stack"></form>
               <div class="actions-row mt-8">
-                <button id="btn-toolkit-calculate" class="btn primary" type="button">Calculate</button>
+                <button data-i18n="ui_calculate" id="btn-toolkit-calculate" class="btn primary" type="button">Calculate</button>
               </div>
               <div id="toolkit-result" class="mt-8" role="status"></div>
             </aside>
             <section class="card">
-              <h3>How this toolkit is organised</h3>
+              <h3 data-i18n="ui_how_this_toolkit_is_organised">How this toolkit is organised</h3>
               <ul class="plan-features">
-                <li><strong>Calculators</strong> — validated bedside arithmetic with ranges, severity bands and cautions.</li>
-                <li><strong>Emergency playbooks</strong> — first actions, next steps and pitfalls for time-critical presentations.</li>
-                <li><strong>ECG lab</strong> — a rhythm library plus a server-graded recognition drill.</li>
-                <li><strong>References</strong> — stewardship, fluids, ECG and neuro-localisation cards with source notes.</li>
-                <li><strong>Case &amp; leaderboard</strong> — one daily case, streaks and team learning progress.</li>
+                <li><strong data-i18n="ui_calculators">Calculators</strong> — validated bedside arithmetic with ranges, severity bands and cautions.</li>
+                <li><strong data-i18n="ui_emergency_playbooks">Emergency playbooks</strong> — first actions, next steps and pitfalls for time-critical presentations.</li>
+                <li><strong data-i18n="ui_ecg_lab">ECG lab</strong> — a rhythm library plus a server-graded recognition drill.</li>
+                <li><strong data-i18n="ui_references">References</strong> — stewardship, fluids, ECG and neuro-localisation cards with source notes.</li>
+                <li><strong data-i18n="ui_case_leaderboard">Case &amp; leaderboard</strong> — one daily case, streaks and team learning progress.</li>
               </ul>
               <p class="small-txt muted mt-8">Reference content is cached in the browser after it loads, so cards, playbooks and rhythms remain readable during a connection drop. Calculations, the daily case and ECG grading need a connection.</p>
             </section>
@@ -477,7 +477,7 @@
           <section class="card">
             <div class="item-head">
               <div>
-                <h3>Emergency playbooks</h3>
+                <h3 data-i18n="ui_emergency_playbooks">Emergency playbooks</h3>
                 <p class="small-txt muted">Structured first actions, next steps and pitfalls. General emergency principles only; local protocols, doses and senior review always take priority.</p>
               </div>
               <div id="toolkit-playbook-categories" class="actions-row"></div>
@@ -490,20 +490,20 @@
           <section class="card">
             <div class="item-head">
               <div>
-                <h3>ECG recognition drill</h3>
+                <h3 data-i18n="ui_ecg_recognition_drill">ECG recognition drill</h3>
                 <p class="small-txt muted">A feature-based rhythm drill. The answer is graded on the server; no patient data is involved.</p>
               </div>
               <span id="toolkit-ecg-stats" class="badge muted">No attempts yet</span>
             </div>
             <div id="toolkit-ecg-drill" class="list-stack mt-8"></div>
             <div class="actions-row mt-8">
-              <button id="btn-toolkit-ecg-new" class="btn small" type="button">New drill</button>
+              <button data-i18n="ui_new_drill" id="btn-toolkit-ecg-new" class="btn small" type="button">New drill</button>
             </div>
           </section>
           <section class="card mt-16">
             <div class="item-head">
               <div>
-                <h3>ECG rhythm library</h3>
+                <h3 data-i18n="ui_ecg_rhythm_library">ECG rhythm library</h3>
                 <p class="small-txt muted">Recognition features, causes, actions and cautions. Always confirm with a full 12-lead and the clinical context.</p>
               </div>
               <div id="toolkit-ecg-categories" class="actions-row"></div>
@@ -516,7 +516,7 @@
           <section class="card">
             <div class="item-head">
               <div>
-                <h3>Reference cards</h3>
+                <h3 data-i18n="ui_reference_cards">Reference cards</h3>
                 <p class="small-txt muted">Cautions and source notes are part of every card. Local protocols take priority.</p>
               </div>
               <div id="toolkit-ref-categories" class="actions-row"></div>
@@ -529,13 +529,13 @@
           <div class="split-2">
             <section class="card">
               <div class="item-head">
-                <h3>Case of the day</h3>
+                <h3 data-i18n="ui_case_of_the_day">Case of the day</h3>
                 <span id="toolkit-streak-learning" class="badge muted">No streak yet</span>
               </div>
               <div id="toolkit-case-learning" class="list-stack"></div>
             </section>
             <section class="card">
-              <h3>Learning leaderboard</h3>
+              <h3 data-i18n="ui_learning_leaderboard">Learning leaderboard</h3>
               <p class="small-txt muted">Opt-in by answering the daily case. Only usernames and streaks are stored.</p>
               <div id="toolkit-leaderboard-learning" class="list-stack"></div>
             </section>
@@ -547,33 +547,33 @@
       <section id="tab-interop" class="tab-panel">
         <div class="split-2">
           <section class="card">
-            <h3>Brownfield HL7 v2 Bridge (ADT / ORU / ORM)</h3>
+            <h3 data-i18n="ui_brownfield_hl7_v2_bridge_adt_oru_orm">Brownfield HL7 v2 Bridge (ADT / ORU / ORM)</h3>
             <p class="muted">Paste any HL7 v2 pipe-delimited message from a legacy HIS/LIS/RIS to parse, store, and trigger clinical agents.</p>
             <textarea id="hl7-input" rows="8"></textarea>
             <div class="actions-row mt-8">
-              <button type="button" class="btn primary small" id="btn-ingest-hl7">Ingest HL7 v2 Message</button>
-              <button type="button" class="btn ghost small" id="btn-sample-hl7-lab">Load Critical Lab + CT Sample</button>
+              <button data-i18n="ui_ingest_hl7_v2_message" type="button" class="btn primary small" id="btn-ingest-hl7">Ingest HL7 v2 Message</button>
+              <button data-i18n="ui_load_critical_lab_ct_sample" type="button" class="btn ghost small" id="btn-sample-hl7-lab">Load Critical Lab + CT Sample</button>
             </div>
             <div id="hl7-result" class="code-box hidden"></div>
             <hr>
-            <h4>Recent HL7 Inbox</h4>
+            <h4 data-i18n="ui_recent_hl7_inbox">Recent HL7 Inbox</h4>
             <div id="hl7-inbox-list" class="list-stack"></div>
           </section>
 
           <section class="card">
-            <h3>Greenfield FHIR R4 Bundle Ingestion &amp; Rail Conformance</h3>
+            <h3 data-i18n="ui_greenfield_fhir_r4_bundle_ingestion_rail_conformance">Greenfield FHIR R4 Bundle Ingestion &amp; Rail Conformance</h3>
             <p class="muted">Push a FHIR R4 Bundle (Patient, Observation, MedicationRequest, DiagnosticReport, Consent).</p>
             <textarea id="fhir-input" rows="8"></textarea>
             <div class="actions-row mt-8">
-              <button type="button" class="btn primary small" id="btn-ingest-fhir">Ingest FHIR R4 Bundle</button>
-              <button type="button" class="btn ghost small" id="btn-sample-fhir">Load AU Core Sample Bundle</button>
-              <button type="button" class="btn ghost small" id="btn-validate-rail">Validate Active Rail ($everything)</button>
+              <button data-i18n="ui_ingest_fhir_r4_bundle" type="button" class="btn primary small" id="btn-ingest-fhir">Ingest FHIR R4 Bundle</button>
+              <button data-i18n="ui_load_au_core_sample_bundle" type="button" class="btn ghost small" id="btn-sample-fhir">Load AU Core Sample Bundle</button>
+              <button data-i18n="ui_validate_active_rail_everything" type="button" class="btn ghost small" id="btn-validate-rail">Validate Active Rail ($everything)</button>
             </div>
             <div id="fhir-result" class="code-box hidden"></div>
             <hr>
-            <h4>DICOMweb / Orthanc PACS Study Ingest</h4>
+            <h4 data-i18n="ui_dicomweb_orthanc_pacs_study_ingest">DICOMweb / Orthanc PACS Study Ingest</h4>
             <div class="actions-row">
-              <button type="button" class="btn primary small" id="btn-ingest-dicomweb">Ingest Sample Orthanc CT Study</button>
+              <button data-i18n="ui_ingest_sample_orthanc_ct_study" type="button" class="btn primary small" id="btn-ingest-dicomweb">Ingest Sample Orthanc CT Study</button>
             </div>
             <div id="dicomweb-result" class="code-box hidden"></div>
           </section>
@@ -584,39 +584,39 @@
       <section id="tab-gov" class="tab-panel">
         <div class="split-2">
           <section class="card">
-            <h3>Internet-Hospital Virtual Follow-Up</h3>
+            <h3 data-i18n="ui_internet_hospital_virtual_follow_up">Internet-Hospital Virtual Follow-Up</h3>
             <form id="new-followup-form" class="row-form">
               <input type="text" id="fu-code" placeholder="Code (e.g. SGP01)" required>
               <input type="text" id="fu-summary" placeholder="Follow-up purpose" required>
-              <button type="submit" class="btn primary small">Schedule Tele-Review</button>
+              <button data-i18n="ui_schedule_tele_review" type="submit" class="btn primary small">Schedule Tele-Review</button>
             </form>
             <div id="followups-list" class="list-stack"></div>
 
             <hr>
-            <h3>Grounded Operational Guide (Zero Hallucination + Read-Aloud)</h3>
+            <h3 data-i18n="ui_grounded_operational_guide_zero_hallucination_read_aloud">Grounded Operational Guide (Zero Hallucination + Read-Aloud)</h3>
             <div class="row-form">
               <input type="text" id="guide-q" placeholder="Ask about closed-loop meds, HL7/FHIR, MDT, privacy...">
-              <button type="button" class="btn primary small" id="btn-ask-guide">Ask</button>
-              <button type="button" class="btn ghost small" id="btn-speak-guide">Read Aloud</button>
+              <button data-i18n="ui_ask" type="button" class="btn primary small" id="btn-ask-guide">Ask</button>
+              <button data-i18n="ui_read_aloud" type="button" class="btn ghost small" id="btn-speak-guide">Read Aloud</button>
             </div>
             <div id="guide-answer" class="callout hidden"></div>
           </section>
 
           <section class="card">
-            <h3>Regional Compliance &amp; Hash-Chained Audit Trail</h3>
+            <h3 data-i18n="ui_regional_compliance_hash_chained_audit_trail">Regional Compliance &amp; Hash-Chained Audit Trail</h3>
             <div id="region-detail-box" class="callout"></div>
             <div class="actions-row my-10-0">
-              <button type="button" class="btn primary small" id="btn-verify-audit">Verify Hash-Chain Audit</button>
-              <button type="button" class="btn ghost small" id="btn-load-audit">Reload Audit Log</button>
+              <button data-i18n="ui_verify_hash_chain_audit" type="button" class="btn primary small" id="btn-verify-audit">Verify Hash-Chain Audit</button>
+              <button data-i18n="ui_reload_audit_log" type="button" class="btn ghost small" id="btn-load-audit">Reload Audit Log</button>
             </div>
             <div id="audit-verify-result" class="callout hidden"></div>
             <div id="audit-list" class="list-stack"></div>
             <hr>
-            <h3>Storage, Retention &amp; Offline-Sync Health</h3>
+            <h3 data-i18n="ui_storage_retention_offline_sync_health">Storage, Retention &amp; Offline-Sync Health</h3>
             <div id="sustainability-box" class="callout">Admin sign-in required to view lifecycle metrics.</div>
             <div class="actions-row mt-8">
-              <button type="button" class="btn ghost small" id="btn-sustain-refresh">Refresh Sustainability</button>
-              <button type="button" class="btn ghost small" id="btn-retention-preview">Preview Retention (Dry Run)</button>
+              <button data-i18n="ui_refresh_sustainability" type="button" class="btn ghost small" id="btn-sustain-refresh">Refresh Sustainability</button>
+              <button data-i18n="ui_preview_retention_dry_run" type="button" class="btn ghost small" id="btn-retention-preview">Preview Retention (Dry Run)</button>
             </div>
           </section>
         </div>
@@ -626,17 +626,17 @@
       <section id="tab-portal" class="tab-panel">
         <div class="section-head">
           <div>
-            <h2>Patient Portal &amp; Engagement</h2>
+            <h2 data-i18n="ui_patient_portal_engagement">Patient Portal &amp; Engagement</h2>
             <p class="muted">Consent-scoped patient access, symptom check-ins, refill requests and appointment requests — each one becomes human review work.</p>
           </div>
           <div class="actions-row">
             <a class="btn" href="/portal" target="_blank" rel="noopener">Open patient view</a>
-            <button id="btn-portal-refresh" class="btn" type="button">Refresh inbox</button>
+            <button data-i18n="ui_refresh_inbox" id="btn-portal-refresh" class="btn" type="button">Refresh inbox</button>
           </div>
         </div>
         <div class="split-sidebar">
           <aside class="card">
-            <h3>Issue portal access</h3>
+            <h3 data-i18n="ui_issue_portal_access">Issue portal access</h3>
             <p class="small-txt muted">The access code and PIN are shown once. Hand them over through a verified channel.</p>
             <form id="portal-invite-form" class="stack">
               <label>
@@ -655,21 +655,21 @@
                 <span>PIN (optional, 4–8 digits)</span>
                 <input id="portal-invite-pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Leave blank to generate">
               </label>
-              <button class="btn primary" type="submit">Issue access code</button>
+              <button data-i18n="ui_issue_access_code" class="btn primary" type="submit">Issue access code</button>
             </form>
             <div id="portal-invite-result" class="code-box hidden" role="status"></div>
 
-            <h3 class="mt-16">Portal access records</h3>
+            <h3 data-i18n="ui_portal_access_records" class="mt-16">Portal access records</h3>
             <div id="portal-tokens-list" class="list-stack"></div>
           </aside>
           <div class="stack">
             <section class="card">
-              <h3>Symptom check-ins</h3>
+              <h3 data-i18n="ui_symptom_check_ins">Symptom check-ins</h3>
               <p class="small-txt muted">Red-flag check-ins were escalated at submission. A clinician closes the review with a note.</p>
               <div id="portal-checkins-list" class="list-stack"></div>
             </section>
             <section class="card">
-              <h3>Refill &amp; appointment requests</h3>
+              <h3 data-i18n="ui_refill_appointment_requests">Refill &amp; appointment requests</h3>
               <p class="small-txt muted">A request is never approved, dispensed or booked automatically. Record the human decision.</p>
               <div id="portal-requests-list" class="list-stack"></div>
             </section>
@@ -681,16 +681,16 @@
       <section id="tab-stakeholders" class="tab-panel">
         <div class="panel-head">
           <div>
-            <h2>Stakeholders &amp; MR Hub</h2>
+            <h2 data-i18n="ui_stakeholders_mr_hub">Stakeholders &amp; MR Hub</h2>
             <p class="muted">Coordinate pharma/medical representative work inside the portal with transparency. Decision-support/reference only.</p>
           </div>
         </div>
         <div class="notice-card" id="stakeholder-compliance-note">
-          <strong>Compliance guardrails:</strong> No per-prescription or per-recommendation kickbacks/incentives. Log MR engagements (education/formulary/product queries/training), capture conflict-of-interest disclosures, and reward only compliant behaviors (training, documentation, safety reporting, adherence follow-up). Clinician retains final decision.
+          <strong data-i18n="ui_compliance_guardrails">Compliance guardrails:</strong> No per-prescription or per-recommendation kickbacks/incentives. Log MR engagements (education/formulary/product queries/training), capture conflict-of-interest disclosures, and reward only compliant behaviors (training, documentation, safety reporting, adherence follow-up). Clinician retains final decision.
         </div>
         <div class="grid-2">
           <section class="card">
-            <h3>Stakeholder profiles</h3>
+            <h3 data-i18n="ui_stakeholder_profiles">Stakeholder profiles</h3>
             <form id="stakeholder-profile-form" class="stack small-gap">
               <div class="row-2">
                 <select id="st-kind">
@@ -713,13 +713,13 @@
                 <input type="text" id="st-linked" placeholder="Linked username (optional)">
               </div>
               <input type="text" id="st-notes" placeholder="Notes (non-promotional)">
-              <button type="submit" class="btn primary small">Add profile</button>
+              <button data-i18n="ui_add_profile" type="submit" class="btn primary small">Add profile</button>
             </form>
             <div id="stakeholder-profiles-list" class="list-stack"></div>
           </section>
 
           <section class="card">
-            <h3>MR engagement / request</h3>
+            <h3 data-i18n="ui_mr_engagement_request">MR engagement / request</h3>
             <p class="small-txt muted">Replace ad-hoc MR follow-ups with logged portal requests (education, formulary info, product query, training, safety info).</p>
             <form id="mr-engagement-form" class="stack small-gap">
               <div class="row-2">
@@ -741,7 +741,7 @@
               <input type="text" id="mr-details" placeholder="Details (no prescribing inducement)">
               <div class="row-2">
                 <input type="text" id="mr-schedule" placeholder="Schedule (optional, ISO/local text)">
-                <button type="submit" class="btn primary small">Log request</button>
+                <button data-i18n="ui_log_request" type="submit" class="btn primary small">Log request</button>
               </div>
               <p class="small-txt muted">Status updates can record outcome notes/schedule; use only for compliant, non-promotional coordination.</p>
             </form>
@@ -751,7 +751,7 @@
 
         <div class="grid-2">
           <section class="card">
-            <h3>Conflict-of-interest disclosure</h3>
+            <h3 data-i18n="ui_conflict_of_interest_disclosure">Conflict-of-interest disclosure</h3>
             <p class="small-txt muted">Transparency record. Disclosures are visible for governance/audit.</p>
             <form id="disclosure-form" class="stack small-gap">
               <div class="row-2">
@@ -771,14 +771,14 @@
               <input type="text" id="disc-desc" placeholder="Description / context">
               <div class="row-2">
                 <input type="text" id="disc-amount" placeholder="Amount range (optional)">
-                <button type="submit" class="btn secondary small">Save disclosure</button>
+                <button data-i18n="ui_save_disclosure" type="submit" class="btn secondary small">Save disclosure</button>
               </div>
             </form>
             <div id="disclosures-list" class="list-stack"></div>
           </section>
 
           <section class="card">
-            <h3>Compliant incentives (non-prescribing)</h3>
+            <h3 data-i18n="ui_compliant_incentives_non_prescribing">Compliant incentives (non-prescribing)</h3>
             <p class="small-txt muted">Reward training, documentation, safety reporting, and follow-up. Never reward prescribing volume.</p>
             <div id="incentive-programs-list" class="list-stack"></div>
             <form id="incentive-event-form" class="stack small-gap">
@@ -792,7 +792,7 @@
               </div>
               <div class="row-2">
                 <span class="small-txt muted">Program metric/points are server-enforced (no kickbacks).</span>
-                <button type="submit" class="btn ghost small">Record event</button>
+                <button data-i18n="ui_record_event" type="submit" class="btn ghost small">Record event</button>
               </div>
             </form>
             <div id="incentive-summary" class="list-stack"></div>
@@ -803,7 +803,7 @@
       <section id="tab-billing" class="tab-panel">
         <div class="section-head">
           <div>
-            <h2>Hospital B2B Monetisation Plans &amp; Entitlements</h2>
+            <h2 data-i18n="ui_hospital_b2b_monetisation_plans_entitlements">Hospital B2B Monetisation Plans &amp; Entitlements</h2>
             <p class="muted" id="billing-ethical-note">B2B hospital/clinic SaaS licensing &amp; integration SLAs only — zero sale of patient data, zero advertising.</p>
           </div>
           <div class="actions-row">
@@ -834,11 +834,11 @@
 
         <div class="split-2 mt-16">
           <section class="card">
-            <h3>Enterprise Add-Ons &amp; Integration Packs</h3>
+            <h3 data-i18n="ui_enterprise_add_ons_integration_packs">Enterprise Add-Ons &amp; Integration Packs</h3>
             <div id="billing-addons-list" class="list-stack"></div>
           </section>
           <section class="card">
-            <h3>B2B Purchase Order &amp; Invoice Ledger</h3>
+            <h3 data-i18n="ui_b2b_purchase_order_invoice_ledger">B2B Purchase Order &amp; Invoice Ledger</h3>
             <div id="billing-invoices-list" class="list-stack"></div>
           </section>
         </div>

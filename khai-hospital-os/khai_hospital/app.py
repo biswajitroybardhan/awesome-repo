@@ -622,6 +622,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 "app": cfg["APP_NAME"],
                 "version": cfg["VERSION"],
                 "demo": demo,
+                "i18n": get_i18n_bundle(),
                 "session_hours": max(1, int(cfg.get("PATIENT_PORTAL_SESSION_HOURS", 2))),
             }
         )

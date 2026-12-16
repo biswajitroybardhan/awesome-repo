@@ -247,6 +247,16 @@ class HospitalUIE2ETest(unittest.TestCase):
             portal.click("#portal-demo-fill")
             portal.click("#portal-login-form button[type='submit']")
             portal.wait_for_selector("#portal-app:not(.hidden)")
+
+            # Locale switch is persisted and flips the document to RTL for ar.
+            portal.wait_for_function("() => document.querySelectorAll('#portal-lang-select option').length > 0")
+            portal.select_option("#portal-lang-select", "ar")
+            self.assertEqual(portal.evaluate("() => document.documentElement.dir"), "rtl")
+            self.assertEqual(portal.evaluate("() => document.documentElement.lang"), "ar")
+            self.assertEqual(portal.evaluate("() => localStorage.getItem('khai_portal_lang')"), "ar")
+            portal.select_option("#portal-lang-select", "en")
+            self.assertEqual(portal.evaluate("() => document.documentElement.dir"), "ltr")
+
             portal.wait_for_function("() => document.getElementById('portal-code-display').textContent.includes('SGP01')")
             portal.wait_for_selector("#portal-med-list .item-box")
             self.assertGreaterEqual(portal.locator("#portal-med-list .item-box").count(), 1)

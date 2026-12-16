@@ -299,6 +299,20 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
   .portal-head-metrics .kpi-card:last-child { grid-column: span 2; }
 }
 
+/* -- RTL groundwork (locale dir="rtl", e.g. Arabic) ---------------------- */
+[dir="rtl"] input, [dir="rtl"] select, [dir="rtl"] textarea { text-align: right; }
+[dir="rtl"] th, [dir="rtl"] td { text-align: right; }
+[dir="rtl"] .plan-features, [dir="rtl"] .portal-checklist { padding-left: 0; padding-right: 18px; }
+[dir="rtl"] .dose-high-alert { border-left: 0; border-right: 4px solid var(--danger); }
+[dir="rtl"] .loop-banner { border-left: 0; border-right: 3px solid var(--accent); }
+[dir="rtl"] .emergency-callout { border-left-color: transparent; border-right: 3px solid var(--danger); }
+[dir="rtl"] .bed-card { border-left-width: 1px; border-right-width: 3px; }
+[dir="rtl"] .bed-card.occupied { border-left-color: var(--border); border-right-color: var(--danger); }
+[dir="rtl"] .bed-card.available { border-left-color: var(--border); border-right-color: var(--ok); }
+[dir="rtl"] .bed-card.cleaning { border-left-color: var(--border); border-right-color: var(--warn); }
+[dir="rtl"] .bed-card.blocked { border-left-color: var(--border); border-right-color: var(--muted); }
+[dir="rtl"] .portal-footnote { text-align: center; }
+
 @media print {
   .portal-topbar, .safety-bar, #portal-login-view, .engagement-only,
   #portal-print, #portal-signout, .portal-footnote, #toast { display: none !important; }

@@ -3,7 +3,55 @@
   "use strict";
 
   const TOKEN_KEY = "khai_portal_token";
-  const state = { token: sessionStorage.getItem(TOKEN_KEY) || "", meta: null, summary: null };
+  const LANG_KEY = "khai_portal_lang";
+  const state = { token: sessionStorage.getItem(TOKEN_KEY) || "", meta: null, summary: null, lang: "en" };
+  try {
+    state.lang = localStorage.getItem(LANG_KEY) || "en";
+  } catch (_error) {
+    state.lang = "en";
+  }
+
+  function portalBundle() {
+    const bundles = (state.meta && state.meta.i18n) || {};
+    return bundles[state.lang] || bundles.en || { strings: {} };
+  }
+
+  function tr(key, fallback) {
+    const s = portalBundle().strings || {};
+    return s[key] != null && s[key] !== "" ? s[key] : (fallback != null ? fallback : "");
+  }
+
+  function applyPortalI18n() {
+    const bundle = portalBundle();
+    document.documentElement.lang = bundle.code || state.lang || "en";
+    document.documentElement.dir = bundle.dir || "ltr";
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      if (!key) return;
+      const v = tr(key, el.textContent);
+      if (v !== "") el.textContent = v;
+    });
+    document.querySelectorAll("[data-i18n-aria]").forEach((el) => {
+      const key = el.getAttribute("data-i18n-aria");
+      if (!key) return;
+      const v = tr(key, el.getAttribute("aria-label"));
+      if (v !== "") el.setAttribute("aria-label", v);
+    });
+    renderSymptoms();
+  }
+
+  function renderLangSelect() {
+    const sel = $("portal-lang-select");
+    if (!sel || !state.meta || !state.meta.i18n) return;
+    sel.innerHTML = "";
+    Object.values(state.meta.i18n).forEach((l) => {
+      const opt = document.createElement("option");
+      opt.value = l.code;
+      opt.textContent = l.label + (l.reviewed ? "" : " [Draft]");
+      if (l.code === state.lang) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
 
   const EMERGENCY_SYMPTOMS = new Set([
     "chest_pain",
@@ -153,6 +201,8 @@
     if (meta && meta.demo) {
       $("portal-demo-code").value = meta.demo.access_code;
       $("portal-demo-pin").value = meta.demo.pin;
+      const notice = $("portal-demo-notice");
+      if (notice) notice.textContent = tr("portal_demo_notice", meta.demo.notice || "");
       show($("portal-demo"), true);
     } else {
       show($("portal-demo"), false);
@@ -172,7 +222,7 @@
       box.value = key;
       box.id = "symptom-" + key;
       box.className = "portal-checkbox";
-      const text = el("span", EMERGENCY_SYMPTOMS.has(key) ? "portal-emergency-label" : "", label);
+      const text = el("span", EMERGENCY_SYMPTOMS.has(key) ? "portal-emergency-label" : "", tr("sym_" + key, label));
       item.appendChild(box);
       item.appendChild(text);
       wrap.appendChild(item);
@@ -604,16 +654,29 @@
   }
 
   async function init() {
-    renderSymptoms();
+    const langSel = $("portal-lang-select");
+    if (langSel) {
+      langSel.addEventListener("change", (ev) => {
+        state.lang = ev.target.value;
+        try {
+          localStorage.setItem(LANG_KEY, state.lang);
+        } catch (_error) {
+          /* Storage can be unavailable in private browsing; keep the in-memory locale. */
+        }
+        applyPortalI18n();
+      });
+    }
     try {
       const meta = await api("/api/portal/meta");
       renderMeta(meta);
     } catch (_error) {
       renderMeta({});
     }
+    renderLangSelect();
+    applyPortalI18n();
 
     $("portal-login-form").addEventListener("submit", handleLogin);
-    $("portal-signout").addEventListener("click", () => signOut("You have signed out."));
+    $("portal-signout").addEventListener("click", () => signOut(tr("portal_signed_out", "You have signed out.")));
     $("portal-print").addEventListener("click", () => window.print());
     $("portal-checkin-form").addEventListener("submit", handleCheckin);
     $("portal-refill-form").addEventListener("submit", handleRefill);
