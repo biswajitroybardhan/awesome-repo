@@ -1,14 +1,11 @@
 name: KHAI Hospital OS CI
 
+# No `paths:` filters here on purpose: a required status check must always
+# report a conclusion. Trigger on every push/PR and let the `changes` job below
+# decide whether the code-heavy steps are needed.
 on:
   push:
-    paths:
-      - "khai-hospital-os/**"
-      - ".github/workflows/khai-hospital-os-ci.yml"
   pull_request:
-    paths:
-      - "khai-hospital-os/**"
-      - ".github/workflows/khai-hospital-os-ci.yml"
   workflow_dispatch:
   schedule:
     - cron: "0 3 * * 1"
@@ -17,8 +14,66 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # Changed-files gate. Runs on every event so `fast` is never left pending.
+    # Output `code_changed` is false for docs-only (or out-of-scope) changes.
+    runs-on: ubuntu-latest
+    outputs:
+      code_changed: ${{ steps.classify.outputs.code_changed }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # Scheduled/dispatch runs always exercise the full required gate.
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          elif [ -z "$BASE_SHA" ] || [ "${BASE_SHA//0/}" = "" ]; then
+            # New branch/tag push has no meaningful "before" commit.
+            changed=$(git ls-tree -r --name-only HEAD)
+          else
+            changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          fi
+
+          code_changed=false
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              khai-hospital-os/docs/*|khai-hospital-os/*.md)
+                ;; # documentation only
+              khai-hospital-os/*|.github/workflows/khai-hospital-os-ci.yml)
+                code_changed=true
+                break
+                ;;
+              *)
+                ;; # other projects are out of scope for this required check
+            esac
+          done <<< "$changed"
+
+          echo "code_changed=$code_changed" >> "$GITHUB_OUTPUT"
+          {
+            echo "Changed files:"
+            echo "$changed"
+          }
+
   fast:
-    # Required check: unit/API + compile (no browser). Runs when code/workflow changes under khai-hospital-os/.
+    # REQUIRED check: unit/API + compile (no browser). The job always reports a
+    # conclusion; its compile/unit steps are skipped for docs-only changes.
+    needs: changes
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -28,6 +83,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -35,16 +91,26 @@ jobs:
           cache-dependency-path: khai-hospital-os/requirements.txt
 
       - name: Install dependencies
+        if: needs.changes.outputs.code_changed == 'true'
         run: python -m pip install -r requirements.txt
 
       - name: Compile check
+        if: needs.changes.outputs.code_changed == 'true'
         run: python -m compileall -q khai_hospital tests
 
       - name: Unit/API tests (no Playwright E2E)
+        if: needs.changes.outputs.code_changed == 'true'
         run: python -m unittest discover -s tests -p 'test_hospital_os.py' -v
 
+      - name: Docs-only change — compile and unit tests skipped
+        if: needs.changes.outputs.code_changed != 'true'
+        run: echo "No khai-hospital-os code changed. Required fast check succeeds without running tests."
+
   e2e:
-    # Informational: Playwright UI E2E; may be flaky on some runners (continue-on-error so it does not block merges).
+    # INFORMATIONAL: Playwright UI E2E; may be flaky on some runners.
+    # continue-on-error keeps it non-blocking; the same gate avoids installing
+    # a browser for docs-only changes.
+    needs: changes
     runs-on: ubuntu-latest
     continue-on-error: true
     defaults:
@@ -55,6 +121,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -62,13 +129,21 @@ jobs:
           cache-dependency-path: khai-hospital-os/requirements.txt
 
       - name: Install dependencies
+        if: needs.changes.outputs.code_changed == 'true'
         run: python -m pip install -r requirements.txt
 
       - name: Install Playwright browser (Chromium)
+        if: needs.changes.outputs.code_changed == 'true'
         run: python -m playwright install --with-deps chromium
 
       - name: Compile check
+        if: needs.changes.outputs.code_changed == 'true'
         run: python -m compileall -q khai_hospital tests
 
       - name: Playwright UI E2E
+        if: needs.changes.outputs.code_changed == 'true'
         run: python -m unittest -v tests.test_ui_e2e.HospitalUIE2ETest
+
+      - name: Docs-only change — browser E2E skipped
+        if: needs.changes.outputs.code_changed != 'true'
+        run: echo "No khai-hospital-os code changed. Informational E2E skipped."
