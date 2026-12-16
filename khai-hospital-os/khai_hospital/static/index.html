@@ -12,8 +12,8 @@
     <div class="brand-wrap">
       <div class="logo-mark">K</div>
       <div>
-        <div class="brand-title" id="ui-brand">KHAI Hospital OS</div>
-        <div class="brand-sub" id="ui-tagline">Global Smart Hospital Middleware · Software Reads First, Humans Decide</div>
+        <div class="brand-title" id="ui-brand" data-i18n="brand">KHAI Hospital OS</div>
+        <div class="brand-sub" id="ui-tagline" data-i18n="tagline">Global Smart Hospital Middleware · Software Reads First, Humans Decide</div>
       </div>
     </div>
     <div class="topbar-controls">
@@ -33,7 +33,7 @@
     </div>
   </header>
 
-  <div class="safety-bar" id="ui-safety-banner">
+  <div class="safety-bar" id="ui-safety-banner" data-i18n="safety_banner">
     Clinician-in-the-loop middleware: every automated triage flag, imaging pre-read, and care-plan draft requires human sign-off. Not a standalone diagnostic device.
   </div>
 
@@ -106,19 +106,19 @@
     </section>
 
     <section class="card login-card">
-      <h2 id="ui-login-title" class="mt-0">Hospital Role Sign-In</h2>
-      <p class="muted">For clinic &amp; hospital staff operating the command center.</p>
+      <h2 id="ui-login-title" class="mt-0" data-i18n="login_title">Hospital Role Sign-In</h2>
+      <p class="muted" data-i18n="login_subtitle">For clinic &amp; hospital staff operating the command center.</p>
       <form id="login-form" class="stack">
-        <label>Username
+        <label><span data-i18n="login_username">Username</span>
           <input type="text" id="login-user" value="dr.chen" required autocomplete="username">
         </label>
-        <label>Password
+        <label><span data-i18n="login_password">Password</span>
           <input type="password" id="login-pass" value="KhaiHospital!2026" required autocomplete="current-password">
         </label>
-        <button type="submit" class="btn primary">Sign In to Command Center</button>
+        <button type="submit" class="btn primary" data-i18n="login_btn">Sign In to Command Center</button>
       </form>
       <div class="role-quick-picks">
-        <div class="muted small-txt">Quick Role Switch (Synthetic Reference Accounts):</div>
+        <div class="muted small-txt" data-i18n="quick_roles_hint">Quick Role Switch (Synthetic Reference Accounts):</div>
         <div class="chip-row">
           <button type="button" class="chip role-pick" data-user="dr.chen">Clinician (dr.chen)</button>
           <button type="button" class="chip role-pick" data-user="coord.lin">Coordinator (coord.lin)</button>

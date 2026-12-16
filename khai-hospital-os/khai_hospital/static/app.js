@@ -69,31 +69,40 @@
   function applyI18n() {
     if (!state.meta) return;
     const bundle = state.meta.i18n[state.lang] || state.meta.i18n.en;
-    document.documentElement.lang = bundle.code;
+    document.documentElement.lang = bundle.code || 'en';
     document.documentElement.dir = bundle.dir || 'ltr';
-    const s = bundle.strings;
-    $('ui-brand').textContent = s.brand;
-    $('ui-tagline').textContent = s.tagline;
-    const t = (k, fb) => (s[k] != null && s[k] !== '') ? s[k] : fb;
-    $('nav-command').textContent = t('nav_command', $('nav-command').textContent);
-    $('nav-patients').textContent = t('nav_patients', $('nav-patients').textContent);
-    if ($('nav-flow')) $('nav-flow').textContent = t('nav_flow', 'Patient Flow');
-    $('nav-meds').textContent = t('nav_meds', $('nav-meds').textContent);
-    $('nav-mdt').textContent = t('nav_mdt', $('nav-mdt').textContent);
-    if ($('nav-toolkit')) $('nav-toolkit').textContent = t('nav_toolkit', 'Bedside Toolkit');
-    if ($('nav-stakeholders')) $('nav-stakeholders').textContent = t('nav_stakeholders', 'Stakeholders & MR Hub');
-    $('nav-interop').textContent = t('nav_interop', $('nav-interop').textContent);
-    $('nav-gov').textContent = t('nav_gov', $('nav-gov').textContent);
-    if ($('nav-portal')) $('nav-portal').textContent = t('nav_portal', $('nav-portal').textContent);
-    if ($('nav-billing')) $('nav-billing').textContent = t('nav_billing', $('nav-billing').textContent);
-    $('btn-run-sweep').textContent = t('run_sweep', $('btn-run-sweep').textContent);
-    $('ui-safety-banner').textContent = t('safety_banner', $('ui-safety-banner').textContent);
-    $('ui-login-title').textContent = t('login_title', $('ui-login-title').textContent);
-    $('btn-logout').textContent = t('logout', $('btn-logout').textContent);
-    $('btn-verify-audit').textContent = t('verify_audit', $('btn-verify-audit').textContent);
+    const s = bundle.strings || {};
+    const t = (k, fb) => (s[k] != null && s[k] !== '') ? s[k] : (fb != null ? fb : '');
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const key = el.getAttribute('data-i18n');
+      if (!key) return;
+      const v = t(key, el.textContent);
+      if (v != null && v !== '') el.textContent = v;
+    });
+    if ($('ui-brand') && s.brand) $('ui-brand').textContent = s.brand;
+    if ($('ui-tagline') && s.tagline) $('ui-tagline').textContent = s.tagline;
+    const set = (id, key, fb) => { const el = $(id); if (el) el.textContent = t(key, fb != null ? fb : el.textContent); };
+    set('nav-command', 'nav_command');
+    set('nav-patients', 'nav_patients');
+    set('nav-flow', 'nav_flow', 'Patient Flow');
+    set('nav-meds', 'nav_meds');
+    set('nav-mdt', 'nav_mdt');
+    set('nav-toolkit', 'nav_toolkit', 'Bedside Toolkit');
+    set('nav-stakeholders', 'nav_stakeholders', 'Stakeholders & MR Hub');
+    set('nav-interop', 'nav_interop');
+    set('nav-gov', 'nav_gov');
+    set('nav-portal', 'nav_portal');
+    set('nav-billing', 'nav_billing');
+    set('btn-run-sweep', 'run_sweep');
+    set('ui-safety-banner', 'safety_banner');
+    set('ui-login-title', 'login_title');
+    set('btn-logout', 'logout');
+    set('btn-verify-audit', 'verify_audit');
     const badge = $('lang-review-badge');
-    badge.textContent = bundle.reviewed ? t('lang_reviewed', 'Clinically Reviewed') : t('lang_draft', 'Draft Translation (Needs Native QA)');
-    badge.className = bundle.reviewed ? 'badge ok' : 'badge medium';
+    if (badge) {
+      badge.textContent = bundle.reviewed ? t('lang_reviewed', 'Clinically Reviewed') : t('lang_draft', 'Draft Translation (Needs Native QA)');
+      badge.className = bundle.reviewed ? 'badge ok' : 'badge medium';
+    }
   }
 
   function renderRegionDetail(reg) {
