@@ -277,6 +277,11 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
   white-space: pre-wrap; background: var(--surface-alt); border-radius: 6px;
   padding: 10px 12px; font-size: 12px; max-height: 260px; overflow: auto;
 }
+.portal-explain {
+  background: var(--surface-alt); border-left: 3px solid var(--accent);
+  border-radius: 6px; padding: 10px 12px;
+}
+.portal-explain a { display: inline-block; margin-top: 6px; }
 .portal-edu-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 12px;
@@ -306,6 +311,7 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 [dir="rtl"] .dose-high-alert { border-left: 0; border-right: 4px solid var(--danger); }
 [dir="rtl"] .loop-banner { border-left: 0; border-right: 3px solid var(--accent); }
 [dir="rtl"] .emergency-callout { border-left-color: transparent; border-right: 3px solid var(--danger); }
+[dir="rtl"] .portal-explain { border-left: 0; border-right: 3px solid var(--accent); }
 [dir="rtl"] .bed-card { border-left-width: 1px; border-right-width: 3px; }
 [dir="rtl"] .bed-card.occupied { border-left-color: var(--border); border-right-color: var(--danger); }
 [dir="rtl"] .bed-card.available { border-left-color: var(--border); border-right-color: var(--ok); }

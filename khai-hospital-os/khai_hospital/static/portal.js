@@ -339,14 +339,35 @@
     });
   }
 
-  function renderResults(results) {
+  function buildResultExplanation(exp) {
+    const panel = el("div", "portal-explain mt-8");
+    panel.appendChild(el("strong", "", tr("ui_plain_language_explanation", "Plain-language explanation")));
+    panel.appendChild(el("div", "small-txt mt-6", tr("explain_" + exp.rule_id + "_what", exp.what_it_checks)));
+    panel.appendChild(el("div", "small-txt mt-6", tr("explain_plain", exp.plain_language)));
+    panel.appendChild(el("div", "small-txt muted mt-6", tr("explain_disclaimer", exp.disclaimer)));
+    const src = exp.source;
+    if (src && typeof src.source_url === "string" && src.source_url.startsWith("https://")) {
+      const link = document.createElement("a");
+      link.className = "small-txt";
+      link.href = src.source_url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = (src.source_name || "Reference") + " — " + tr("ui_source_link_label", "General reference (opens in a new tab)");
+      panel.appendChild(link);
+    }
+    return panel;
+  }
+
+  function renderResults(results, explanations) {
     const wrap = clear($("portal-results"));
     if (!results.length) {
       wrap.appendChild(el("div", "item-box muted", "No clinician-signed reports have been released yet."));
       return;
     }
+    const byUid = new Map((explanations || []).map((item) => [item.study_uid, item]));
     results.forEach((result) => {
       const box = el("div", "item-box");
+      if (result.study_uid) box.setAttribute("data-study-uid", result.study_uid);
       const head = el("div", "item-head");
       head.appendChild(el("strong", "", (result.modality ? result.modality + " · " : "") + (result.study_type || "Report")));
       head.appendChild(badge("released", "ok"));
@@ -354,6 +375,8 @@
       box.appendChild(el("div", "small-txt muted mt-6", "Released " + (result.released_at || "") + (result.signed_by ? " · " + result.signed_by : "")));
       box.appendChild(el("div", "portal-report mt-8", result.report));
       if (result.release_note) box.appendChild(el("div", "small-txt muted mt-6", result.release_note));
+      const exp = byUid.get(result.study_uid);
+      if (exp) box.appendChild(buildResultExplanation(exp));
       wrap.appendChild(box);
     });
   }
@@ -469,7 +492,7 @@
     renderMedications(summary.medications || []);
     renderDoses(summary.doses || [], engagement);
     renderGaps(summary.care_gaps || []);
-    renderResults(summary.results || []);
+    renderResults(summary.results || [], summary.result_explanations || []);
     renderFollowups(summary.followups || []);
     renderRequests(summary.requests || []);
     renderEducation(summary.education || []);

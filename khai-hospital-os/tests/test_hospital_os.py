@@ -1136,6 +1136,75 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r_issue_after.status_code, 403)
         self.assertEqual(r_issue_after.get_json()["error"], "consent_required")
 
+    def test_plain_language_result_explanations(self):
+        """Released results get rule-based explanations with provenance-tracked links only."""
+        from khai_hospital.result_explanations import explain_released_results
+
+        clin = self._auth(self._login("dr.chen"))
+        demo = self.client.get("/api/portal/meta").get_json()["demo"]
+
+        # An unreleased study (with an AI pre-read) must not reach the portal at all.
+        r_created = self.client.post(
+            "/api/studies",
+            headers=clin,
+            json={"code": "SGP01", "modality": "CT", "study_type": "Chest CT Low-Dose (Lung Nodule Screen)"},
+        )
+        self.assertEqual(r_created.status_code, 201, r_created.get_data(as_text=True))
+        study_uid = r_created.get_json()["study_uid"]
+        r_login = self.client.post(
+            "/api/portal/login",
+            json={"access_code": demo["access_code"], "pin": demo["pin"]},
+        )
+        self.assertEqual(r_login.status_code, 200)
+        portal_headers = self._auth(r_login.get_json()["token"])
+        before = self.client.get("/api/portal/summary", headers=portal_headers).get_json()
+        self.assertEqual(before["results"], [])
+        self.assertEqual(before["result_explanations"], [])
+
+        # Sign-off releases the report; the attached explanation never interprets it.
+        r_sign = self.client.post(
+            f"/api/studies/{study_uid}/signoff",
+            headers=clin,
+            json={"report": "No acute findings. Follow-up as discussed with the patient."},
+        )
+        self.assertEqual(r_sign.status_code, 200, r_sign.get_data(as_text=True))
+        summary = self.client.get("/api/portal/summary", headers=portal_headers).get_json()
+        self.assertEqual(summary["result_explanation_rule_version"], "patient-result-explain-r1")
+        self.assertEqual([r["study_uid"] for r in summary["results"]], [study_uid])
+        self.assertEqual(len(summary["result_explanations"]), 1)
+        exp = summary["result_explanations"][0]
+        self.assertEqual(exp["study_uid"], study_uid)
+        self.assertEqual(exp["rule_id"], "imaging")
+        self.assertIn("does not interpret", exp["plain_language"])
+        self.assertIn("not a diagnosis", exp["disclaimer"].lower())
+        serialised = json.dumps(exp).lower()
+        self.assertNotIn("nodule", serialised)
+        self.assertNotIn("acute", serialised)
+        self.assertNotIn("ai_preread", serialised)
+        source = exp["source"]
+        self.assertIsNotNone(source)
+        self.assertTrue(source["source_url"].startswith("https://"))
+        self.assertIn("MSD", source["source_name"])
+
+        # Lab-style and unknown studies are mapped by static rules, not invented text.
+        conn = connect(self.db_path)
+        try:
+            lab = explain_released_results(
+                conn, [{"study_uid": "LAB-1", "modality": "LAB", "study_type": "Hemoglobin A1c (HbA1c)"}]
+            )[0]
+            self.assertEqual(lab["rule_id"], "hba1c")
+            self.assertTrue(lab["source"]["source_url"].startswith("https://medlineplus.gov/"))
+            generic = explain_released_results(
+                conn, [{"study_uid": "UNK-1", "modality": "MYSTERY", "study_type": "Uncatalogued"}]
+            )[0]
+            self.assertEqual(generic["rule_id"], "general")
+            self.assertTrue(generic["source"]["source_url"].startswith("https://"))
+        finally:
+            conn.close()
+
+        # Staff JWTs still cannot read the patient-scoped summary or its explanations.
+        self.assertEqual(self.client.get("/api/portal/summary", headers=clin).status_code, 401)
+
     def test_patient_portal_entitlement_gating(self):
         admin_token = self._login("admin")
         meta = self.client.get("/api/portal/meta").get_json()

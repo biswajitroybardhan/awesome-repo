@@ -126,9 +126,18 @@ class HospitalUIE2ETest(unittest.TestCase):
                 taken.first.click()
                 page.wait_for_function("() => document.getElementById('toast').textContent.includes('Dose recorded')")
 
-            # 5. Imaging & MDT
+            # 5. Imaging & MDT — sign off a report for the portal demo patient.
             page.click("#nav-mdt")
             page.wait_for_selector("#studies-list .item-box")
+            page.fill("#st-code", "SGP01")
+            page.select_option("#st-mod", "CT")
+            page.fill("#st-type", "Chest CT Low-Dose (Lung Nodule Screen)")
+            page.click("#new-study-form button[type='submit']")
+            page.wait_for_function("() => document.getElementById('studies-list').textContent.includes('SGP01')")
+            sgp_study = page.locator("#studies-list .item-box", has_text="SGP01").first
+            sgp_study.locator("input[placeholder='Specialist signed report...']").fill("Signed report: reviewed with patient.")
+            sgp_study.get_by_role("button", name="Sign Off").click()
+            page.wait_for_function("() => document.getElementById('studies-list').textContent.includes('signed_off')")
 
             # 5b. Bedside Toolkit: calculators, playbooks, ECG lab, references, learning
             page.click("#nav-toolkit")
@@ -257,6 +266,16 @@ class HospitalUIE2ETest(unittest.TestCase):
             self.assertEqual(portal.evaluate("() => localStorage.getItem('khai_portal_lang')"), "ar")
             portal.select_option("#portal-lang-select", "en")
             self.assertEqual(portal.evaluate("() => document.documentElement.dir"), "ltr")
+
+            # Released result carries a deterministic plain-language panel and a safe source link.
+            portal.wait_for_selector("#portal-results .item-box .portal-explain")
+            explain_text = portal.inner_text("#portal-results .portal-explain")
+            self.assertIn("Plain-language explanation", explain_text)
+            self.assertIn("not a diagnosis", explain_text.lower())
+            source_link = portal.locator("#portal-results .portal-explain a").first
+            self.assertTrue(source_link.get_attribute("href").startswith("https://"))
+            self.assertEqual(source_link.get_attribute("target"), "_blank")
+            self.assertIn("noopener", source_link.get_attribute("rel"))
 
             portal.wait_for_function("() => document.getElementById('portal-code-display').textContent.includes('SGP01')")
             portal.wait_for_selector("#portal-med-list .item-box")

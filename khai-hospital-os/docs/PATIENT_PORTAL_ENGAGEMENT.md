@@ -133,7 +133,7 @@ Completing or declining a request also resolves the linked review task.
 |---|---|---|
 | `GET` | `/api/portal/meta` | App name, session length, demo access when seeded. |
 | `POST` | `/api/portal/login` | Exchange access code + PIN for a portal JWT. |
-| `GET` | `/api/portal/summary` | Consent-scoped record summary. |
+| `GET` | `/api/portal/summary` | Consent-scoped record summary, including rule-based result explanations. |
 | `POST` | `/api/portal/checkins` | Submit a symptom check-in. |
 | `POST` | `/api/portal/refills` | Submit a refill request. |
 | `POST` | `/api/portal/appointments` | Submit an appointment request. |
@@ -220,6 +220,34 @@ to the hash-chained audit log (`caregiver_invite_issued`, `caregiver_consent_upd
 The portal UI provides a consent checkbox set on invite and per-profile **Manage consent** /
 **Revoke access** controls. Clinical drafts, AI pre-reads, free-text notes, and the full record
 are never included in a caregiver digest.
+
+---
+
+## 5c. Plain-language result explanations
+
+Every clinician-signed report in **Released results** can show an **Explain this result** panel.
+It is deterministic and rule-based (`result_explanations.py`, `patient-result-explain-r1`):
+static templates are matched by study modality/type and describe the *kind* of test in general
+terms. There is no LLM, no generative text, and no interpretation of the patient's own report.
+
+- Only `status = 'signed_off'` reports with a non-empty clinician report are explained.
+  Draft reports, AI pre-reads, observations/home readings and raw reference ranges are never
+  passed to the explanation helper.
+- Each explanation includes a `what_it_checks` line, a general plain-language note, the
+  disclaimer "Plain language, not a diagnosis", a rule id/version, and a source object.
+- Source links are resolved only from `reference_catalog_items` joined to provenance-tracked
+  `reference_catalog_sources`, restricted to patient-information source types and `https://`
+  URLs. The browser renders them as `target="_blank" rel="noopener noreferrer"` anchors;
+  `connect-src 'self'` means no external fetch occurs.
+- Lab-type templates (CBC, BMP, HbA1c, lipid panel) and procedure templates (imaging, biopsy,
+  endoscopy, spinal tap) use the existing seeded reference catalog. Unknown studies get a
+  generic explanation, never an invented interpretation.
+- The panel is delivered inside the existing consent-scoped `/api/portal/summary` response;
+  no new patient-facing endpoint is added.
+
+Clinical governance still owns interpretation of any result. Localization of the rule text
+follows the same native/clinical review gate as the rest of the i18n baseline; unreviewed
+locales inherit the English template.
 
 ---
 

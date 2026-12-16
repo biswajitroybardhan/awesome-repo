@@ -32,6 +32,8 @@ import jwt
 from .billing import check_entitlement, check_patient_feature_entitlement
 from .db import now_iso
 from .medication_adherence import adherence_metrics, list_doses, plan_snapshot, record_dose
+from .result_explanations import RULE_VERSION as RESULT_EXPLANATION_RULE_VERSION
+from .result_explanations import explain_released_results
 from .security import append_audit, hash_password, sha256_hex, verify_password
 
 PORTAL_RULE_VERSION = "patient-portal-r1"
@@ -883,6 +885,7 @@ def build_portal_summary(conn: sqlite3.Connection, crypto: Any, code: str) -> di
     doses = _doses(conn, code)
     adherence = _patient_adherence(conn, code)
     followups = _followups(conn, code)
+    results = _results(conn, code)
     requests = _requests(conn, code)
     checkins = _checkins(conn, code)
     gaps = _care_gaps(
@@ -908,7 +911,9 @@ def build_portal_summary(conn: sqlite3.Connection, crypto: Any, code: str) -> di
         "medications": meds,
         "doses": doses,
         "adherence": adherence,
-        "results": _results(conn, code),
+        "results": results,
+        "result_explanations": explain_released_results(conn, results),
+        "result_explanation_rule_version": RESULT_EXPLANATION_RULE_VERSION,
         "followups": followups,
         "requests": requests,
         "checkins": checkins,
