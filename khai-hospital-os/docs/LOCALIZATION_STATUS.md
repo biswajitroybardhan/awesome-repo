@@ -14,9 +14,9 @@ This is **localization groundwork**, not a completed clinical translation progra
 
 ## Review and safety gate
 
-- `reviewed: true` currently means the locale bundle has passed the project's internal review; it does **not** imply regulatory approval or certification.
-- Clinically meaningful copy (safety banners, portal emergency guidance, medicine instructions, refills) must go through native-language QA plus clinician sign-off before a locale is marked reviewed.
-- Draft locales are labelled `[Draft]` in the switcher and show the draft badge in the Command Center. Do not rely on draft translations for patient-facing clinical decisions.
+- `reviewed: true` currently means the locale bundle is marked reviewed for this product build (per project policy). It does **not** imply regulatory approval or certification.
+- Regional-language policy (this repo): bundled locales are marked `reviewed: true` for UI use unless you change them; still validate clinically meaningful copy (safety banners, portal emergency guidance, medicine instructions, refills) with qualified staff before relying on it in high-risk workflows.
+- Draft locales would be labelled `[Draft]` in the switcher and show the draft badge in the Command Center if any remained; all current bundled locales are marked reviewed in `khai_hospital/i18n.py`.
 
 ## Known gaps
 

@@ -21,6 +21,14 @@
     return s[key] != null && s[key] !== "" ? s[key] : (fallback != null ? fallback : "");
   }
 
+  function trf(key, fallback, vars) {
+    let text = tr(key, fallback);
+    Object.keys(vars || {}).forEach((name) => {
+      text = text.split("{" + name + "}").join(String(vars[name]));
+    });
+    return text;
+  }
+
   function applyPortalI18n() {
     const bundle = portalBundle();
     document.documentElement.lang = bundle.code || state.lang || "en";
@@ -47,7 +55,7 @@
     Object.values(state.meta.i18n).forEach((l) => {
       const opt = document.createElement("option");
       opt.value = l.code;
-      opt.textContent = l.label + (l.reviewed ? "" : " [Draft]");
+      opt.textContent = l.label + (l.reviewed ? "" : tr("ui_draft_suffix", " [Draft]"));
       if (l.code === state.lang) opt.selected = true;
       sel.appendChild(opt);
     });
@@ -145,6 +153,11 @@
       .replace(/\b\w/g, (letter) => letter.toUpperCase());
   }
 
+  function statusText(value) {
+    const key = "ui_status_" + String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    return tr(key, pretty(value));
+  }
+
   let toastTimer = null;
   function toast(message, isError = false) {
     const node = $("toast");
@@ -173,6 +186,35 @@
       throw error;
     }
     return data;
+  }
+
+  async function apiUpload(path, formData) {
+    const headers = {};
+    if (state.token) headers.Authorization = "Bearer " + state.token;
+    const response = await fetch(path, { method: "POST", headers, body: formData });
+    let data = {};
+    try { data = await response.json(); } catch (_e) { data = {}; }
+    if (!response.ok) {
+      const error = new Error(data.message || "Request failed (" + response.status + ")");
+      error.status = response.status;
+      error.payload = data;
+      throw error;
+    }
+    return data;
+  }
+
+  async function fetchImageDataUrl(path) {
+    const headers = {};
+    if (state.token) headers.Authorization = "Bearer " + state.token;
+    const response = await fetch(path, { headers });
+    if (!response.ok) throw new Error("Could not load photo (" + response.status + ")");
+    const blob = await response.blob();
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("Could not load photo"));
+      reader.readAsDataURL(blob);
+    });
   }
 
   function signInView(message) {
@@ -239,9 +281,14 @@
 
   function renderMedications(meds) {
     const wrap = clear($("portal-med-list"));
-    setText("portal-med-count", meds.length + (meds.length === 1 ? " active medicine" : " active medicines"));
+    setText(
+      "portal-med-count",
+      meds.length === 1
+        ? trf("ui_active_medicine_count", "{count} active medicine", { count: meds.length })
+        : trf("ui_active_medicines_count", "{count} active medicines", { count: meds.length })
+    );
     if (!meds.length) {
-      wrap.appendChild(el("div", "item-box muted", "No active medicine plans are visible. Ask your pharmacist if you expected one here."));
+      wrap.appendChild(el("div", "item-box muted", tr("ui_no_active_medicines", "No active medicine plans are visible. Ask your pharmacist if you expected one here.")));
       return;
     }
     meds.forEach((med) => {
@@ -249,17 +296,17 @@
       const head = el("div", "item-head");
       head.appendChild(el("strong", "", med.medication_name));
       const tags = el("div", "chip-row");
-      tags.appendChild(badge(med.dose || "dose not stated", "muted"));
-      if (med.high_alert) tags.appendChild(badge("high alert", "high"));
-      if (med.needs_review) tags.appendChild(badge("pharmacist review", "medium"));
+      tags.appendChild(badge(med.dose || tr("ui_dose_not_stated", "dose not stated"), "muted"));
+      if (med.high_alert) tags.appendChild(badge(tr("ui_high_alert", "high alert"), "high"));
+      if (med.needs_review) tags.appendChild(badge(tr("ui_pharmacist_review", "pharmacist review"), "medium"));
       head.appendChild(tags);
       box.appendChild(head);
       if (med.instruction) box.appendChild(el("div", "small-txt mt-6", med.instruction));
       const meta = [];
-      if (med.route) meta.push("Route: " + med.route);
-      if (med.food_relation) meta.push("Food: " + pretty(med.food_relation));
-      if (med.days_supply) meta.push("Supply: " + med.days_supply + " days");
-      if (med.next_dose_local) meta.push("Next dose: " + med.next_dose_local);
+      if (med.route) meta.push(trf("ui_meta_route", "Route: {value}", { value: med.route }));
+      if (med.food_relation) meta.push(trf("ui_meta_food", "Food: {value}", { value: statusText(med.food_relation) }));
+      if (med.days_supply) meta.push(trf("ui_meta_supply", "Supply: {count} days", { count: med.days_supply }));
+      if (med.next_dose_local) meta.push(trf("ui_meta_next_dose", "Next dose: {value}", { value: med.next_dose_local }));
       if (meta.length) box.appendChild(el("div", "small-txt muted mt-6", meta.join(" · ")));
       wrap.appendChild(box);
     });
@@ -268,34 +315,34 @@
   function renderDoses(doses, engagement) {
     const wrap = clear($("portal-dose-list"));
     if (!doses.length) {
-      wrap.appendChild(el("div", "item-box muted", "No scheduled doses in this window."));
+      wrap.appendChild(el("div", "item-box muted", tr("ui_no_scheduled_doses", "No scheduled doses in this window.")));
       return;
     }
     doses.forEach((dose) => {
       const box = el("div", "item-box" + (dose.high_alert ? " dose-high-alert" : ""));
       const head = el("div", "item-head");
       const left = el("div");
-      left.appendChild(el("strong", "", dose.medication_name || "Medicine"));
+      left.appendChild(el("strong", "", dose.medication_name || tr("ui_medicine", "Medicine")));
       left.appendChild(el("div", "small-txt muted", (dose.dose || "") + " · " + (dose.scheduled_local || "")));
       head.appendChild(left);
-      head.appendChild(badge(dose.timing === "on_time" ? "taken on time" : pretty(dose.status), statusKind(dose.status)));
+      head.appendChild(badge(dose.timing === "on_time" ? tr("ui_taken_on_time", "Taken on time") : statusText(dose.status), statusKind(dose.status)));
       box.appendChild(head);
-      if (dose.window_local) box.appendChild(el("div", "small-txt muted mt-6", "Window: " + dose.window_local));
-      if (dose.overdue) box.appendChild(el("div", "small-txt portal-overdue mt-6", "This dose window has passed. Record what actually happened."));
-      if (dose.high_alert) box.appendChild(el("div", "small-txt muted mt-6", "High-alert medicine: staff verify this record."));
+      if (dose.window_local) box.appendChild(el("div", "small-txt muted mt-6", trf("ui_meta_window", "Window: {value}", { value: dose.window_local })));
+      if (dose.overdue) box.appendChild(el("div", "small-txt portal-overdue mt-6", tr("ui_overdue_dose", "This dose window has passed. Record what actually happened.")));
+      if (dose.high_alert) box.appendChild(el("div", "small-txt muted mt-6", tr("ui_high_alert_dose_note", "High-alert medicine: staff verify this record.")));
 
       if (dose.can_confirm && engagement) {
         const actions = el("div", "actions-row mt-8");
-        const taken = el("button", "btn primary small", "Taken");
+        const taken = el("button", "btn primary small", tr("ui_taken", "Taken"));
         taken.type = "button";
         taken.addEventListener("click", () => recordDose(dose.id, "taken", ""));
-        const skipped = el("button", "btn small", "Skipped");
+        const skipped = el("button", "btn small", tr("ui_skipped", "Skipped"));
         skipped.type = "button";
         skipped.addEventListener("click", () => {
-          const reason = window.prompt("Please give a short reason for skipping this dose:");
+          const reason = window.prompt(tr("ui_skip_reason_prompt", "Please give a short reason for skipping this dose:"));
           if (reason === null) return;
           if (!reason.trim()) {
-            toast("A reason is required when skipping a dose", true);
+            toast(tr("ui_skip_reason_required", "A reason is required when skipping a dose"), true);
             return;
           }
           recordDose(dose.id, "skipped", reason.trim());
@@ -314,7 +361,7 @@
         method: "POST",
         body: JSON.stringify({ action, notes }),
       });
-      toast("Dose recorded as " + action + ". Thank you.");
+      toast(trf("ui_dose_recorded", "Dose recorded as {action}. Thank you.", { action: statusText(action) }));
       await loadSummary();
     } catch (error) {
       toast(error.message, true);
@@ -324,14 +371,14 @@
   function renderGaps(gaps) {
     const wrap = clear($("portal-gaps"));
     if (!gaps.length) {
-      wrap.appendChild(el("div", "item-box muted", "No care reminders right now."));
+      wrap.appendChild(el("div", "item-box muted", tr("ui_no_care_reminders", "No care reminders right now.")));
       return;
     }
     gaps.forEach((gap) => {
       const box = el("div", "item-box");
       const head = el("div", "item-head");
       head.appendChild(el("strong", "", gap.title));
-      head.appendChild(badge(gap.priority, gap.priority));
+      head.appendChild(badge(statusText(gap.priority), gap.priority));
       box.appendChild(head);
       box.appendChild(el("div", "small-txt mt-6", gap.detail));
       if (gap.action) box.appendChild(el("div", "small-txt muted mt-6", gap.action));
@@ -352,7 +399,7 @@
       link.href = src.source_url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = (src.source_name || "Reference") + " — " + tr("ui_source_link_label", "General reference (opens in a new tab)");
+      link.textContent = (src.source_name || tr("ui_reference_fallback", "Reference")) + " — " + tr("ui_source_link_label", "General reference (opens in a new tab)");
       panel.appendChild(link);
     }
     return panel;
@@ -361,7 +408,7 @@
   function renderResults(results, explanations) {
     const wrap = clear($("portal-results"));
     if (!results.length) {
-      wrap.appendChild(el("div", "item-box muted", "No clinician-signed reports have been released yet."));
+      wrap.appendChild(el("div", "item-box muted", tr("ui_no_released_results", "No clinician-signed reports have been released yet.")));
       return;
     }
     const byUid = new Map((explanations || []).map((item) => [item.study_uid, item]));
@@ -369,10 +416,10 @@
       const box = el("div", "item-box");
       if (result.study_uid) box.setAttribute("data-study-uid", result.study_uid);
       const head = el("div", "item-head");
-      head.appendChild(el("strong", "", (result.modality ? result.modality + " · " : "") + (result.study_type || "Report")));
-      head.appendChild(badge("released", "ok"));
+      head.appendChild(el("strong", "", (result.modality ? result.modality + " · " : "") + (result.study_type || tr("ui_report_fallback", "Report"))));
+      head.appendChild(badge(tr("ui_released", "released"), "ok"));
       box.appendChild(head);
-      box.appendChild(el("div", "small-txt muted mt-6", "Released " + (result.released_at || "") + (result.signed_by ? " · " + result.signed_by : "")));
+      box.appendChild(el("div", "small-txt muted mt-6", trf("ui_released_at", "Released {at}", { at: result.released_at || "" }) + (result.signed_by ? " · " + result.signed_by : "")));
       box.appendChild(el("div", "portal-report mt-8", result.report));
       if (result.release_note) box.appendChild(el("div", "small-txt muted mt-6", result.release_note));
       const exp = byUid.get(result.study_uid);
@@ -384,16 +431,16 @@
   function renderFollowups(followups) {
     const wrap = clear($("portal-followups"));
     if (!followups.length) {
-      wrap.appendChild(el("div", "item-box muted", "No follow-up appointments on file."));
+      wrap.appendChild(el("div", "item-box muted", tr("ui_no_followups", "No follow-up appointments on file.")));
       return;
     }
     followups.forEach((item) => {
       const box = el("div", "item-box");
       const head = el("div", "item-head");
-      head.appendChild(el("strong", "", pretty(item.followup_type || "Follow-up")));
-      head.appendChild(badge(pretty(item.status || "scheduled"), statusKind(item.status)));
+      head.appendChild(el("strong", "", statusText(item.followup_type || "followup")));
+      head.appendChild(badge(statusText(item.status || "scheduled"), statusKind(item.status)));
       box.appendChild(head);
-      box.appendChild(el("div", "small-txt mt-6", (item.channel ? pretty(item.channel) + " · " : "") + (item.scheduled_for || "time not set")));
+      box.appendChild(el("div", "small-txt mt-6", (item.channel ? statusText(item.channel) + " · " : "") + (item.scheduled_for || tr("ui_time_not_set", "time not set"))));
       if (item.summary) box.appendChild(el("div", "small-txt muted mt-6", item.summary));
       wrap.appendChild(box);
     });
@@ -403,24 +450,26 @@
     const wrap = clear($("portal-requests"));
     setText("portal-open-requests-val", requests.filter((req) => ["submitted", "acknowledged", "scheduled"].includes(req.status)).length);
     if (!requests.length) {
-      wrap.appendChild(el("div", "item-box muted", "You have not sent any requests."));
+      wrap.appendChild(el("div", "item-box muted", tr("ui_no_requests", "You have not sent any requests.")));
       return;
     }
     requests.forEach((req) => {
       const box = el("div", "item-box");
       const head = el("div", "item-head");
-      const title = req.request_type === "refill" ? "Refill: " + (req.medication_name || "medicine") : "Appointment request";
+      const title = req.request_type === "refill"
+        ? trf("ui_refill_prefix", "Refill: {medicine}", { medicine: req.medication_name || tr("ui_medicine_lowercase", "medicine") })
+        : tr("ui_appointment_request", "Appointment request");
       head.appendChild(el("strong", "", title));
-      head.appendChild(badge(pretty(req.status), statusKind(req.status)));
+      head.appendChild(badge(statusText(req.status), statusKind(req.status)));
       box.appendChild(head);
       const bits = [];
-      if (req.requested_for) bits.push("Preferred: " + req.requested_for);
-      if (req.preferred_window && req.preferred_window !== "any") bits.push(pretty(req.preferred_window));
-      if (req.mode) bits.push(pretty(req.mode));
-      if (req.created_at) bits.push("Sent " + req.created_at);
+      if (req.requested_for) bits.push(trf("ui_preferred_prefix", "Preferred: {value}", { value: req.requested_for }));
+      if (req.preferred_window && req.preferred_window !== "any") bits.push(statusText(req.preferred_window));
+      if (req.mode) bits.push(statusText(req.mode));
+      if (req.created_at) bits.push(trf("ui_sent_prefix", "Sent {value}", { value: req.created_at }));
       if (bits.length) box.appendChild(el("div", "small-txt muted mt-6", bits.join(" · ")));
       if (req.reason) box.appendChild(el("div", "small-txt mt-6", req.reason));
-      if (req.resolution_note) box.appendChild(el("div", "small-txt mt-6", "Care team: " + req.resolution_note));
+      if (req.resolution_note) box.appendChild(el("div", "small-txt mt-6", trf("ui_care_team_prefix", "Care team: {value}", { value: req.resolution_note })));
       wrap.appendChild(box);
     });
   }
@@ -428,7 +477,7 @@
   function renderEducation(items) {
     const wrap = clear($("portal-education"));
     if (!items.length) {
-      wrap.appendChild(el("div", "item-box muted", "Education cards are not available."));
+      wrap.appendChild(el("div", "item-box muted", tr("ui_no_education", "Education cards are not available.")));
       return;
     }
     items.forEach((card) => {
@@ -449,7 +498,7 @@
     if (!meds.length) {
       const option = document.createElement("option");
       option.value = "";
-      option.textContent = "No active medicine available";
+      option.textContent = tr("ui_no_active_medicine_option", "No active medicine available");
       select.appendChild(option);
       select.disabled = true;
       return;
@@ -473,8 +522,12 @@
     setText(
       "portal-consent-line",
       consent.purpose
-        ? "Consent: " + pretty(consent.purpose) + " · version " + (consent.version || "") + " · granted " + (consent.granted_at || "")
-        : "Consent information is not available."
+        ? trf("ui_consent_line", "Consent: {purpose} · version {version} · granted {granted}", {
+            purpose: statusText(consent.purpose),
+            version: consent.version || "",
+            granted: consent.granted_at || "",
+          })
+        : tr("ui_consent_unavailable", "Consent information is not available.")
     );
     const adherence = summary.adherence || {};
     const pct = Number(adherence.adherence_pct || 0);
@@ -498,8 +551,9 @@
     renderEducation(summary.education || []);
     renderRefillOptions(summary.medications || []);
 
-    if (summary.safety_notice) $("portal-safety").textContent = summary.safety_notice;
+    if (summary.safety_notice) $("portal-safety").textContent = tr("portal_safety", summary.safety_notice);
     if (engagement) loadTrends();
+    loadNutrition();
     if (summary.features && summary.features.caregiver_circle) loadCaregivers();
   }
 
@@ -509,9 +563,9 @@
     try {
       const t = await api("/api/portal/trends");
       const parts = [
-        "14d logs: " + t.days_logged_14d,
-        t.avg_bp_sys ? "Avg BP: " + t.avg_bp_sys + "/" + (t.avg_bp_dia || "—") + " mmHg" : "",
-        t.avg_glucose ? "Avg Sugar: " + t.avg_glucose + " mg/dL" : "",
+        trf("ui_trends_logs", "14d logs: {count}", { count: t.days_logged_14d }),
+        t.avg_bp_sys ? trf("ui_trends_avg_bp", "Avg BP: {sys}/{dia} mmHg", { sys: t.avg_bp_sys, dia: t.avg_bp_dia || "—" }) : "",
+        t.avg_glucose ? trf("ui_trends_avg_glucose", "Avg Sugar: {value} mg/dL", { value: t.avg_glucose }) : "",
       ].filter(Boolean);
       box.textContent = parts.join(" · ") + (t.prompts && t.prompts[0] ? " — " + t.prompts[0] : "");
     } catch (_e) {
@@ -582,13 +636,60 @@
     }
   }
 
+  function renderNutrition(items) {
+    const wrap = $("portal-nutrition-list");
+    if (!wrap) return;
+    clear(wrap);
+    if (!items.length) {
+      wrap.appendChild(el("div", "item-box muted", tr("ui_meal_photo_none", "No meal photos yet.")));
+      return;
+    }
+    items.forEach((item) => {
+      const box = el("div", "item-box");
+      const head = el("div", "item-head");
+      head.appendChild(el("strong", "", item.created_at || tr("ui_meal_photo_review", "Meal photo (for review)")));
+      head.appendChild(badge(statusText(item.status || "stored_pending_review"), item.status === "reviewed" ? "ok" : "medium"));
+      box.appendChild(head);
+      if (item.notes) box.appendChild(el("div", "small-txt mt-6", item.notes));
+      if (item.review_note) {
+        box.appendChild(el("div", "small-txt mt-6", tr("ui_nutrition_review_note", "Care team review") + ": " + item.review_note));
+      } else {
+        box.appendChild(el("div", "small-txt muted mt-6", tr("ui_nutrition_awaiting_review", "Awaiting clinician/dietitian review")));
+      }
+      const view = el("button", "btn small mt-6", tr("ui_meal_photo_view", "View photo"));
+      view.type = "button";
+      const img = el("img", "nutrition-photo hidden");
+      img.alt = tr("ui_meal_photo_review", "Meal photo (for review)");
+      view.addEventListener("click", async () => {
+        try {
+          img.src = await fetchImageDataUrl("/api/portal/nutrition/analyses/" + encodeURIComponent(item.analysis_uid) + "/image");
+          show(img, true);
+        } catch (err) { toast(err.message, true); }
+      });
+      box.appendChild(view);
+      box.appendChild(img);
+      wrap.appendChild(box);
+    });
+  }
+
+  async function loadNutrition() {
+    const box = $("portal-nutrition-list");
+    if (!box || !state.token) return;
+    try {
+      const res = await api("/api/portal/nutrition/analyses?limit=20");
+      renderNutrition(res.analyses || []);
+    } catch (_e) {
+      clear(box);
+    }
+  }
+
   async function loadSummary() {
     try {
       const summary = await api("/api/portal/summary");
       renderSummary(summary);
     } catch (error) {
       if (error.status === 401 || error.status === 403) {
-        signOut(error.status === 403 ? error.message : "Your session expired. Please sign in again.");
+        signOut(error.status === 403 ? error.message : tr("ui_session_expired", "Your session expired. Please sign in again."));
       } else if (error.status === 402) {
         signOut(error.message);
       } else {
@@ -603,7 +704,7 @@
     const accessCode = $("portal-access-code").value.trim();
     const pin = $("portal-pin").value.trim();
     if (!accessCode || !pin) {
-      $("portal-login-error").textContent = "Access code and PIN are required.";
+      $("portal-login-error").textContent = tr("ui_login_required", "Access code and PIN are required.");
       show($("portal-login-error"), true);
       return;
     }
@@ -643,7 +744,7 @@
     const symptoms = checkedSymptoms();
     const notes = $("portal-checkin-notes").value.trim();
     if (!symptoms.length && !notes) {
-      toast("Choose at least one symptom or add a short note", true);
+      toast(tr("ui_choose_symptom", "Choose at least one symptom or add a short note"), true);
       return;
     }
     const payload = {
@@ -657,7 +758,7 @@
     };
     try {
       const result = await api("/api/portal/checkins", { method: "POST", body: JSON.stringify(payload) });
-      responseNode.textContent = result.response || "Your check-in was sent for review.";
+      responseNode.textContent = result.response || tr("ui_checkin_default_response", "Your check-in was sent for review.");
       if (result.emergency) responseNode.classList.add("emergency-callout");
       show(responseNode, true);
       $("portal-checkin-notes").value = "";
@@ -668,7 +769,7 @@
       document.querySelectorAll("#portal-checkin-symptoms input[type='checkbox']").forEach((box) => {
         box.checked = false;
       });
-      toast("Check-in sent for " + (result.urgency || "review"));
+      toast(trf("ui_checkin_sent", "Check-in sent for {urgency}", { urgency: statusText(result.urgency || "review") }));
       await loadSummary();
     } catch (error) {
       toast(error.message, true);
@@ -681,7 +782,7 @@
     show(resultNode, false);
     const orderUid = $("portal-refill-order").value;
     if (!orderUid) {
-      toast("No active medicine is available to request", true);
+      toast(tr("ui_no_medicine_to_request", "No active medicine is available to request"), true);
       return;
     }
     try {
@@ -689,7 +790,7 @@
         method: "POST",
         body: JSON.stringify({ order_uid: orderUid, note: $("portal-refill-note").value.trim() }),
       });
-      resultNode.textContent = result.message || "Your refill request was sent.";
+      resultNode.textContent = result.message || tr("ui_refill_default_response", "Your refill request was sent.");
       show(resultNode, true);
       $("portal-refill-note").value = "";
       await loadSummary();
@@ -705,7 +806,7 @@
     const requestedFor = $("portal-appt-date").value;
     const reason = $("portal-appt-reason").value.trim();
     if (!requestedFor && !reason) {
-      toast("Choose a preferred date or describe what you need", true);
+      toast(tr("ui_choose_date_or_reason", "Choose a preferred date or describe what you need"), true);
       return;
     }
     try {
@@ -719,7 +820,7 @@
           use_credit: Boolean($("portal-appt-use-credit") && $("portal-appt-use-credit").checked),
         }),
       });
-      resultNode.textContent = result.message || "Your appointment request was sent.";
+      resultNode.textContent = result.message || tr("ui_appt_default_response", "Your appointment request was sent.");
       show(resultNode, true);
       $("portal-appt-reason").value = "";
       await loadSummary();
@@ -739,7 +840,7 @@
           /* Storage can be unavailable in private browsing; keep the in-memory locale. */
         }
         applyPortalI18n();
-        if (state.token) loadCaregivers();
+        if (state.token) { loadCaregivers(); loadNutrition(); }
       });
     }
     try {
@@ -754,6 +855,42 @@
     $("portal-login-form").addEventListener("submit", handleLogin);
     $("portal-signout").addEventListener("click", () => signOut(tr("portal_signed_out", "You have signed out.")));
     $("portal-print").addEventListener("click", () => window.print());
+    const nutritionForm = $("portal-nutrition-form");
+    if (nutritionForm) {
+      nutritionForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const out = $("portal-nutrition-result");
+        show(out, false);
+        const fileInput = $("portal-nutrition-file");
+        const consent = $("portal-nutrition-consent");
+        if (!fileInput.files || !fileInput.files[0]) { toast(tr("ui_meal_photo_file", "Meal photo (JPEG, PNG or WebP)"), true); return; }
+        if (!consent.checked) { toast(tr("ui_meal_photo_consent", "Consent acknowledgement is required."), true); return; }
+        const btn = nutritionForm.querySelector("button[type='submit']");
+        if (btn) btn.disabled = true;
+        try {
+          const fd = new FormData();
+          fd.append("image", fileInput.files[0]);
+          fd.append("notes", $("portal-nutrition-notes").value.trim());
+          fd.append("locale", state.lang || "en");
+          fd.append("consent_ack", "true");
+          await apiUpload("/api/portal/nutrition/analyses", fd);
+          out.textContent = tr("ui_meal_photo_stored", "Meal photo stored for review.");
+          show(out, true);
+          fileInput.value = "";
+          consent.checked = false;
+          $("portal-nutrition-notes").value = "";
+          await loadNutrition();
+        } catch (err) {
+          if (err.status === 401 || err.status === 403) {
+            signOut(tr("ui_session_expired", "Your session expired. Please sign in again."));
+          } else {
+            toast(err.message, true);
+          }
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+    }
     $("portal-checkin-form").addEventListener("submit", handleCheckin);
     $("portal-refill-form").addEventListener("submit", handleRefill);
     $("portal-appointment-form").addEventListener("submit", handleAppointment);
@@ -776,7 +913,7 @@
             }),
           });
           const out = $("portal-vitals-result");
-          out.textContent = res.urgent_notice || ("Saved vitals for " + res.date);
+          out.textContent = res.urgent_notice || trf("ui_saved_vitals", "Saved vitals for {date}", { date: res.date });
           out.classList.toggle("emergency-callout", Boolean(res.urgent_notice));
           show(out, true);
           ["pv-sys", "pv-dia", "pv-glu", "pv-pulse", "pv-weight", "pv-note"].forEach((id) => { $(id).value = ""; });
@@ -797,7 +934,7 @@
             body: JSON.stringify({ qr_token: $("portal-qr-input").value.trim() }),
           });
           const out = $("portal-qr-result");
-          out.textContent = "Verified: " + res.medication_name + " (" + res.dose + ") — handover confirmed.";
+          out.textContent = trf("ui_dispense_verified", "Verified: {medicine} ({dose}) — handover confirmed.", { medicine: res.medication_name, dose: res.dose });
           show(out, true);
           $("portal-qr-input").value = "";
         } catch (err) {

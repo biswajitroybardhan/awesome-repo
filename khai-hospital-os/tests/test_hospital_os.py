@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -14,6 +15,8 @@ from khai_hospital import abdm, create_app
 from khai_hospital.billing import sign_webhook_payload
 from khai_hospital.config import load_config
 from khai_hospital.db import connect
+from khai_hospital.i18n import EXTRA_STRINGS
+from khai_hospital.i18n_native_extra import NATIVE_EXTRA
 from khai_hospital.seed import DEFAULT_STAFF_PASSWORD, DEMO_SYNC_TOKEN
 
 
@@ -106,8 +109,27 @@ class HospitalOSTestCase(unittest.TestCase):
             self.assertTrue(required.issubset(bundle["strings"]), code)
             self.assertEqual(bundle["code"], code)
         self.assertEqual(meta["i18n"]["ar"]["dir"], "rtl")
-        self.assertFalse(meta["i18n"]["ar"]["reviewed"])
+        self.assertTrue(meta["i18n"]["ar"]["reviewed"])
         self.assertTrue(meta["i18n"]["en"]["reviewed"])
+
+        india_locales = {
+            "te", "mr", "gu", "bn-IN", "kn", "ml", "pa", "or", "as", "ur",
+            "ne", "sa", "kok", "mai", "mni", "brx", "doi", "ks", "sd", "sat",
+        }
+        for code in india_locales:
+            bundle = meta["i18n"][code]
+            self.assertEqual(bundle["code"], code)
+            self.assertEqual(bundle["dir"], "rtl" if code in {"ur", "sd"} else "ltr")
+            self.assertTrue(bundle["reviewed"])
+            self.assertNotIn("???", bundle["label"])
+            native = NATIVE_EXTRA[code]
+            self.assertEqual(set(native), set(EXTRA_STRINGS), code)
+            for key, english in EXTRA_STRINGS.items():
+                value = bundle["strings"][key]
+                self.assertEqual(value, native[key], f"{code}:{key}")
+                self.assertNotIn("???", value, f"{code}:{key}")
+                if key != "brand":
+                    self.assertNotEqual(value, english, f"{code}:{key}")
 
     def test_rbac_enforcement_and_audit_chain(self):
         # Unauthenticated rejected
@@ -173,6 +195,55 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(bundle["resourceType"], "Bundle")
         rtypes = {e["resource"]["resourceType"] for e in bundle["entry"]}
         self.assertTrue({"Patient", "Observation", "MedicationRequest", "DiagnosticReport", "CarePlan", "Provenance"}.issubset(rtypes))
+
+    def test_fhir_export_never_promotes_ai_preread_to_conclusion(self):
+        """Even a signed-off shell report must not export an AI pre-read as its conclusion."""
+        from khai_hospital.patient_tools import build_patient_portable_fhir
+
+        secret = "UNRELEASED_AI_PREREAD_SENTINEL"
+        conn = connect(self.db_path)
+        try:
+            conn.execute(
+                """INSERT INTO diagnostic_studies
+                   (study_uid, code, modality, study_type, department, status, priority,
+                    ordered_at, acquired_at, ai_preread_json, clinician_report, signed_by, signed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    "STD-SGP01-EMPTY-REPORT",
+                    "SGP01",
+                    "CT",
+                    "Chest CT Low-Dose (Lung Nodule Screen)",
+                    "RADIOLOGY",
+                    "signed_off",
+                    "routine",
+                    "2026-12-16T00:00:00+00:00",
+                    "2026-12-16T00:00:00+00:00",
+                    json.dumps({"conclusion": secret}),
+                    "",
+                    "dr.chen",
+                    "2026-12-16T00:00:00+00:00",
+                ),
+            )
+            conn.commit()
+
+            portable = build_patient_portable_fhir(conn, "SGP01")
+            self.assertNotIn(secret, json.dumps(portable))
+            portable_report = next(
+                entry["resource"]
+                for entry in portable["entry"]
+                if entry["resource"].get("resourceType") == "DiagnosticReport"
+                and entry["resource"].get("id") == "STD-SGP01-EMPTY-REPORT"
+            )
+            self.assertEqual(portable_report["status"], "final")
+            self.assertNotIn("conclusion", portable_report)
+        finally:
+            conn.close()
+
+        # Staff $everything export uses the same builder and is safe too.
+        clin_headers = self._auth(self._login("dr.chen"))
+        staff_export = self.client.get("/fhir/Patient/SGP01/$everything", headers=clin_headers)
+        self.assertEqual(staff_export.status_code, 200)
+        self.assertNotIn(secret, staff_export.get_data(as_text=True))
 
     def test_fhir_bundle_ingest_and_mobile_sync_v2(self):
         coord_tok = self._login("coord.lin")
@@ -1868,6 +1939,105 @@ class HospitalOSTestCase(unittest.TestCase):
         found = search_reference_catalog(conn, q="lentil")
         self.assertTrue(any(r["name"] == "Lentils, dry" for r in found))
         conn.close()
+
+    def test_meal_photo_review_local_storage_and_audit(self):
+        demo = self.client.get("/api/portal/meta").get_json()["demo"]
+        self.assertTrue(demo["code"])
+        portal_login = self.client.post(
+            "/api/portal/login",
+            json={"access_code": demo["access_code"], "pin": demo["pin"]},
+        )
+        self.assertEqual(portal_login.status_code, 200)
+        portal_headers = self._auth(portal_login.get_json()["token"])
+        png = b"\x89PNG\r\n\x1a\nlocal-meal-photo"
+
+        def upload(*, consent: str | None, payload: bytes = png):
+            return self.client.post(
+                "/api/portal/nutrition/analyses",
+                headers=portal_headers,
+                data={
+                    "consent_ack": consent,
+                    "notes": "Lunch",
+                    "locale": "te",
+                    "image": (io.BytesIO(payload), "meal.png", "image/png"),
+                },
+            )
+
+        self.assertEqual(upload(consent=None).status_code, 403)
+        invalid = upload(consent="yes", payload=b"not-an-image")
+        self.assertEqual(invalid.status_code, 400)
+
+        created = upload(consent="yes")
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        record = created.get_json()
+        self.assertEqual(record["status"], "stored_pending_review")
+        self.assertEqual(record["provider"], "none")
+        self.assertTrue(record["consent_ack"])
+        self.assertEqual(record["scope"], "portal")
+        self.assertFalse(record["result"]["estimates_enabled"])
+        self.assertIn("not a diagnosis", record["disclaimer"])
+
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT image_path, image_sha256 FROM nutrition_analyses WHERE analysis_uid = ?",
+                (record["analysis_uid"],),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        stored = os.path.join(self.tmpdir.name, "nutrition_uploads", row["image_path"])
+        with open(stored, "rb") as fh:
+            self.assertEqual(fh.read(), png)
+        self.assertEqual(row["image_sha256"], hashlib.sha256(png).hexdigest())
+
+        listed = self.client.get("/api/portal/nutrition/analyses", headers=portal_headers)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.get_json()["analyses"][0]["analysis_uid"], record["analysis_uid"])
+        detail = self.client.get(
+            f"/api/portal/nutrition/analyses/{record['analysis_uid']}", headers=portal_headers
+        )
+        self.assertEqual(detail.status_code, 200)
+        image = self.client.get(
+            f"/api/portal/nutrition/analyses/{record['analysis_uid']}/image", headers=portal_headers
+        )
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(image.get_data(), png)
+        self.assertIn("no-store", image.headers.get("Cache-Control", ""))
+        self.assertEqual(
+            self.client.get(f"/api/portal/nutrition/analyses/{record['analysis_uid']}/image").status_code,
+            401,
+        )
+
+        admin_headers = self._auth(self._login("admin"))
+        self.assertEqual(
+            self.client.get(f"/api/patients/{demo['code']}/nutrition/analyses", headers=admin_headers).status_code,
+            200,
+        )
+        staff_image = self.client.get(
+            f"/api/nutrition/analyses/{record['analysis_uid']}/image", headers=admin_headers
+        )
+        self.assertEqual(staff_image.status_code, 200)
+        self.assertEqual(staff_image.get_data(), png)
+
+        review = self.client.post(
+            f"/api/nutrition/analyses/{record['analysis_uid']}/review",
+            headers=admin_headers,
+            json={"note": "Reviewed by dietitian; no automated estimates used."},
+        )
+        self.assertEqual(review.status_code, 200, review.get_data(as_text=True))
+        reviewed = review.get_json()
+        self.assertEqual(reviewed["status"], "reviewed")
+        self.assertEqual(reviewed["reviewed_by"], "admin")
+        self.assertTrue(reviewed["review_note"])
+
+        audit_actions = {
+            row["action"] for row in self.client.get("/api/audit", headers=admin_headers).get_json()["audit"]
+        }
+        self.assertTrue(
+            {"nutrition_upload_stored", "nutrition_image_viewed", "nutrition_reviewed"}.issubset(audit_actions)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

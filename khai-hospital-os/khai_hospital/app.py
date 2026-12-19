@@ -64,6 +64,15 @@ from .interoperability import (
     parse_and_ingest_hl7,
     validate_fhir_rail,
 )
+from .nutrition_review import (
+    NutritionError,
+    get_analysis,
+    image_path_for,
+    list_analyses,
+    load_record,
+    review_analysis,
+    save_upload,
+)
 from .medication_adherence import (
     adherence_snapshot,
     adherence_summary,
@@ -337,6 +346,28 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
 
     def toolkit_error(exc: ToolkitError):
         return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+
+    def nutrition_error(exc: NutritionError):
+        return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+
+    def nutrition_unavailable():
+        return jsonify({"error": "nutrition_disabled", "message": "Meal-photo review is not enabled on this server."}), 503
+
+    def nutrition_image_response(row, actor: str, role: str, action: str):
+        try:
+            path = image_path_for(cfg.get("NUTRITION_UPLOAD_DIR", ""), row)
+        except NutritionError as exc:
+            return nutrition_error(exc)
+        append_audit(
+            g.db, actor=actor, role=role, action=action,
+            resource_type="nutrition_analysis", resource_id=row["analysis_uid"],
+            region_code=active_region_code(g.db), detail={"code": row["code"]},
+        )
+        g.db.commit()
+        return Response(
+            path.read_bytes(), mimetype=row["mime_type"] or "application/octet-stream",
+            headers={"Content-Disposition": "inline", "Cache-Control": "private, no-store"},
+        )
 
     def require_portal_session(fn):
         """Authenticate a patient portal session; staff JWTs are rejected here."""
@@ -626,6 +657,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 "demo": demo,
                 "i18n": get_i18n_bundle(),
                 "session_hours": max(1, int(cfg.get("PATIENT_PORTAL_SESSION_HOURS", 2))),
+                "nutrition_enabled": bool(cfg.get("NUTRITION_ENABLED", False)),
             }
         )
 
@@ -797,6 +829,60 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         if not ok:
             return jsonify({"error": "entitlement_required", "message": reason}), 402
         return jsonify(get_portal_trends(g.db, g.crypto, g.portal["code"]))
+
+    @app.post("/api/portal/nutrition/analyses")
+    @limiter.limit("20 per minute")
+    @require_portal_session
+    def portal_nutrition_upload():
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        try:
+            result = save_upload(
+                g.db, cfg.get("NUTRITION_UPLOAD_DIR", ""), int(cfg.get("NUTRITION_MAX_IMAGE_BYTES", 10 * 1024 * 1024)),
+                code=g.portal["code"], scope="portal",
+                actor=f"patient:{g.portal['code']}", role="patient",
+                region_code=active_region_code(g.db),
+                file_obj=request.files.get("image"),
+                notes=request.form.get("notes") or "",
+                locale=request.form.get("locale") or "",
+                consent_ack=request.form.get("consent_ack"),
+            )
+        except NutritionError as exc:
+            return nutrition_error(exc)
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.get("/api/portal/nutrition/analyses")
+    @require_portal_session
+    def portal_nutrition_list():
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        try:
+            limit = int(request.args.get("limit") or 20)
+        except (TypeError, ValueError):
+            limit = 20
+        return jsonify({"analyses": list_analyses(g.db, g.portal["code"], limit=limit)})
+
+    @app.get("/api/portal/nutrition/analyses/<analysis_uid>")
+    @require_portal_session
+    def portal_nutrition_detail(analysis_uid: str):
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        try:
+            return jsonify(get_analysis(g.db, analysis_uid, code=g.portal["code"]))
+        except NutritionError as exc:
+            return nutrition_error(exc)
+
+    @app.get("/api/portal/nutrition/analyses/<analysis_uid>/image")
+    @require_portal_session
+    def portal_nutrition_image(analysis_uid: str):
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        try:
+            row = load_record(g.db, analysis_uid, code=g.portal["code"])
+        except NutritionError as exc:
+            return nutrition_error(exc)
+        return nutrition_image_response(row, f"patient:{g.portal['code']}", "patient", "nutrition_image_viewed")
 
     @app.post("/api/portal/verify-dispense-qr")
     @require_portal_session
@@ -1012,6 +1098,79 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             )
         except PortalError as exc:
             return portal_error(exc)
+        g.db.commit()
+        return jsonify(result)
+
+    @app.post("/api/patients/<code>/nutrition/analyses")
+    @limiter.limit("20 per minute")
+    @require_roles("coordinator", "clinician", "pharmacist", "admin")
+    def staff_nutrition_upload(code: str):
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        try:
+            result = save_upload(
+                g.db, cfg.get("NUTRITION_UPLOAD_DIR", ""), int(cfg.get("NUTRITION_MAX_IMAGE_BYTES", 10 * 1024 * 1024)),
+                code=code, scope="clinic",
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+                file_obj=request.files.get("image"),
+                notes=request.form.get("notes") or "",
+                locale=request.form.get("locale") or "",
+                consent_ack=request.form.get("consent_ack"),
+            )
+        except NutritionError as exc:
+            return nutrition_error(exc)
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.get("/api/patients/<code>/nutrition/analyses")
+    @require_roles("coordinator", "clinician", "pharmacist", "admin")
+    def staff_nutrition_list(code: str):
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        if not g.db.execute("SELECT code FROM patients WHERE code = ?", (code,)).fetchone():
+            return jsonify({"error": "not_found", "message": "Patient not found"}), 404
+        try:
+            limit = int(request.args.get("limit") or 20)
+        except (TypeError, ValueError):
+            limit = 20
+        return jsonify({"analyses": list_analyses(g.db, code, limit=limit)})
+
+    @app.get("/api/nutrition/analyses/<analysis_uid>")
+    @require_roles("coordinator", "clinician", "pharmacist", "admin")
+    def staff_nutrition_detail(analysis_uid: str):
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        try:
+            return jsonify(get_analysis(g.db, analysis_uid))
+        except NutritionError as exc:
+            return nutrition_error(exc)
+
+    @app.get("/api/nutrition/analyses/<analysis_uid>/image")
+    @require_roles("coordinator", "clinician", "pharmacist", "admin")
+    def staff_nutrition_image(analysis_uid: str):
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        try:
+            row = load_record(g.db, analysis_uid)
+        except NutritionError as exc:
+            return nutrition_error(exc)
+        return nutrition_image_response(row, g.user["username"], g.user["role"], "nutrition_image_viewed")
+
+    @app.post("/api/nutrition/analyses/<analysis_uid>/review")
+    @require_roles("clinician", "admin")
+    def staff_nutrition_review(analysis_uid: str):
+        if not cfg.get("NUTRITION_ENABLED", False):
+            return nutrition_unavailable()
+        body = request.get_json(silent=True) or {}
+        try:
+            result = review_analysis(
+                g.db, analysis_uid, note=body.get("note") or "",
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except NutritionError as exc:
+            return nutrition_error(exc)
         g.db.commit()
         return jsonify(result)
 

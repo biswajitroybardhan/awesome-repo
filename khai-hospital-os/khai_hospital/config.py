@@ -120,6 +120,26 @@ def load_config(overrides: dict | None = None) -> dict:
         cors_raw = os.environ.get("KHAI_CORS_ALLOWED_ORIGINS", "")
     cors_allowed_origins = [o.strip().rstrip("/") for o in str(cors_raw).split(",") if o.strip()]
 
+    # Meal-photo review (compliant MVP): local disk storage only, no third-party
+    # image sending and no automated nutrient estimates.
+    nutrition_raw = overrides.get("NUTRITION_ENABLED")
+    if nutrition_raw is None:
+        nutrition_raw = os.environ.get("KHAI_NUTRITION_ENABLED", "0" if is_prod else "1")
+    nutrition_enabled = str(nutrition_raw).strip().lower() in {"1", "true", "yes", "on"}
+    nutrition_upload_dir = str(
+        overrides.get("NUTRITION_UPLOAD_DIR")
+        or os.environ.get("KHAI_NUTRITION_UPLOAD_DIR", "")
+        or (data_dir / "nutrition_uploads")
+    )
+    try:
+        nutrition_max_bytes = int(
+            overrides.get("NUTRITION_MAX_IMAGE_BYTES")
+            or os.environ.get("KHAI_NUTRITION_MAX_IMAGE_BYTES", str(10 * 1024 * 1024))
+        )
+    except (TypeError, ValueError):
+        nutrition_max_bytes = 10 * 1024 * 1024
+    nutrition_max_bytes = max(100 * 1024, min(nutrition_max_bytes, 50 * 1024 * 1024))
+
     rate_limit_default = str(
         overrides.get("RATE_LIMIT_DEFAULT") or os.environ.get("KHAI_RATE_LIMIT_DEFAULT", "300 per minute")
     ).strip() or "300 per minute"
@@ -174,6 +194,11 @@ def load_config(overrides: dict | None = None) -> dict:
         "CORS_ALLOWED_ORIGINS": cors_allowed_origins,
         "RATE_LIMIT_DEFAULT": rate_limit_default,
         "RATE_LIMIT_STORAGE_URI": rate_limit_storage_uri,
+        "NUTRITION_ENABLED": nutrition_enabled,
+        "NUTRITION_UPLOAD_DIR": nutrition_upload_dir,
+        "NUTRITION_MAX_IMAGE_BYTES": nutrition_max_bytes,
+        # Retained by default (no auto-delete in this MVP); set 0/unset to keep.
+        "NUTRITION_PROVIDER": "none",
     }
     cfg.update(overrides)
     return cfg

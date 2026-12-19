@@ -219,6 +219,21 @@
               </div>
             </div>
             <div id="pd-content"></div>
+            <div id="patient-nutrition" class="mt-16">
+              <h4 data-i18n="ui_meal_photo_review">Meal photo (for review)</h4>
+              <p class="small-txt muted" data-i18n="ui_nutrition_disclaimer">Stored for clinician/dietitian review only. Automated nutrient, micronutrient and amino-acid estimates are not enabled, and no image is sent to a third party. This is not a diagnosis, not medical nutrition therapy, and not a prescription.</p>
+              <form id="nutrition-upload-form" class="stack small-gap">
+                <input type="file" id="nutrition-file" accept="image/jpeg,image/png,image/webp" required data-i18n-aria="aria_meal_photo_file" aria-label="Meal photo (JPEG, PNG or WebP)">
+                <input type="text" id="nutrition-notes" maxlength="1000" placeholder="Notes (optional)">
+                <label class="co-terms-label">
+                  <input type="checkbox" id="nutrition-consent" class="co-terms-input" required>
+                  <span data-i18n="ui_meal_photo_consent" class="small-txt">I understand this photo is stored on the hospital server for clinician/dietitian review, is not sent to a third party, and no automated nutrient estimates are produced.</span>
+                </label>
+                <button data-i18n="ui_meal_photo_upload" type="submit" class="btn primary small" id="nutrition-upload-btn">Upload for review</button>
+              </form>
+              <div id="nutrition-result" class="small-txt mt-6" role="status"></div>
+              <div id="nutrition-list" class="list-stack mt-8"></div>
+            </div>
           </section>
         </div>
       </section>

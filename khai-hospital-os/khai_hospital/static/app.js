@@ -66,6 +66,99 @@
     return data;
   }
 
+  async function apiUpload(path, formData) {
+    const headers = {};
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    const res = await fetch(path, { method: 'POST', headers, body: formData });
+    if (res.status === 401) { doLogout(); throw new Error('Session expired; please sign in.'); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || data.error || 'Request failed');
+    return data;
+  }
+
+  async function fetchStaffImageDataUrl(path) {
+    const headers = {};
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    const res = await fetch(path, { headers });
+    if (res.status === 401) { doLogout(); throw new Error('Session expired; please sign in.'); }
+    if (!res.ok) throw new Error('Could not load photo');
+    const blob = await res.blob();
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not load photo'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function nutritionStrings() {
+    const bundle = (state.meta && state.meta.i18n && (state.meta.i18n[state.lang] || state.meta.i18n.en)) || {};
+    const s = bundle.strings || {};
+    const t = (k, fb) => (s[k] != null && s[k] !== '') ? s[k] : fb;
+    return t;
+  }
+
+  async function loadNutrition(code) {
+    const el = $('nutrition-list');
+    if (!el || !code) return;
+    let data;
+    try {
+      data = await api(`/api/patients/${encodeURIComponent(code)}/nutrition/analyses?limit=20`);
+    } catch (e) {
+      el.innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`;
+      return;
+    }
+    const t = nutritionStrings();
+    const items = data.analyses || [];
+    if (!items.length) {
+      el.innerHTML = `<div class="item-box muted">${escapeHtml(t('ui_meal_photo_none', 'No meal photos yet.'))}</div>`;
+      return;
+    }
+    const canReview = state.user && ['clinician', 'admin'].includes(state.user.role);
+    el.innerHTML = '';
+    items.forEach((item) => {
+      const box = document.createElement('div');
+      box.className = 'item-box';
+      const statusLabel = t('ui_status_' + String(item.status || '').toLowerCase().replace(/[^a-z0-9]+/g, '_'), String(item.status || '').replace(/_/g, ' '));
+      box.innerHTML = `
+        <div class="item-head"><strong>${escapeHtml(item.created_at || '')}</strong><span class="badge ${item.status === 'reviewed' ? 'ok' : 'medium'}">${escapeHtml(statusLabel)}</span></div>
+        ${item.notes ? `<div class="small-txt mt-6">${escapeHtml(item.notes)}</div>` : ''}
+        ${item.review_note ? `<div class="small-txt mt-6"><strong>${escapeHtml(t('ui_nutrition_review_note', 'Care team review'))}:</strong> ${escapeHtml(item.review_note)}</div>` : `<div class="small-txt muted mt-6">${escapeHtml(t('ui_nutrition_awaiting_review', 'Awaiting clinician/dietitian review'))}</div>`}
+      `;
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'btn ghost small mt-6';
+      viewBtn.textContent = t('ui_meal_photo_view', 'View photo');
+      const img = document.createElement('img');
+      img.className = 'nutrition-photo hidden';
+      img.alt = t('ui_meal_photo_review', 'Meal photo (for review)');
+      viewBtn.addEventListener('click', async () => {
+        try {
+          img.src = await fetchStaffImageDataUrl(`/api/nutrition/analyses/${encodeURIComponent(item.analysis_uid)}/image`);
+          img.classList.remove('hidden');
+        } catch (e) { showToast(e.message); }
+      });
+      box.appendChild(viewBtn);
+      box.appendChild(img);
+      if (canReview) {
+        const form = document.createElement('form');
+        form.className = 'row-form mt-8';
+        form.innerHTML = `<input type="text" maxlength="1000" placeholder="${escapeHtml(t('ui_nutrition_add_review', 'Add review note'))}" required><button type="submit" class="btn primary small">${escapeHtml(t('ui_nutrition_save_review', 'Save review'))}</button>`;
+        form.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const note = form.querySelector('input').value.trim();
+          try {
+            await api(`/api/nutrition/analyses/${encodeURIComponent(item.analysis_uid)}/review`, { method: 'POST', body: JSON.stringify({ note }) });
+            showToast(t('ui_nutrition_save_review', 'Save review'));
+            await loadNutrition(code);
+          } catch (e) { showToast(e.message); }
+        });
+        box.appendChild(form);
+      }
+      el.appendChild(box);
+    });
+  }
+
   function applyI18n() {
     if (!state.meta) return;
     const bundle = state.meta.i18n[state.lang] || state.meta.i18n.en;
@@ -378,6 +471,7 @@
         await loadPatientDetail(code);
       } catch (e) { showToast(e.message); }
     });
+    loadNutrition(code);
   }
 
   async function refreshPatients() {
@@ -2655,6 +2749,33 @@
       $('incentive-note').value = ''; $('incentive-evidence').value = ''; showToast('Incentive event recorded'); refreshStakeholders();
     } catch (e) { showToast(e.message); }
   });
+
+  const nutritionForm = $('nutrition-upload-form');
+  if (nutritionForm) {
+    nutritionForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const t = nutritionStrings();
+      const result = $('nutrition-result');
+      if (result) result.textContent = '';
+      const fileInput = $('nutrition-file');
+      const consent = $('nutrition-consent');
+      if (!fileInput.files || !fileInput.files[0]) { if (result) result.textContent = t('ui_meal_photo_file', 'Meal photo (JPEG, PNG or WebP)'); return; }
+      if (!consent.checked) { if (result) result.textContent = t('ui_meal_photo_consent', 'Consent required'); return; }
+      try {
+        const fd = new FormData();
+        fd.append('image', fileInput.files[0]);
+        fd.append('notes', $('nutrition-notes').value.trim());
+        fd.append('locale', state.lang || 'en');
+        fd.append('consent_ack', 'true');
+        await apiUpload(`/api/patients/${encodeURIComponent(state.selectedPatient)}/nutrition/analyses`, fd);
+        if (result) result.textContent = t('ui_meal_photo_stored', 'Meal photo stored for review.');
+        fileInput.value = '';
+        consent.checked = false;
+        $('nutrition-notes').value = '';
+        await loadNutrition(state.selectedPatient);
+      } catch (e) { if (result) result.textContent = e.message; showToast(e.message); }
+    });
+  }
 
   (async function init() {
     await loadMeta();

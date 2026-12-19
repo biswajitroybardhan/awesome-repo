@@ -273,6 +273,29 @@
           <div id="portal-trends-box" class="small-txt mt-8"></div>
         </article>
 
+        <article class="card" id="portal-nutrition-card">
+          <h2 data-i18n="ui_meal_photo_review">Meal photo (for review)</h2>
+          <p class="small-txt muted" data-i18n="ui_meal_photo_intro">Upload a meal photo for your care team to review. No automated nutrient analysis is performed.</p>
+          <p class="small-txt muted" data-i18n="ui_nutrition_disclaimer">Stored for clinician/dietitian review only. Automated nutrient, micronutrient and amino-acid estimates are not enabled, and no image is sent to a third party. This is not a diagnosis, not medical nutrition therapy, and not a prescription.</p>
+          <form id="portal-nutrition-form" class="stack small-gap">
+            <label>
+              <span data-i18n="ui_meal_photo_file">Meal photo (JPEG, PNG or WebP)</span>
+              <input id="portal-nutrition-file" type="file" accept="image/jpeg,image/png,image/webp" required>
+            </label>
+            <label>
+              <span data-i18n="ui_meal_photo_notes">Notes (optional)</span>
+              <textarea id="portal-nutrition-notes" rows="3" maxlength="1000" placeholder="e.g. Lunch today, portion and ingredients if known"></textarea>
+            </label>
+            <label class="co-terms-label">
+              <input id="portal-nutrition-consent" type="checkbox" class="co-terms-input" required>
+              <span data-i18n="ui_meal_photo_consent" class="small-txt">I understand this photo is stored on the hospital server for clinician/dietitian review, is not sent to a third party, and no automated nutrient estimates are produced.</span>
+            </label>
+            <button data-i18n="ui_meal_photo_upload" class="btn primary small" type="submit">Upload for review</button>
+          </form>
+          <div id="portal-nutrition-result" class="callout hidden mt-8" role="status"></div>
+          <div id="portal-nutrition-list" class="list-stack mt-8"></div>
+        </article>
+
         <article class="card" id="portal-qr-card">
           <h2 data-i18n="ui_verify_pharmacy_bag_qr">Verify pharmacy bag QR</h2>
           <p class="small-txt muted">Confirm the QR code on your medicine pack matches your hospital prescription.</p>

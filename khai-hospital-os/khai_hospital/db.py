@@ -392,6 +392,34 @@ CREATE TABLE IF NOT EXISTS patient_requests (
 CREATE INDEX IF NOT EXISTS idx_patient_requests_code ON patient_requests(code, created_at);
 CREATE INDEX IF NOT EXISTS idx_patient_requests_status ON patient_requests(status, request_type);
 
+-- Meal-photo review uploads (local disk only; no third-party sending, no auto estimates)
+CREATE TABLE IF NOT EXISTS nutrition_analyses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    analysis_uid TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL REFERENCES patients(code) ON DELETE CASCADE,
+    scope TEXT NOT NULL DEFAULT 'portal',
+    status TEXT NOT NULL DEFAULT 'stored_pending_review',
+    provider TEXT NOT NULL DEFAULT 'none',
+    mime_type TEXT NOT NULL DEFAULT '',
+    image_path TEXT NOT NULL DEFAULT '',
+    image_sha256 TEXT NOT NULL DEFAULT '',
+    original_filename TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    locale TEXT NOT NULL DEFAULT 'en',
+    consent_ack INTEGER NOT NULL DEFAULT 0,
+    consent_ack_at TEXT,
+    disclaimer_version TEXT NOT NULL DEFAULT '',
+    result_json TEXT NOT NULL DEFAULT '{}',
+    review_note TEXT NOT NULL DEFAULT '',
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_role TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nutrition_code_at ON nutrition_analyses(code, created_at);
+CREATE INDEX IF NOT EXISTS idx_nutrition_status_at ON nutrition_analyses(status, created_at);
+
 -- ── Bedside toolkit & clinical learning (additive, staff-only) ──────────────
 CREATE TABLE IF NOT EXISTS clinical_toolkit_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

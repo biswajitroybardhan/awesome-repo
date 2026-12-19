@@ -676,17 +676,20 @@ def build_fhir_everything(conn: sqlite3.Connection, code: str) -> dict[str, Any]
         )
 
     for st in conn.execute("SELECT * FROM diagnostic_studies WHERE code = ?", (code,)).fetchall():
-        add(
-            {
-                "resourceType": "DiagnosticReport",
-                "id": st["study_uid"],
-                "status": "final" if st["status"] == "signed_off" else "preliminary",
-                "code": {"text": f"{st['modality']} — {st['study_type']}"},
-                "subject": {"reference": f"Patient/{code}"},
-                "effectiveDateTime": st["acquired_at"] or st["ordered_at"],
-                "conclusion": st["clinician_report"] or st["ai_preread_json"],
-            }
-        )
+        report = {
+            "resourceType": "DiagnosticReport",
+            "id": st["study_uid"],
+            "status": "final" if st["status"] == "signed_off" else "preliminary",
+            "code": {"text": f"{st['modality']} — {st['study_type']}"},
+            "subject": {"reference": f"Patient/{code}"},
+            "effectiveDateTime": st["acquired_at"] or st["ordered_at"],
+        }
+        # Only a clinician-signed report may populate a FHIR conclusion. AI pre-reads
+        # are draft decision support and must never be released as a report result.
+        signed_report = (st["clinician_report"] or "").strip()
+        if st["status"] == "signed_off" and signed_report:
+            report["conclusion"] = signed_report
+        add(report)
 
     for pr in conn.execute("SELECT * FROM agent_proposals WHERE code = ?", (code,)).fetchall():
         add(
