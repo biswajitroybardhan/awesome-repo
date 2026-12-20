@@ -446,6 +446,21 @@
     });
   }
 
+    async function confirmSuggestedAppointment(requestUid, button) {
+    if (!requestUid) return;
+    const ok = window.confirm(tr("ui_confirm_suggested_slot_confirm", "Confirm this suggested appointment slot? It will only be booked after this confirmation."));
+    if (!ok) return;
+    if (button) button.disabled = true;
+    try {
+      const result = await api(`/api/portal/appointments/${encodeURIComponent(requestUid)}/confirm`, { method: "POST", body: JSON.stringify({}) });
+      toast(result.message || tr("ui_appointment_confirmed", "Appointment confirmed."));
+      await loadSummary();
+    } catch (error) {
+      toast(error.message, true);
+      if (button) button.disabled = false;
+    }
+  }
+
   function renderRequests(requests) {
     const wrap = clear($("portal-requests"));
     setText("portal-open-requests-val", requests.filter((req) => ["submitted", "acknowledged", "scheduled"].includes(req.status)).length);
@@ -468,8 +483,19 @@
       if (req.mode) bits.push(statusText(req.mode));
       if (req.created_at) bits.push(trf("ui_sent_prefix", "Sent {value}", { value: req.created_at }));
       if (bits.length) box.appendChild(el("div", "small-txt muted mt-6", bits.join(" · ")));
+      if (req.suggested_for) {
+        box.appendChild(el("div", "small-txt mt-6", trf("ui_suggested_slot", "Suggested slot (not booked until you confirm): {value}", { value: req.suggested_for })));
+      }
       if (req.reason) box.appendChild(el("div", "small-txt mt-6", req.reason));
       if (req.resolution_note) box.appendChild(el("div", "small-txt mt-6", trf("ui_care_team_prefix", "Care team: {value}", { value: req.resolution_note })));
+      if (req.request_type === "appointment" && ["submitted", "acknowledged"].includes(req.status) && req.suggested_for) {
+        const actions = el("div", "actions-row mt-6");
+        const confirmBtn = el("button", "btn primary small", tr("ui_confirm_suggested_slot_btn", "Confirm suggested slot"));
+        confirmBtn.type = "button";
+        confirmBtn.addEventListener("click", () => confirmSuggestedAppointment(req.request_uid, confirmBtn));
+        actions.appendChild(confirmBtn);
+        box.appendChild(actions);
+      }
       wrap.appendChild(box);
     });
   }

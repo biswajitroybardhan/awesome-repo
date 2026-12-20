@@ -904,4 +904,11 @@ def init_db(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "med_orders", "signed_by", "signed_by TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "med_orders", "signed_at", "signed_at TEXT")
     _ensure_column(conn, "med_orders", "signoff_note", "signoff_note TEXT NOT NULL DEFAULT ''")
+
+    # Appointment request suggestion/confirmation (human-confirmed booking only)
+    _ensure_column(conn, "patient_requests", "suggested_for", "suggested_for TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "patient_requests", "suggested_window", "suggested_window TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "patient_requests", "confirmed_by_role", "confirmed_by_role TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "patient_requests", "confirmed_at", "confirmed_at TEXT")
+    _ensure_column(conn, "patient_requests", "followup_uid", "followup_uid TEXT NOT NULL DEFAULT ''")
     conn.commit()

@@ -1205,6 +1205,9 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(appt["status"], "submitted")
         self.assertIn("suggested_slot", appt)
         self.assertIn("no appointment is booked", appt["message"].lower())
+        # No follow-up is created until an explicit human confirmation action.
+        followups_before = self.client.get("/api/followups", headers=self._auth(staff_token)).get_json()["followups"]
+        self.assertFalse(any(f.get("summary", "").find(appt["request_uid"]) >= 0 for f in followups_before))
         r_sched = self.client.post(
             f"/api/patient-portal/requests/{appt['request_uid']}/resolve",
             headers=self._auth(staff_token),
@@ -1216,6 +1219,37 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertTrue(sched.get("followup_uid"))
         followups = self.client.get("/api/followups", headers=self._auth(staff_token)).get_json()["followups"]
         self.assertTrue(any(f.get("followup_uid") == sched["followup_uid"] and f.get("code") == "SGP01" for f in followups))
+
+        # Patient can explicitly confirm a suggested slot (human confirmation by patient; no auto-booking).
+        r_appt2 = self.client.post(
+            "/api/portal/appointments",
+            headers=portal_headers,
+            json={"requested_for": "2099-12-21", "preferred_window": "afternoon", "mode": "video", "reason": "Medication review"},
+        )
+        self.assertEqual(r_appt2.status_code, 201, r_appt2.get_data(as_text=True))
+        appt2 = r_appt2.get_json()
+        self.assertIn("suggested_slot", appt2)
+        self.assertIn("no appointment is booked", appt2["message"].lower())
+        r_confirm = self.client.post(
+            f"/api/portal/appointments/{appt2['request_uid']}/confirm",
+            headers=portal_headers,
+            json={},
+        )
+        self.assertEqual(r_confirm.status_code, 200, r_confirm.get_data(as_text=True))
+        confirmed = r_confirm.get_json()
+        self.assertEqual(confirmed["status"], "scheduled")
+        self.assertTrue(confirmed.get("followup_uid"))
+        self.assertTrue(confirmed.get("scheduled_for"))
+        followups2 = self.client.get("/api/followups", headers=self._auth(staff_token)).get_json()["followups"]
+        self.assertTrue(any(f.get("followup_uid") == confirmed["followup_uid"] and f.get("code") == "SGP01" for f in followups2))
+        # Confirm is idempotent / safe for already-scheduled request.
+        r_confirm2 = self.client.post(
+            f"/api/portal/appointments/{appt2['request_uid']}/confirm",
+            headers=portal_headers,
+            json={},
+        )
+        self.assertEqual(r_confirm2.status_code, 200)
+        self.assertEqual(r_confirm2.get_json()["status"], "scheduled")
 
         # A confirmable dose can be recorded as patient-reported.
         confirmable = next((dose for dose in summary["doses"] if dose["can_confirm"]), None)

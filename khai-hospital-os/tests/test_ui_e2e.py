@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import date, timedelta
 
 from cryptography.fernet import Fernet
 from playwright.sync_api import sync_playwright
@@ -294,7 +295,7 @@ class HospitalUIE2ETest(unittest.TestCase):
             portal.wait_for_selector("#portal-refill-result:not(.hidden)")
             self.assertIn("human review", portal.inner_text("#portal-refill-result"))
 
-            portal.fill("#portal-appt-date", "2026-12-20")
+            portal.fill("#portal-appt-date", (date.today() + timedelta(days=2)).isoformat())
             portal.fill("#portal-appt-reason", "Blood pressure review")
             portal.click("#portal-appointment-form button[type='submit']")
             portal.wait_for_selector("#portal-appt-result:not(.hidden)")

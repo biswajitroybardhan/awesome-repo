@@ -696,11 +696,12 @@ def _followups(conn: sqlite3.Connection, code: str) -> list[dict[str, Any]]:
 def _requests(conn: sqlite3.Connection, code: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         """SELECT r.request_uid, r.request_type, r.order_uid, r.status, r.requested_for,
-                  r.preferred_window, r.mode, r.reason, r.resolution_note, r.created_at,
-                  r.updated_at, o.medication_name
-           FROM patient_requests r
-           LEFT JOIN med_orders o ON o.order_uid = r.order_uid
-           WHERE r.code = ? ORDER BY r.id DESC LIMIT 30""",
+                 r.preferred_window, r.mode, r.reason, r.resolution_note, r.created_at,
+                 r.updated_at, r.suggested_for, r.suggested_window, r.confirmed_by_role,
+                 r.confirmed_at, r.followup_uid, o.medication_name
+          FROM patient_requests r
+          LEFT JOIN med_orders o ON o.order_uid = r.order_uid
+          WHERE r.code = ? ORDER BY r.id DESC LIMIT 30""",
         (code,),
     ).fetchall()
     return [dict(row) for row in rows]
@@ -1220,7 +1221,7 @@ def create_appointment_request(
             f"Preferred date: {requested_for or 'not specified'}; window: {window}; mode: {mode}. "
             f"Patient reason: {reason or 'not specified'}. "
             f"Suggested slot (not booked): {suggestion['suggested_for']} {suggestion['suggested_window_label']}. "
-            "Contact the patient and confirm a slot. No appointment has been booked automatically."
+            "Patient may confirm this suggested slot in the portal, or staff may confirm/schedule. No appointment is booked until explicitly confirmed."
         ),
         sla_hours=24,
     )
@@ -1228,9 +1229,21 @@ def create_appointment_request(
     conn.execute(
         """INSERT INTO patient_requests
            (request_uid, code, request_type, status, requested_for, preferred_window, mode,
-            reason, task_uid, created_at, updated_at)
-           VALUES (?, ?, 'appointment', 'submitted', ?, ?, ?, ?, ?, ?, ?)""",
-        (request_uid, code, requested_for or None, window, mode, reason, task_uid, ts, ts),
+            reason, task_uid, suggested_for, suggested_window, created_at, updated_at)
+           VALUES (?, ?, 'appointment', 'submitted', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            request_uid,
+            code,
+            requested_for or None,
+            window,
+            mode,
+            reason,
+            task_uid,
+            suggestion["suggested_for"],
+            suggestion["suggested_window"],
+            ts,
+            ts,
+        ),
     )
     _audit(
         conn,
@@ -1255,7 +1268,7 @@ def create_appointment_request(
         "task_uid": task_uid,
         "status": "submitted",
         "suggested_slot": suggestion,
-        "message": "Your appointment request has been sent to the care team. A slot was suggested for staff review, but no appointment is booked until a coordinator confirms it.",
+        "message": "Suggested slot ready for your review. A coordinator can also confirm it. No appointment is booked until you explicitly confirm the slot (or a coordinator confirms it).",
     }
 
 
@@ -1356,6 +1369,181 @@ def list_staff_overview(
     }
 
 
+def _appointment_followup_channel(mode: str, followup_channel: str = "") -> str:
+    channel = (followup_channel or "").strip().lower()
+    if not channel:
+        channel = "internet_hospital_video" if str(mode or "in_person") in ("video", "phone") else "in_person"
+    if channel not in ("internet_hospital_video", "in_person", "phone"):
+        raise PortalError("followup_channel must be internet_hospital_video, in_person, or phone")
+    return channel
+
+
+def _normalize_scheduled_for(value: str) -> str:
+    try:
+        parsed_sched = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise PortalError("scheduled_for must be ISO datetime (e.g. 2026-12-20T10:00:00Z)") from exc
+    if parsed_sched.tzinfo is None:
+        parsed_sched = parsed_sched.replace(tzinfo=timezone.utc)
+    if parsed_sched < _utcnow() - timedelta(minutes=5):
+        raise PortalError("scheduled_for cannot be in the past")
+    return _iso(parsed_sched)
+
+
+def _schedule_appointment_request(
+    conn: sqlite3.Connection,
+    *,
+    row: sqlite3.Row,
+    actor: str,
+    role: str,
+    region_code: str,
+    scheduled_for: str,
+    followup_channel: str,
+    note: str,
+) -> dict[str, Any]:
+    allowed, reason = check_entitlement(conn, feature="internet_hospital")
+    if not allowed:
+        raise PortalError(reason, status=402, code="entitlement_required")
+    scheduled_for = _normalize_scheduled_for(scheduled_for)
+    channel = _appointment_followup_channel(row["mode"], followup_channel)
+    existing = conn.execute(
+        "SELECT followup_uid FROM followups WHERE code = ? AND scheduled_for = ? AND status = 'scheduled' AND summary LIKE ? LIMIT 1",
+        (row["code"], scheduled_for, f"%{row['request_uid']}%"),
+    ).fetchone()
+    if existing:
+        followup_uid = existing["followup_uid"]
+        followup_status = "existing"
+    else:
+        followup_uid = f"FUP-{uuid.uuid4().hex[:8].upper()}"
+        ts = now_iso()
+        msgs = [{
+            "at": ts,
+            "sender": actor,
+            "text": f"Appointment confirmed for request {row['request_uid']}. {note or row['reason'] or ''}".strip(),
+            "read_by_patient": False,
+        }]
+        conn.execute(
+            """INSERT INTO followups (followup_uid, code, channel, followup_type, scheduled_for, status, clinician, summary, messages_json, created_at)
+               VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?)""",
+            (
+                followup_uid,
+                row["code"],
+                channel,
+                "appointment_request",
+                scheduled_for,
+                actor,
+                f"Confirmed from {row['request_uid']}: {str(row['reason'] or 'Patient appointment request')[:300]}",
+                json.dumps(msgs),
+                ts,
+            ),
+        )
+        followup_status = "created"
+        _audit(
+            conn,
+            actor=actor,
+            role=role,
+            action="followup_scheduled_from_request",
+            resource_type="followup",
+            resource_id=followup_uid,
+            region_code=region_code,
+            detail={"code": row["code"], "request_uid": row["request_uid"], "scheduled_for": scheduled_for, "channel": channel, "confirmed_by_role": role},
+        )
+    return {"followup_uid": followup_uid, "followup_status": followup_status, "scheduled_for": scheduled_for, "channel": channel}
+
+
+def confirm_appointment_request_by_patient(
+    conn: sqlite3.Connection,
+    *,
+    code: str,
+    request_uid: str,
+    actor: str,
+    role: str,
+    region_code: str,
+) -> dict[str, Any]:
+    """Patient explicitly confirms a suggested appointment slot. No autonomous booking."""
+    if role != "patient":
+        raise PortalError("Only the patient can confirm this appointment slot", status=403, code="forbidden")
+    code = code.upper()
+    row = conn.execute("SELECT * FROM patient_requests WHERE request_uid = ? AND code = ?", (request_uid, code)).fetchone()
+    if not row:
+        raise PortalError("Request not found", status=404, code="not_found")
+    if row["request_type"] != "appointment":
+        raise PortalError("Only appointment requests can be confirmed here")
+    if row["status"] == "scheduled":
+        return {
+            "ok": True,
+            "request_uid": request_uid,
+            "status": "scheduled",
+            "followup_uid": row["followup_uid"] or "",
+            "scheduled_for": row["suggested_for"] or row["requested_for"] or "",
+            "message": "This appointment is already confirmed.",
+        }
+    if row["status"] not in ("submitted", "acknowledged"):
+        raise PortalError("This appointment request cannot be confirmed in its current state", status=409, code="invalid_state")
+
+    suggested_for = str(row["suggested_for"] or "").strip()
+    if not suggested_for:
+        requested = str(row["requested_for"] or "").strip()
+        window = str(row["preferred_window"] or "any").strip().lower()
+        suggestion = _suggest_appointment_slot(requested, window)
+        suggested_for = suggestion["suggested_for"]
+        conn.execute(
+            "UPDATE patient_requests SET suggested_for = ?, suggested_window = ?, updated_at = ? WHERE request_uid = ?",
+            (suggested_for, suggestion["suggested_window"], now_iso(), request_uid),
+        )
+
+    scheduling = _schedule_appointment_request(
+        conn,
+        row=row,
+        actor=actor,
+        role=role,
+        region_code=region_code,
+        scheduled_for=suggested_for,
+        followup_channel="",
+        note="Patient confirmed suggested slot in portal.",
+    )
+    ts = now_iso()
+    conn.execute(
+        """UPDATE patient_requests
+           SET status = 'scheduled', resolution_note = ?, suggested_for = ?, confirmed_by_role = ?, confirmed_at = ?, followup_uid = ?, updated_at = ?
+           WHERE request_uid = ?""",
+        (
+            "Confirmed by patient from suggested slot.",
+            scheduling["scheduled_for"],
+            role,
+            ts,
+            scheduling["followup_uid"],
+            ts,
+            request_uid,
+        ),
+    )
+    if row["task_uid"]:
+        conn.execute(
+            """UPDATE review_tasks SET status = 'resolved', resolved_by = ?, resolution_note = ?, resolved_at = ?
+               WHERE task_uid = ? AND status = 'open'""",
+            (actor, "Patient confirmed suggested appointment slot", ts, row["task_uid"]),
+        )
+    _audit(
+        conn,
+        actor=actor,
+        role=role,
+        action="patient_appointment_confirmed",
+        resource_type="patient_request",
+        resource_id=request_uid,
+        region_code=region_code,
+        detail={"code": code, "scheduled_for": scheduling["scheduled_for"], "followup_uid": scheduling["followup_uid"]},
+    )
+    return {
+        "ok": True,
+        "request_uid": request_uid,
+        "status": "scheduled",
+        "scheduled_for": scheduling["scheduled_for"],
+        "followup_uid": scheduling["followup_uid"],
+        "followup_status": scheduling["followup_status"],
+        "message": "Appointment confirmed for the suggested slot. Your care team can see the confirmed follow-up.",
+    }
+
+
 def resolve_request(
     conn: sqlite3.Connection,
     *,
@@ -1385,72 +1573,54 @@ def resolve_request(
     followup_uid = ""
     followup_status = ""
     if row["request_type"] == "appointment" and status == "scheduled":
-        allowed, reason = check_entitlement(conn, feature="internet_hospital")
-        if not allowed:
-            raise PortalError(reason, status=402, code="entitlement_required")
         if not scheduled_for:
-            # Default to requested date at 10:00Z; human still explicitly confirms by calling this endpoint.
+            # Prefer suggested slot (or requested date) but still require explicit staff confirmation by calling this endpoint.
+            suggested = str(row["suggested_for"] or "").strip()
             requested = str(row["requested_for"] or "").strip()
-            if requested:
+            if suggested:
+                scheduled_for = suggested
+            elif requested:
                 scheduled_for = f"{requested}T10:00:00Z"
             else:
                 scheduled_for = _iso(_utcnow() + timedelta(days=1))
-        try:
-            parsed_sched = datetime.fromisoformat(scheduled_for.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise PortalError("scheduled_for must be ISO datetime (e.g. 2026-12-20T10:00:00Z)") from exc
-        if parsed_sched.tzinfo is None:
-            parsed_sched = parsed_sched.replace(tzinfo=timezone.utc)
-        if parsed_sched < _utcnow() - timedelta(minutes=5):
-            raise PortalError("scheduled_for cannot be in the past")
-        scheduled_for = _iso(parsed_sched)
-        mode = str(row["mode"] or "in_person")
-        channel = (followup_channel or "").strip().lower()
-        if not channel:
-            channel = "internet_hospital_video" if mode in ("video", "phone") else "in_person"
-        if channel not in ("internet_hospital_video", "in_person", "phone"):
-            raise PortalError("followup_channel must be internet_hospital_video, in_person, or phone")
-        existing = conn.execute(
-            "SELECT followup_uid FROM followups WHERE code = ? AND scheduled_for = ? AND status = 'scheduled' AND summary LIKE ? LIMIT 1",
-            (row["code"], scheduled_for, f"%{request_uid}%"),
-        ).fetchone()
-        if existing:
-            followup_uid = existing["followup_uid"]
-            followup_status = "existing"
-        else:
-            followup_uid = f"FUP-{uuid.uuid4().hex[:8].upper()}"
-            ts = now_iso()
-            msgs = [{"at": ts, "sender": actor, "text": f"Appointment confirmed by staff for request {request_uid}. {note or row['reason'] or ''}".strip(), "read_by_patient": False}]
-            conn.execute(
-                """INSERT INTO followups (followup_uid, code, channel, followup_type, scheduled_for, status, clinician, summary, messages_json, created_at)
-                   VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?)""",
-                (
-                    followup_uid,
-                    row["code"],
-                    channel,
-                    "appointment_request",
-                    scheduled_for,
-                    actor,
-                    f"Confirmed from {request_uid}: {str(row['reason'] or 'Patient appointment request')[:300]}",
-                    json.dumps(msgs),
-                    ts,
-                ),
-            )
-            followup_status = "created"
-            _audit(
-                conn,
-                actor=actor,
-                role=role,
-                action="followup_scheduled_from_request",
-                resource_type="followup",
-                resource_id=followup_uid,
-                region_code=region_code,
-                detail={"code": row["code"], "request_uid": request_uid, "scheduled_for": scheduled_for, "channel": channel},
-            )
+        scheduling = _schedule_appointment_request(
+            conn,
+            row=row,
+            actor=actor,
+            role=role,
+            region_code=region_code,
+            scheduled_for=scheduled_for,
+            followup_channel=followup_channel,
+            note=note,
+        )
+        followup_uid = scheduling["followup_uid"]
+        followup_status = scheduling["followup_status"]
+        scheduled_for = scheduling["scheduled_for"]
     ts = now_iso()
     conn.execute(
-        "UPDATE patient_requests SET status = ?, resolution_note = ?, updated_at = ? WHERE request_uid = ?",
-        (status, note, ts, request_uid),
+        """UPDATE patient_requests
+           SET status = ?, resolution_note = ?, suggested_for = CASE WHEN ? != '' THEN ? ELSE suggested_for END,
+               confirmed_by_role = CASE WHEN ? = 'scheduled' AND ? != '' THEN ? ELSE confirmed_by_role END,
+               confirmed_at = CASE WHEN ? = 'scheduled' AND ? != '' THEN ? ELSE confirmed_at END,
+               followup_uid = CASE WHEN ? != '' THEN ? ELSE followup_uid END,
+               updated_at = ?
+           WHERE request_uid = ?""",
+        (
+            status,
+            note,
+            scheduled_for,
+            scheduled_for,
+            status,
+            followup_uid,
+            role,
+            status,
+            followup_uid,
+            ts,
+            followup_uid,
+            followup_uid,
+            ts,
+            request_uid,
+        ),
     )
     if status in ("completed", "declined") and row["task_uid"]:
         conn.execute(

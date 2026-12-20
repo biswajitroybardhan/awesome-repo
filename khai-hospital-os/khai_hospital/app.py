@@ -152,6 +152,7 @@ from .patient_portal import (
     authenticate_access,
     build_portal_summary,
     create_appointment_request,
+    confirm_appointment_request_by_patient,
     create_refill_request,
     decode_session,
     issue_access,
@@ -785,6 +786,26 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             return portal_error(exc)
         g.db.commit()
         return jsonify(result), 201
+
+    @app.post("/api/portal/appointments/<request_uid>/confirm")
+    @require_portal_session
+    def portal_appointment_confirm(request_uid: str):
+        try:
+            ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+            if not ok:
+                raise PortalError(reason, status=402, code="entitlement_required")
+            result = confirm_appointment_request_by_patient(
+                g.db,
+                code=g.portal["code"],
+                request_uid=request_uid,
+                actor=f"patient:{g.portal['code']}",
+                role="patient",
+                region_code=active_region_code(g.db),
+            )
+        except PortalError as exc:
+            return portal_error(exc)
+        g.db.commit()
+        return jsonify(result)
 
     @app.post("/api/portal/doses/<int:dose_id>/record")
     @require_portal_session
