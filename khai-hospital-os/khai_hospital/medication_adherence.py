@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import uuid
 from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
@@ -424,7 +425,8 @@ def update_plan(
            WHERE order_uid = ? AND status = 'scheduled' AND scheduled_at > ?""",
         (order_uid, now),
     )
-    if not fields["needs_review"]:
+    # Do not generate active dose schedules for unsigned draft orders.
+    if not fields["needs_review"] and (order["status"] or "") == "active":
         ensure_schedule(conn, order_uid=order_uid)
     conn.commit()
 
@@ -1210,6 +1212,7 @@ def run_adherence_sweep(
              AND o.status = 'active'"""
     ).fetchall()
     refill_alerts = 0
+    refill_requests_created = 0
     for row in refills:
         dispensed = _parse_dt(row["last_dispensed"])
         if not dispensed:
@@ -1218,20 +1221,54 @@ def run_adherence_sweep(
         days_left = (run_out - now).days
         if days_left <= REFILL_WARN_DAYS:
             refill_alerts += 1
+            task_title = f"Refill due: {row['medication_name']} ({row['code']})"
+            detail = (
+                f"Structured supply covers {row['days_supply']} days from the last dispense "
+                f"({_format_local(row['last_dispensed'])}). Estimated days left: {max(0, days_left)}. "
+                "Confirm remaining stock and arrange refill before interruption. "
+                "This is a review prompt only; do not dispense/refill without pharmacist/clinician review."
+            )
             _upsert_task(
                 conn,
                 row["code"],
                 "refill_due",
                 "pharmacist",
                 "high" if days_left <= 2 else "medium",
-                f"Refill due: {row['medication_name']} ({row['code']})",
-                (
-                    f"Structured supply covers {row['days_supply']} days from the last dispense "
-                    f"({_format_local(row['last_dispensed'])}). Estimated days left: {max(0, days_left)}. "
-                    "Confirm remaining stock and arrange refill before interruption."
-                ),
+                task_title,
+                detail,
                 sla_hours=24,
             )
+            existing_request = conn.execute(
+                """SELECT request_uid FROM patient_requests
+                   WHERE code = ? AND request_type = 'refill' AND order_uid = ?
+                     AND status IN ('submitted', 'acknowledged', 'scheduled') LIMIT 1""",
+                (row["code"], row["order_uid"]),
+            ).fetchone()
+            if not existing_request:
+                request_uid = f"REQ-AUTO-{uuid.uuid4().hex[:10].upper()}"
+                task_uid_row = conn.execute(
+                    """SELECT task_uid FROM review_tasks
+                       WHERE code = ? AND task_type = 'refill_due' AND title = ? AND status = 'open'
+                       ORDER BY id DESC LIMIT 1""",
+                    (row["code"], task_title),
+                ).fetchone()
+                ts = now_iso()
+                conn.execute(
+                    """INSERT INTO patient_requests
+                       (request_uid, code, request_type, order_uid, status, requested_for, preferred_window, mode,
+                        reason, resolution_note, task_uid, created_at, updated_at)
+                       VALUES (?, ?, 'refill', ?, 'submitted', NULL, 'any', 'in_person', ?, '', ?, ?, ?)""",
+                    (
+                        request_uid,
+                        row["code"],
+                        row["order_uid"],
+                        f"System-generated refill review request: estimated {max(0, days_left)} day(s) left. Human review required before any refill/dispense.",
+                        task_uid_row["task_uid"] if task_uid_row else None,
+                        ts,
+                        ts,
+                    ),
+                )
+                refill_requests_created += 1
 
     totals = {
         "doses_scheduled": scheduled,
@@ -1240,6 +1277,7 @@ def run_adherence_sweep(
         "repeated_miss_alerts": repeated_alerts,
         "food_timing_alerts": food_alerts,
         "refill_alerts": refill_alerts,
+        "refill_requests_created": refill_requests_created,
         "discrepancies_created": discrepancies,
     }
     append_audit(

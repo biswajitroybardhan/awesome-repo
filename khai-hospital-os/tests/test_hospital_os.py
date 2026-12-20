@@ -295,19 +295,41 @@ class HospitalOSTestCase(unittest.TestCase):
         clin_tok = self._login("dr.chen")
         pharm_tok = self._login("pharm.tan")
 
-        # 1. Clinician prescribes a new order for IND04 -> triggers prescribed_not_dispensed
+        # 1. Clinician creates a DRAFT order (no autonomous prescribing/dispense). Draft must not trigger active discrepancies.
         r_ord = self.client.post(
             "/api/medications/orders",
             headers=self._auth(clin_tok),
             json={"code": "IND04", "medication_name": "Atorvastatin 20mg", "dose": "20 mg", "frequency": "at bedtime"},
         )
         self.assertEqual(r_ord.status_code, 201)
-        order_uid = r_ord.get_json()["order_uid"]
+        order = r_ord.get_json()
+        order_uid = order["order_uid"]
+        self.assertEqual(order["status"], "draft")
+        self.assertTrue(order["requires_signoff"])
+
+        ws_draft = self.client.get("/api/medications/workspace", headers=self._auth(pharm_tok)).get_json()
+        self.assertFalse(any(d["order_uid"] == order_uid and d["status"] == "open" for d in ws_draft["discrepancies"]))
+        # Draft cannot be dispensed before clinician sign-off.
+        r_disp_draft = self.client.post(
+            "/api/medications/dispense",
+            headers=self._auth(pharm_tok),
+            json={"order_uid": order_uid, "quantity": "30 tablets"},
+        )
+        self.assertEqual(r_disp_draft.status_code, 409)
+
+        # 2. Clinician signs off (human review) -> order becomes active and prescribed_not_dispensed opens.
+        r_sign = self.client.post(
+            f"/api/medications/orders/{order_uid}/sign",
+            headers=self._auth(clin_tok),
+            json={"note": "Reviewed indication, dose, and allergies; safe to proceed."},
+        )
+        self.assertEqual(r_sign.status_code, 200, r_sign.get_data(as_text=True))
+        self.assertEqual(r_sign.get_json()["status"], "active")
 
         ws1 = self.client.get("/api/medications/workspace", headers=self._auth(pharm_tok)).get_json()
         self.assertTrue(any(d["order_uid"] == order_uid and d["discrepancy_type"] == "prescribed_not_dispensed" and d["status"] == "open" for d in ws1["discrepancies"]))
 
-        # 2. Pharmacist dispenses with QR token -> prescribed_not_dispensed closes, dispensed_not_handed_over opens
+        # 3. Pharmacist dispenses with QR token -> prescribed_not_dispensed closes, dispensed_not_handed_over opens
         r_disp = self.client.post(
             "/api/medications/dispense",
             headers=self._auth(pharm_tok),
@@ -316,7 +338,7 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r_disp.status_code, 201)
         disp_uid = r_disp.get_json()["dispense_uid"]
 
-        # 3. Handover confirmed -> dispensed_not_handed_over closes
+        # 4. Handover confirmed -> dispensed_not_handed_over closes
         r_ho = self.client.post(f"/api/medications/handover/{disp_uid}", headers=self._auth(pharm_tok), json={})
         self.assertEqual(r_ho.status_code, 200)
         ws2 = self.client.get("/api/medications/workspace", headers=self._auth(pharm_tok)).get_json()
@@ -1166,7 +1188,7 @@ class HospitalOSTestCase(unittest.TestCase):
         )
         self.assertEqual(r_pharm.status_code, 200, r_pharm.get_data(as_text=True))
 
-        # Appointment requests validate dates and remain human-confirmed.
+        # Appointment requests validate dates and remain human-confirmed (no auto-booking).
         r_bad_date = self.client.post(
             "/api/portal/appointments",
             headers=portal_headers,
@@ -1179,6 +1201,21 @@ class HospitalOSTestCase(unittest.TestCase):
             json={"requested_for": "2026-12-20", "preferred_window": "morning", "mode": "video", "reason": "BP review"},
         )
         self.assertEqual(r_appt.status_code, 201, r_appt.get_data(as_text=True))
+        appt = r_appt.get_json()
+        self.assertEqual(appt["status"], "submitted")
+        self.assertIn("suggested_slot", appt)
+        self.assertIn("no appointment is booked", appt["message"].lower())
+        r_sched = self.client.post(
+            f"/api/patient-portal/requests/{appt['request_uid']}/resolve",
+            headers=self._auth(staff_token),
+            json={"status": "scheduled", "note": "Confirmed with patient by phone", "scheduled_for": "2099-12-20T10:00:00Z", "followup_channel": "internet_hospital_video"},
+        )
+        self.assertEqual(r_sched.status_code, 200, r_sched.get_data(as_text=True))
+        sched = r_sched.get_json()
+        self.assertEqual(sched["status"], "scheduled")
+        self.assertTrue(sched.get("followup_uid"))
+        followups = self.client.get("/api/followups", headers=self._auth(staff_token)).get_json()["followups"]
+        self.assertTrue(any(f.get("followup_uid") == sched["followup_uid"] and f.get("code") == "SGP01" for f in followups))
 
         # A confirmable dose can be recorded as patient-reported.
         confirmable = next((dose for dose in summary["doses"] if dose["can_confirm"]), None)

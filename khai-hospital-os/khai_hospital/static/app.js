@@ -326,13 +326,16 @@
     data.proposals.forEach((p) => {
       const box = document.createElement('div');
       box.className = 'item-box';
+      const isDxDraft = (p.category || '') === 'diagnosis_support_draft';
       box.innerHTML = `
         <div class="item-head">
           <strong>[${p.code}] ${p.title}</strong>
           <span class="badge ${p.decision === 'pending' ? p.priority : p.decision}">${p.decision}</span>
         </div>
-        <div class="small-txt muted">${p.agent_name} (${p.rule_version}) · ${p.confidence_note}</div>
+        <div class="small-txt muted">${p.agent_name} (${p.rule_version}) · ${escapeHtml(p.category || 'proposal')}${isDxDraft ? ' · decision support only' : ''}</div>
+        <div class="small-txt muted">${p.confidence_note}</div>
         <div class="small-txt">${p.rationale}</div>
+        ${isDxDraft ? '<div class="small-txt muted mt-6">Not a diagnosis. Clinician review/sign-off required before any action.</div>' : ''}
         <div class="small-txt muted">Evidence: <code>${p.evidence_json}</code></div>
       `;
       if (p.decision === 'pending') {
@@ -549,12 +552,34 @@
       const box = document.createElement('div');
       box.className = 'item-box';
       const refBadge = (o.drug_id || o.rxnorm_or_code) ? `<span class="badge">Ref: ${escapeHtml(o.drug_system || 'code')}${(o.drug_code || o.rxnorm_or_code) ? ':'+escapeHtml(String(o.drug_code || o.rxnorm_or_code)) : ''}</span>` : '<span class="badge warn">Unlinked ref</span>';
+      const status = (o.status || 'active');
+      const statusBadge = status === 'draft' ? '<span class="badge warn">Draft (needs sign-off)</span>' : '<span class="badge ok">Signed/active</span>';
       box.innerHTML = `
         <div class="item-head"><strong>[${o.code}] ${escapeHtml(o.medication_name || '')} (${escapeHtml(o.dose || '')} ${escapeHtml(o.frequency || '')})</strong><span class="badge ok">${o.order_uid}</span></div>
-        <div class="small-txt muted">Prescriber: ${escapeHtml(o.prescriber || '')} ${refBadge} ? ${dp ? `Dispensed ${dp.dispense_uid} (${dp.qr_token}) ? Handover: ${dp.handover_confirmed ? 'Confirmed' : 'Pending'}` : 'Not yet dispensed'}</div>
+        <div class="small-txt muted">Status: ${statusBadge} Prescriber: ${escapeHtml(o.prescriber || '')} ${refBadge} ? ${dp ? `Dispensed ${dp.dispense_uid} (${dp.qr_token}) ? Handover: ${dp.handover_confirmed ? 'Confirmed' : 'Pending'}` : 'Not yet dispensed'}</div>
         ${o.drug_id ? `<div class="small-txt muted">Drug reference: ${escapeHtml(String(o.drug_id))} (reference only)</div>` : ''}
+        ${status === 'draft' ? '<div class="small-txt mt-6 muted">Decision support only: draft is not active. Clinician sign-off required before dispense/schedule.</div>' : ''}
       `;
-      if (!dp) {
+      if (status === 'draft') {
+        const b = document.createElement('button');
+        b.className = 'btn primary small';
+        b.classList.add('mt-6');
+        b.textContent = 'Sign order (clinician review)';
+        b.addEventListener('click', async () => {
+          const note = window.prompt('Clinician sign-off note (required). Confirm you reviewed this draft:', '') || '';
+          if (!note.trim()) { showToast('Sign-off note is required'); return; }
+          try {
+            const res = await api(`/api/medications/orders/${encodeURIComponent(o.order_uid)}/sign`, {
+              method: 'POST',
+              body: JSON.stringify({ note: note.trim() }),
+            });
+            showToast(res.message || 'Order signed');
+            await refreshMeds();
+            await refreshDashboard();
+          } catch (e) { showToast(e.message); }
+        });
+        box.appendChild(b);
+      } else if (!dp) {
         const b = document.createElement('button');
         b.className = 'btn primary small';
         b.classList.add('mt-6');
@@ -1150,6 +1175,8 @@
     data.requests.forEach((item) => {
       const box = document.createElement('div');
       box.className = 'item-box';
+      box.setAttribute('data-requested-for', item.requested_for || '');
+      box.setAttribute('data-request-mode', item.mode || '');
       const title = item.request_type === 'refill'
         ? `Refill: ${escapeHtml(item.medication_name || 'medicine')}`
         : 'Appointment request';
@@ -1170,7 +1197,9 @@
           <span class="badge ${portalStatusClass(item.status)}">${escapeHtml(item.status)}</span>
         </div>
         <div class="small-txt muted mt-6">${escapeHtml(item.code)} · ${escapeHtml(item.created_at || '')}${item.mode ? ' · ' + prettyLabel(item.mode) : ''}</div>
+        ${item.requested_for ? `<div class="small-txt mt-6"><strong>Requested for:</strong> ${escapeHtml(item.requested_for)} ${item.preferred_window ? '(' + escapeHtml(prettyLabel(item.preferred_window)) + ')' : ''}</div>` : ''}
         ${item.reason ? `<div class="small-txt mt-6">${escapeHtml(item.reason)}</div>` : ''}
+        ${item.request_type === 'appointment' && open ? `<div class="small-txt mt-6 muted">Scheduling is staff-confirmed only. \"Scheduled\" records a confirmed follow-up; it is not auto-booked.</div>` : ''}
         ${item.resolution_note ? `<div class="small-txt mt-6"><strong>Decision note:</strong> ${escapeHtml(item.resolution_note)}</div>` : ''}
         ${controls}
       `;
@@ -2098,11 +2127,11 @@
         payload.drug_system = selectedDrugRef.drug_system || 'drug_reference';
         payload.drug_code = selectedDrugRef.drug_code || selectedDrugRef.drug_id;
       }
-      await api('/api/medications/orders', { method: 'POST', body: JSON.stringify(payload) });
+      const res = await api('/api/medications/orders', { method: 'POST', body: JSON.stringify(payload) });
       $('mo-med').value = '';
       $('mo-dose').value = '';
       selectedDrugRef = null;
-      showToast('MedicationRequest signed & medication loop checked');
+      showToast((res && res.message) || 'Draft medication order saved (clinician sign-off required)');
       await refreshMeds();
       await refreshDashboard();
     } catch (e) { showToast(e.message); }
@@ -2408,18 +2437,29 @@
     const box = btn.closest('.item-box');
     const select = box ? box.querySelector('[data-request-status]') : null;
     const status = select ? select.value : 'acknowledged';
-    const note = window.prompt(`Decision note for "${status}":`, '') || '';
+    const note = window.prompt(`Decision note for "${status}" (required):`, '') || '';
     if (!note.trim()) {
       showToast('A decision note is required');
       return;
     }
+    const payload = { status, note: note.trim() };
+    if (status === 'scheduled') {
+      const suggested = box ? box.getAttribute('data-requested-for') || '' : '';
+      const scheduledFor = window.prompt('Confirmed appointment datetime (ISO, e.g. 2026-12-20T10:00:00Z). Staff confirmation required; no auto-booking:', suggested ? `${suggested}T10:00:00Z` : '') || '';
+      if (!scheduledFor.trim()) {
+        showToast('A confirmed scheduled time is required before marking scheduled');
+        return;
+      }
+      payload.scheduled_for = scheduledFor.trim();
+    }
     try {
-      await api(`/api/patient-portal/requests/${encodeURIComponent(btn.getAttribute('data-request-resolve'))}/resolve`, {
+      const res = await api(`/api/patient-portal/requests/${encodeURIComponent(btn.getAttribute('data-request-resolve'))}/resolve`, {
         method: 'POST',
-        body: JSON.stringify({ status, note: note.trim() }),
+        body: JSON.stringify(payload),
       });
-      showToast(`Request marked ${status}`);
+      showToast(res && res.message ? res.message : `Request marked ${status}`);
       await refreshPortal();
+      if (status === 'scheduled') await refreshFollowups();
     } catch (e) { showToast(e.message); }
   });
 

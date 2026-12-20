@@ -1151,6 +1151,33 @@ def create_refill_request(
     }
 
 
+def _suggest_appointment_slot(requested_for: str, window: str) -> dict[str, str]:
+    """Suggest a review slot for staff; never books automatically."""
+    window = (window or "any").strip().lower()
+    start_hour = {"morning": 9, "afternoon": 14, "evening": 17}.get(window, 10)
+    end_hour = {"morning": 12, "afternoon": 17, "evening": 19}.get(window, 16)
+    label = {"morning": "morning (09:00-12:00)", "afternoon": "afternoon (14:00-17:00)", "evening": "evening (17:00-19:00)"}.get(window, "any clinic window")
+    day = (requested_for or "").strip()
+    if day:
+        try:
+            base = date.fromisoformat(day)
+        except ValueError:
+            base = _utcnow().date() + timedelta(days=1)
+    else:
+        base = _utcnow().date() + timedelta(days=1)
+    # Keep suggestion on a weekday when possible; staff confirms final slot.
+    if base.weekday() == 6:  # Sunday
+        base = base + timedelta(days=1)
+    suggested_for = f"{base.isoformat()}T{start_hour:02d}:00:00Z"
+    return {
+        "suggested_for": suggested_for,
+        "suggested_window": window,
+        "suggested_window_label": label,
+        "suggested_end_hour": f"{end_hour:02d}:00",
+        "suggestion_note": "Suggested slot only; coordinator/clinician must confirm before booking.",
+    }
+
+
 def create_appointment_request(
     conn: sqlite3.Connection,
     *,
@@ -1180,6 +1207,7 @@ def create_appointment_request(
     if not requested_for and not reason:
         raise PortalError("Choose a preferred date or describe what you need")
 
+    suggestion = _suggest_appointment_slot(requested_for, window)
     request_uid = f"REQ-{uuid.uuid4().hex[:10].upper()}"
     task_uid = _create_task(
         conn,
@@ -1190,8 +1218,9 @@ def create_appointment_request(
         title=f"Appointment request ({mode}): {code}",
         detail=(
             f"Preferred date: {requested_for or 'not specified'}; window: {window}; mode: {mode}. "
-            f"Patient reason: {reason or 'not specified'}. Contact the patient and confirm a slot. "
-            "No appointment has been booked automatically."
+            f"Patient reason: {reason or 'not specified'}. "
+            f"Suggested slot (not booked): {suggestion['suggested_for']} {suggestion['suggested_window_label']}. "
+            "Contact the patient and confirm a slot. No appointment has been booked automatically."
         ),
         sla_hours=24,
     )
@@ -1211,14 +1240,22 @@ def create_appointment_request(
         resource_type="patient_request",
         resource_id=request_uid,
         region_code=region_code,
-        detail={"code": code, "requested_for": requested_for, "mode": mode, "task_uid": task_uid},
+        detail={
+            "code": code,
+            "requested_for": requested_for,
+            "mode": mode,
+            "task_uid": task_uid,
+            "suggested_for": suggestion["suggested_for"],
+            "suggested_window": suggestion["suggested_window"],
+        },
     )
     return {
         "ok": True,
         "request_uid": request_uid,
         "task_uid": task_uid,
         "status": "submitted",
-        "message": "Your appointment request has been sent to the care team. The coordinator will confirm a slot.",
+        "suggested_slot": suggestion,
+        "message": "Your appointment request has been sent to the care team. A slot was suggested for staff review, but no appointment is booked until a coordinator confirms it.",
     }
 
 
@@ -1328,6 +1365,8 @@ def resolve_request(
     actor: str,
     role: str,
     region_code: str,
+    scheduled_for: str = "",
+    followup_channel: str = "",
 ) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM patient_requests WHERE request_uid = ?", (request_uid,)).fetchone()
     if not row:
@@ -1342,6 +1381,72 @@ def resolve_request(
     if status not in ("acknowledged", "scheduled", "completed", "declined"):
         raise PortalError("status must be acknowledged, scheduled, completed, or declined")
     note = (note or "").strip()[:1000]
+    scheduled_for = (scheduled_for or "").strip()
+    followup_uid = ""
+    followup_status = ""
+    if row["request_type"] == "appointment" and status == "scheduled":
+        allowed, reason = check_entitlement(conn, feature="internet_hospital")
+        if not allowed:
+            raise PortalError(reason, status=402, code="entitlement_required")
+        if not scheduled_for:
+            # Default to requested date at 10:00Z; human still explicitly confirms by calling this endpoint.
+            requested = str(row["requested_for"] or "").strip()
+            if requested:
+                scheduled_for = f"{requested}T10:00:00Z"
+            else:
+                scheduled_for = _iso(_utcnow() + timedelta(days=1))
+        try:
+            parsed_sched = datetime.fromisoformat(scheduled_for.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise PortalError("scheduled_for must be ISO datetime (e.g. 2026-12-20T10:00:00Z)") from exc
+        if parsed_sched.tzinfo is None:
+            parsed_sched = parsed_sched.replace(tzinfo=timezone.utc)
+        if parsed_sched < _utcnow() - timedelta(minutes=5):
+            raise PortalError("scheduled_for cannot be in the past")
+        scheduled_for = _iso(parsed_sched)
+        mode = str(row["mode"] or "in_person")
+        channel = (followup_channel or "").strip().lower()
+        if not channel:
+            channel = "internet_hospital_video" if mode in ("video", "phone") else "in_person"
+        if channel not in ("internet_hospital_video", "in_person", "phone"):
+            raise PortalError("followup_channel must be internet_hospital_video, in_person, or phone")
+        existing = conn.execute(
+            "SELECT followup_uid FROM followups WHERE code = ? AND scheduled_for = ? AND status = 'scheduled' AND summary LIKE ? LIMIT 1",
+            (row["code"], scheduled_for, f"%{request_uid}%"),
+        ).fetchone()
+        if existing:
+            followup_uid = existing["followup_uid"]
+            followup_status = "existing"
+        else:
+            followup_uid = f"FUP-{uuid.uuid4().hex[:8].upper()}"
+            ts = now_iso()
+            msgs = [{"at": ts, "sender": actor, "text": f"Appointment confirmed by staff for request {request_uid}. {note or row['reason'] or ''}".strip(), "read_by_patient": False}]
+            conn.execute(
+                """INSERT INTO followups (followup_uid, code, channel, followup_type, scheduled_for, status, clinician, summary, messages_json, created_at)
+                   VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?)""",
+                (
+                    followup_uid,
+                    row["code"],
+                    channel,
+                    "appointment_request",
+                    scheduled_for,
+                    actor,
+                    f"Confirmed from {request_uid}: {str(row['reason'] or 'Patient appointment request')[:300]}",
+                    json.dumps(msgs),
+                    ts,
+                ),
+            )
+            followup_status = "created"
+            _audit(
+                conn,
+                actor=actor,
+                role=role,
+                action="followup_scheduled_from_request",
+                resource_type="followup",
+                resource_id=followup_uid,
+                region_code=region_code,
+                detail={"code": row["code"], "request_uid": request_uid, "scheduled_for": scheduled_for, "channel": channel},
+            )
     ts = now_iso()
     conn.execute(
         "UPDATE patient_requests SET status = ?, resolution_note = ?, updated_at = ? WHERE request_uid = ?",
@@ -1361,9 +1466,15 @@ def resolve_request(
         resource_type="patient_request",
         resource_id=request_uid,
         region_code=region_code,
-        detail={"code": row["code"], "request_type": row["request_type"], "note": note},
+        detail={"code": row["code"], "request_type": row["request_type"], "note": note, "scheduled_for": scheduled_for, "followup_uid": followup_uid},
     )
-    return {"ok": True, "request_uid": request_uid, "status": status}
+    result: dict[str, Any] = {"ok": True, "request_uid": request_uid, "status": status}
+    if followup_uid:
+        result["followup_uid"] = followup_uid
+        result["followup_status"] = followup_status
+        result["scheduled_for"] = scheduled_for
+        result["message"] = "Appointment request marked scheduled and follow-up created after staff confirmation. No automatic booking occurred."
+    return result
 
 
 def review_checkin(

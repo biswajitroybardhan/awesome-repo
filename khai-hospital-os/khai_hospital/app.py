@@ -77,6 +77,7 @@ from .medication_adherence import (
     adherence_snapshot,
     adherence_summary,
     create_plan_from_order,
+    ensure_schedule,
     instruction_card,
     pause_plan,
     plan_snapshot,
@@ -1077,6 +1078,8 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 actor=g.user["username"],
                 role=g.user["role"],
                 region_code=active_region_code(g.db),
+                scheduled_for=body.get("scheduled_for") or "",
+                followup_channel=body.get("followup_channel") or "",
             )
         except PortalError as exc:
             return portal_error(exc)
@@ -2001,31 +2004,73 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 med_name = row["canonical_name"]
         if not med_name:
             return jsonify({"error": "bad_request", "message": "code, medication_name, and dose are required"}), 400
+        ts = now_iso()
+        # Decision-support workflow: orders are created as DRAFTS and require explicit clinician sign-off.
+        # No autonomous prescribing/dispensing.
         g.db.execute(
-            """INSERT INTO med_orders (order_uid, code, medication_name, rxnorm_or_code, dose, frequency, prescriber, status, prescribed_at, drug_id, drug_system, drug_code)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)""",
-            (order_uid, code, med_name, rxnorm, dose, freq, g.user["username"], now_iso(), drug_id, drug_system, drug_code),
+            """INSERT INTO med_orders
+               (order_uid, code, medication_name, rxnorm_or_code, dose, frequency, prescriber, status, prescribed_at,
+                drug_id, drug_system, drug_code, drafted_by, drafted_at, signed_by, signed_at, signoff_note)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, '', NULL, ?)""",
+            (order_uid, code, med_name, rxnorm, dose, freq, g.user["username"], ts, drug_id, drug_system, drug_code, g.user["username"], ts, (body.get("note") or "")[:500]),
         )
         order_row = g.db.execute("SELECT * FROM med_orders WHERE order_uid = ?", (order_uid,)).fetchone()
         try:
-            create_plan_from_order(g.db, order_row, body, created_by=g.user["username"])
+            # Draft plan is allowed for review; no active schedule is generated until signed.
+            create_plan_from_order(g.db, order_row, body, created_by=g.user["username"], generate=False)
         except ValueError as exc:
             g.db.execute("DELETE FROM med_orders WHERE order_uid = ?", (order_uid,))
             g.db.commit()
             return jsonify({"error": "bad_request", "message": str(exc)}), 400
-        run_closed_loop_medication_agent(g.db, g.crypto, code)
         append_audit(
             g.db,
             actor=g.user["username"],
             role=g.user["role"],
-            action="medication_ordered",
+            action="medication_order_drafted",
             resource_type="med_order",
             resource_id=order_uid,
             region_code=active_region_code(g.db),
-            detail={"code": code, "medication": med_name, "dose": dose},
+            detail={"code": code, "medication": med_name, "dose": dose, "status": "draft", "requires_signoff": True},
         )
         g.db.commit()
-        return jsonify({"ok": True, "order_uid": order_uid}), 201
+        return jsonify({"ok": True, "order_uid": order_uid, "status": "draft", "requires_signoff": True, "message": "Draft medication order saved. Clinician sign-off is required before it becomes active."}), 201
+
+    @app.post("/api/medications/orders/<order_uid>/sign")
+    @require_roles("clinician", "admin")
+    def sign_med_order(order_uid: str):
+        body = request.get_json(silent=True) or {}
+        note = (body.get("note") or "").strip()
+        if not note:
+            return jsonify({"error": "bad_request", "message": "A clinician sign-off note is required (human review)."}), 400
+        order = g.db.execute("SELECT * FROM med_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        if not order:
+            return jsonify({"error": "not_found", "message": "Order not found"}), 404
+        if (order["status"] or "") == "active":
+            return jsonify({"ok": True, "order_uid": order_uid, "status": "active", "message": "Order already signed/active."})
+        ts = now_iso()
+        g.db.execute(
+            """UPDATE med_orders
+               SET status = 'active', prescriber = ?, signed_by = ?, signed_at = ?, signoff_note = ?, prescribed_at = ?
+               WHERE order_uid = ?""",
+            (g.user["username"], g.user["username"], ts, note[:1000], ts, order_uid),
+        )
+        order_row = g.db.execute("SELECT * FROM med_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        plan = g.db.execute("SELECT * FROM med_admin_plans WHERE order_uid = ?", (order_uid,)).fetchone()
+        if plan and not plan["needs_review"]:
+            ensure_schedule(g.db, order_uid=order_uid)
+        run_closed_loop_medication_agent(g.db, g.crypto, order_row["code"])
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="medication_order_signed",
+            resource_type="med_order",
+            resource_id=order_uid,
+            region_code=active_region_code(g.db),
+            detail={"code": order_row["code"], "medication": order_row["medication_name"], "status": "active", "note": note[:200]},
+        )
+        g.db.commit()
+        return jsonify({"ok": True, "order_uid": order_uid, "status": "active", "message": "Medication order signed by clinician. Scheduling/dispense workflows may proceed under human control."})
 
     @app.post("/api/medications/dispense")
     @require_roles("pharmacist", "admin")
@@ -2036,6 +2081,8 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         ord_row = g.db.execute("SELECT * FROM med_orders WHERE order_uid = ?", (order_uid,)).fetchone()
         if not ord_row:
             return jsonify({"error": "not_found", "message": "Order not found"}), 404
+        if (ord_row["status"] or "") != "active":
+            return jsonify({"error": "conflict", "message": "Order is not clinician-signed/active. Draft orders cannot be dispensed."}), 409
         disp_uid = f"DSP-{uuid.uuid4().hex[:8].upper()}"
         qr_token = f"QR-{active_region_code(g.db)}-{uuid.uuid4().hex[:6].upper()}"
         g.db.execute(

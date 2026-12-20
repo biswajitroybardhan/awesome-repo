@@ -101,7 +101,10 @@ def _upsert_task(
 
 
 def run_triage_agent(conn: sqlite3.Connection, crypto: CryptoBox, code: str) -> dict[str, int]:
-    """Triage & Deterioration Agent: detects critical vitals/labs and paired diet-reading patterns."""
+    """Triage & Deterioration Agent: detects critical vitals/labs and paired diet-reading patterns.
+
+    Safety: generates decision-support drafts only. No autonomous diagnosis/prescribing/booking.
+    """
     created_props = 0
     created_tasks = 0
 
@@ -125,12 +128,12 @@ def run_triage_agent(conn: sqlite3.Connection, crypto: CryptoBox, code: str) -> 
                 code,
                 "triage_agent",
                 "triage-v2.0",
-                "escalation",
+                "diagnosis_support_draft",
                 "critical",
-                "Urgent clinician review: severely elevated blood pressure",
-                f"Latest systolic BP is {latest['value_num']} {latest['unit']} at {latest['observed_at']}. Prompts immediate clinician contact; does not diagnose or prescribe.",
+                "Diagnosis-support draft (review required): possible hypertensive urgency signal",
+                f"Latest systolic BP is {latest['value_num']} {latest['unit']} at {latest['observed_at']}. This is a rule-based support draft, not a diagnosis. Clinician must review urgently and decide next steps.",
                 ev,
-                "Single-threshold deterministic safety prompt; verify cuff technique and repeat measurement.",
+                "Deterministic threshold prompt only. Not a diagnosis; verify cuff technique/repeat measurement and clinician assessment required.",
             ):
                 created_props += 1
             if _upsert_task(
@@ -153,12 +156,12 @@ def run_triage_agent(conn: sqlite3.Connection, crypto: CryptoBox, code: str) -> 
                 code,
                 "triage_agent",
                 "triage-v2.0",
-                "care_plan_draft",
+                "diagnosis_support_draft",
                 "high",
-                "Review sustained elevated systolic BP trend",
-                f"3 of last 5 systolic readings >=140 mmHg (recent mean {avg_s} mmHg). Review medication timing and sodium intake with patient.",
+                "Diagnosis-support draft (review required): possible sustained hypertension pattern",
+                f"3 of last 5 systolic readings >=140 mmHg (recent mean {avg_s} mmHg). Support draft for clinician review only; not a diagnosis. Consider medication timing/sodium context during review.",
                 ev,
-                "Multi-reading trend prompt; confirm home monitor calibration.",
+                "Multi-reading trend prompt only. Not a diagnosis; confirm home monitor calibration and clinician assessment required.",
             ):
                 created_props += 1
             if _upsert_task(
@@ -183,12 +186,12 @@ def run_triage_agent(conn: sqlite3.Connection, crypto: CryptoBox, code: str) -> 
                 code,
                 "triage_agent",
                 "triage-v2.0",
-                "escalation",
+                "diagnosis_support_draft",
                 "critical",
-                "Urgent review: hypoglycemia reading (<70 mg/dL)",
-                f"Blood glucose {r0['value_num']} {r0['unit']} recorded at {r0['observed_at']}. Clinician safety check advised.",
+                "Diagnosis-support draft (review required): possible hypoglycemia signal",
+                f"Blood glucose {r0['value_num']} {r0['unit']} recorded at {r0['observed_at']}. Rule-based support draft only, not a diagnosis. Clinician safety review required.",
                 [{"loinc": r0["loinc_code"], "value": r0["value_num"], "at": r0["observed_at"]}],
-                "Deterministic hypoglycemia threshold prompt.",
+                "Deterministic threshold prompt only. Not a diagnosis; clinician assessment required.",
             ):
                 created_props += 1
             if _upsert_task(
@@ -209,12 +212,12 @@ def run_triage_agent(conn: sqlite3.Connection, crypto: CryptoBox, code: str) -> 
                 code,
                 "triage_agent",
                 "triage-v2.0",
-                "care_plan_draft",
+                "diagnosis_support_draft",
                 "high",
-                "Review elevated blood glucose trend",
-                f"Elevated glucose ({sample['value_num']} {sample['unit']} at {sample['observed_at']}). Review evening carbohydrate load and adherence.",
+                "Diagnosis-support draft (review required): possible hyperglycemia pattern",
+                f"Elevated glucose ({sample['value_num']} {sample['unit']} at {sample['observed_at']}). Rule-based support draft only, not a diagnosis. Clinician review required before any care-plan change.",
                 [{"loinc": sample["loinc_code"], "value": sample["value_num"], "at": sample["observed_at"]}],
-                "Rule-based fasting/random glucose pattern; clinician decides any regimen adjustment.",
+                "Rule-based fasting/random glucose pattern only. Not a diagnosis; clinician decides any regimen adjustment.",
             ):
                 created_props += 1
 
@@ -285,6 +288,7 @@ def run_closed_loop_medication_agent(conn: sqlite3.Connection, crypto: CryptoBox
     created_tasks = 0
 
     orders = conn.execute("SELECT * FROM med_orders WHERE code = ? AND status = 'active'", (code,)).fetchall()
+    # Draft orders are intentionally excluded: they require clinician sign-off before any dispense/reconciliation workflow.
     dispenses = conn.execute("SELECT * FROM med_dispenses WHERE code = ?", (code,)).fetchall()
     disp_by_order = {d["order_uid"]: d for d in dispenses}
 
