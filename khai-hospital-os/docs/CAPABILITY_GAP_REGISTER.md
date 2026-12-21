@@ -134,6 +134,8 @@ This matches the 30-day sequence in [`WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADM
 
 **Rule of truth:** `/api/admin/readiness` remains authoritative for what is evidenced. When a gap closes, update both this register and the endpoint in the same change; never mark an item Done on the strength of a document alone where independent assurance is required.
 
+**Companion backlog:** [`NEXT_WAVE_OPPORTUNITIES.md`](NEXT_WAVE_OPPORTUNITIES.md) tracks twelve new, time-sensitive opportunities not listed here (HIMSS AI Outcomes Framework, CRA Article 14, accessibility conformance, shadow mode, human-factors telemetry, and others). Items promoted into delivery are added to this register.
+
 ---
 
 ## 6. Sources consulted for the engagement-method lens
