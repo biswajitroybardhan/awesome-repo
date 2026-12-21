@@ -1,0 +1,145 @@
+# KHAI Hospital OS — Capability Gap Register
+
+**Owner:** Biswajit Roy Bardhan / KHAI
+**Baseline:** verified against the repository at commit `6bd4620` (`origin/master`).
+**Status:** working tracker — internal use. Do **not** send this document to a buyer as a proof artefact; the buyer-facing, authoritative statement is `/api/admin/readiness` and its `evidence_gaps` field.
+
+> **Honest attribution & scope:** this register was derived by comparing KHAI with the *publicly documented engagement method* of Prof. Aurel K. Qian (钱琨) — former Fudan Zhongshan Hospital information leader, HIMSS APAC Advisory Board member, Co-Founder/CMO of SenseCare. It references **method only**: no endorsement, partnership, or proprietary code is claimed. Her approach is used as a lens for what an institutional buyer will expect, not as a credibility claim.
+
+> **Safety guardrail:** every item below must be delivered as documentation, configuration, governance workflow, or evidence. Nothing in this register authorises autonomous refill, dispense, prescribe, diagnose or booking, image interpretation by KHAI, PHI monetisation, browser external fetches, or inline scripts/styles.
+
+---
+
+## 1. Baseline — already present, not gaps
+
+| Area | Evidence in repo |
+|---|---|
+| Brownfield interoperability | `interoperability.py` (HL7 v2 MLLP + GB18030 + ACK, FHIR R4 `$everything`, DICOMweb, `khai-sync-v2`), `abdm.py` (HIP encrypted FHIR exchange) |
+| Safety-gated action | `agents.py` proposals with `Accept`/`Edit`/`Reject` and `clinician_override_rate_pct`; draft/sign-off medical orders; explicit patient slot confirmation |
+| Audit & security | SHA-256 hash-chained append-only audit + `/api/audit/verify`, Fernet field encryption, strict self-only CSP, deny-by-default CORS, rate limiting, RBAC/consent |
+| Clinician toolkit | `clinical_toolkit.py` — 47 calculators, 16 emergency playbooks, 38-rhythm ECG library, HMAC-signed drills, daily cases |
+| Workforce incentives (partial) | `stakeholder_hub.py` — COI disclosures, engagement logs, six server-derived compliant incentive programs with event audit |
+| Buyer evidence | `sales.py` — secret-free `/api/admin/readiness`, explicit `evidence_gaps`, `/api/pilot/metrics.csv`, no-PHI lead capture and CSV export |
+| Backup/restore | `cli.py` — `backup-db` and staged, integrity-checked, auditable `restore-db`; quarterly drill checklist in `PRODUCTION_CHECKLIST.md` |
+
+**Honest summary:** KHAI is a strong single-tenant SQLite appliance with local passwords and strong in-product safety evidence. The clinical-safety story is real; the enterprise-assurance and institutional-governance story is mostly roadmap.
+
+---
+
+## 2. Gap register — features & tools
+
+Status values: **Missing** · **Partial** · **Planned** · **Done**. Owners are *proposed roles* — assign named people before work starts.
+
+### A. Governance & consensus infrastructure (highest value)
+
+| ID | Gap | Why it matters | Proposed owner | Priority | Status |
+|---|---|---|---|---|---|
+| G-01 | AI/clinical governance committee module: charter, membership, agenda, minutes, proposal queue, independent reviewer, decision register, reconsideration, recorded right-to-refuse | Prof. Qian's central mechanism was a committee-like structure where decisions pass through management levels and every viewpoint is heard before execution | Clinical Governance Lead (to appoint) | P0 | Missing |
+| G-02 | Independent-review evidence: reviewer identity/qualifications, review date, cited basis, override rationale, exportable per decision | Human oversight must be *demonstrable*, not just asserted | Clinical Governance Lead | P0 | Missing |
+| G-03 | Intended-use register: function-by-function intended purpose, versioned, exposed in-product | FDA CDS guidance and EU MDR Rule 11 treat intended purpose and promotional claims as evidence questions | Product Owner + Regulatory Lead | P0 | Missing |
+| G-04 | FDA four-criteria mapping, EU MDR Rule 11 boundary memo, WHO oversight mapping | Regulators and procurement ask for the mapping, not just the design intent | Regulatory Lead | P0 | Missing |
+| G-05 | Link COI disclosures and stakeholder engagements to specific committee agenda items | COI data exists but is not attached to the decision it could bias | Clinical Governance Lead | P1 | Partial |
+
+### B. Shared language & standards
+
+| ID | Gap | Why it matters | Proposed owner | Priority | Status |
+|---|---|---|---|---|---|
+| G-06 | Enterprise data dictionary / metadata catalogue: canonical indicator definitions, owners, lineage, versioning, local-field mapping | She standardised the vocabulary *before* integrating systems; without it, "consensus" is impossible | Interop Lead | P0 | Missing |
+| G-07 | Terminology server bindings: LOINC / UCUM / SNOMED CT / ICD-10/11 value-set validation | Already reported as `not_yet_evidenced` by `/api/admin/readiness` | Interop Lead | P1 | Missing |
+| G-08 | Published conformance matrix / CapabilityStatement: US Core STU 6.1, SMART App Launch, ABDM HPR/HFR/NHCX/UHI, HL7 v2, DICOMweb | Buyers shortlist on profiles, not on "we support FHIR" | Interop Lead | P1 | Missing |
+| G-09 | Legacy-EMR mapping tool, bulk backfill, versioned migrations | Current schema changes are ad-hoc `ALTER TABLE` | Engineering Lead | P1 | Missing |
+| G-10 | Standards-contribution pipeline: draft spec → external review → published version | She co-authored a Shanghai Health Commission standard — that is how one hospital's practice became a scalable standard | Product Owner | P2 | Missing |
+
+### C. Small-scenario proof (POC) tooling
+
+| ID | Gap | Why it matters | Proposed owner | Priority | Status |
+|---|---|---|---|---|---|
+| G-11 | POC harness with pre-registered test cases and acceptance criteria | Productises the rigorous 3-week POC discipline that won her vendor selection | Product Owner | P1 | Missing |
+| G-12 | Baseline/endline export, comparator site, de-identified analytics | Required to turn a demo into quantitative adoption evidence | Data/Pilot Lead | P2 | Missing |
+| G-13 | TCO/ROI calculator, board dashboard, published case study | Roadmap P2; executive buyers need the business case | Sales Lead | P2 | Missing |
+| G-14 | Onboarding wizard, air-gapped installer, training records | Roadmap P1; reduces deployment friction | Engineering Lead | P1 | Missing |
+
+### D. Enterprise identity & tenancy
+
+| ID | Gap | Why it matters | Proposed owner | Priority | Status |
+|---|---|---|---|---|---|
+| G-15 | OIDC/SAML SSO, MFA policy, SCIM 2.0, JIT provisioning, IdP-group→role mapping, token revocation, IGA/JML audit export | Near-universal procurement requirement; reported `not_yet_evidenced` | Security Lead | P0 | Missing |
+| G-16 | Org → chain → site → ward hierarchy, row-level scoping, cross-site KPI rollup, group-level governance | Chains and governments buy per-site and govern centrally; current model is flat | Engineering Lead | P0 | Missing |
+| G-17 | Scoped, expiring, auditable service identities for KHAI's own agents | Agents are "non-human identities" that identity frameworks now expect to be governed | Security Lead | P1 | Missing |
+
+### E. Assurance & procurement evidence
+
+| ID | Gap | Why it matters | Proposed owner | Priority | Status |
+|---|---|---|---|---|---|
+| G-18 | VAPT report, SOC 2 Type II / ISO 27001, signed DPIA, executed BAA/DPA, SBOM, subprocessor register, breach runbook | Config checks are not independent assurance; reported `not_yet_evidenced` | Security Lead | P0 | Missing |
+| G-19 | Control→evidence map for buyers | Converts existing strong controls into answerable questionnaire responses | Security Lead | P0 | Missing |
+| G-20 | RPO/RTO statement, failover/replication, load test, **completed and recorded restore drill** | `restore-db` exists but no drill evidence or committed recovery objectives are bundled | DevOps Lead | P1 | Partial |
+| G-21 | RFP/RFI response library, requirement→evidence matrix, security questionnaire, priced BOQ, SLA credits, reference packet, GeM/DPGA artefacts | Tender readiness, especially public sector | Sales Lead | P2 | Missing |
+| G-22 | Institutional relationship CRM: account hierarchy by ministry/agency/hospital group, programme membership, engagement stage | Current `sales_leads` is business-contact-only — it cannot track *which door* was knocked | Sales Lead | P1 | Missing |
+
+### F. Workforce readiness & incentives (partial)
+
+| ID | Gap | Why it matters | Proposed owner | Priority | Status |
+|---|---|---|---|---|---|
+| G-23 | Role-based curricula, competency assessment, training records/certificates, refresher tracking | Toolkit drills exist, but completion and competence are not recorded | Clinical Governance Lead | P1 | Partial |
+| G-24 | Contribution-to-asset attribution: which clinician authored which rule/knowledge item, linked to audit and reward | She explicitly named "how do we allocate the return for innovation to our contributors?" as a first-order problem | Product Owner | P1 | Missing |
+| G-25 | Incentive approval/disbursement workflow | Currently points events only, with server-derived metrics and no payout/authorisation step | Clinical Governance Lead | P2 | Partial |
+
+### G. Jurisdiction packs & rails
+
+| ID | Gap | Why it matters | Proposed owner | Priority | Status |
+|---|---|---|---|---|---|
+| G-26 | CN / SG / AU local compliance packs (PIPL/DSL/CAC; PDPA + HISO 10029.1; Privacy Act / My Health Record) | Region codes exist; local legal mapping does not | Regional Clinical Lead | P1 | Missing |
+| G-27 | ABDM HIU client, gateway registration, delivery worker, mTLS/JWT callback verification | HIP side exists; HIU side does not | Interop Lead | P1 | Missing |
+| G-28 | US Core / SMART conformance evidence, NHCX, UHI | Market-specific rail expectations | Interop Lead | P1 | Missing |
+
+---
+
+## 3. Missing skills (organisational capabilities)
+
+| ID | Missing skill | Why it matters | Proposed owner | Priority | Status |
+|---|---|---|---|---|---|
+| S-01 | Standards authorship / committee facilitation | Turning hospital practice into a published standard is the scaling mechanism, not a byproduct | Product Owner | P1 | Missing |
+| S-02 | Regulatory translation — regulator ↔ engineer ↔ clinician | Needed to write intended-use and boundary memos without overclaiming | Regulatory Lead | P0 | Missing |
+| S-03 | Clinical governance chairmanship — running independent review and documenting dissent | A committee module without a chair is theatre | Clinical Governance Lead | P0 | Missing |
+| S-04 | Procurement & assurance liaison — security questionnaires, VAPT/SOC2/ISO evidence | Deals stall when assurance questions arrive after the demo | Sales Lead + Security Lead | P0 | Missing |
+| S-05 | DR drill conductor / RPO-RTO owner | A CLI command is not an operational capability | DevOps Lead | P1 | Missing |
+| S-06 | Clinician-reviewed regional localisation (zh-CN, SG, AU terminology and workflow QA) | Safety claims must hold in the local clinical language | Regional Clinical Lead | P1 | Missing |
+| S-07 | Institutional relationship building with hospital 一把手 and ministry programme channels | Her entry was a government talent programme plus a top-down hospital mandate, not an IT tender | Product Owner | P0 | Missing |
+
+---
+
+## 4. Deliberately **not** gaps — do not add
+
+These would weaken the boundary that makes KHAI defensible:
+
+- Autonomous refill, dispense, prescribe, diagnose or booking.
+- KHAI interpreting medical images or raw signals to change clinical classification.
+- PHI in sales/CRM flows, PHI resale, or advertising.
+- Browser external fetches or inline scripts/styles (preserve `connect-src 'self'` and `style-src 'self'`).
+- Unreviewed high-risk outputs presented as directives rather than human-reviewable options.
+
+---
+
+## 5. Recommended order (cheapest, highest credibility first)
+
+1. **G-03, G-04, G-19, G-08** — intended-use register, FDA/MDR/WHO mapping, control→evidence map, conformance matrix. Documentation only, zero code risk, immediately usable in procurement.
+2. **G-01, G-02, S-03** — governance committee module plus a named chair. Links existing proposals, COI disclosures and audit into one reviewable record.
+3. **G-06, G-07** — data dictionary and terminology bindings.
+4. **G-15, G-16** — SSO/SCIM and site hierarchy.
+5. **G-18, G-20, S-04, S-05** — assurance pack, VAPT, completed restore drill, named owners.
+6. **G-11 to G-13, G-22, S-01, S-07** — POC/ROI kit, institutional CRM, standards and relationship capability.
+
+This matches the 30-day sequence in [`WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md`](WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md): ship each as documentation/config first, then code.
+
+**Rule of truth:** `/api/admin/readiness` remains authoritative for what is evidenced. When a gap closes, update both this register and the endpoint in the same change; never mark an item Done on the strength of a document alone where independent assurance is required.
+
+---
+
+## 6. Sources consulted for the engagement-method lens
+
+- [HIT Expert — 钱琨博士：做AI时代医工融合的探路者](https://www.hit180.com/78005.html) — org restructuring, top-down mandate, consensus-building, national new-infrastructure project.
+- [HIT Expert — 数据中台是迈向"未来医院"的第一步](https://www.hit180.com/62598.html) — Shanghai Health Commission standard, vendor POC, Shanghai talent programme.
+- [Forbes China / Tencent — 跨界力推医学数字化迭代](https://news.qq.com/rain/a/20230427A08BUB00) — talent programme, provincial/national projects, "investor model".
+- [HIMSSCast — Hospital AI is only as ready as its workforce](https://himsscast.buzzsprout.com/728309/episodes/19626721-himsscast-hospital-ai-is-only-as-ready-as-its-workforce) — HIMSS + government governance infrastructure, incentives, small-scenario evidence.
+- [HIMSS APAC Advisory Board](https://www.himss.org/who-we-are/leadership-advisory-board), [NTU iAIM 2026](https://event.ntu.edu.sg/iAIM/pages/speakers), [Talking HealthTech 640](https://www.talkinghealthtech.com/podcast/640-himss26-how-asia-pacific-is-driving-healthcare-collaboration-digital-excellence-ai-adoption) — Singapore/Australia professional channels.

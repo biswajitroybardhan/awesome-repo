@@ -242,6 +242,7 @@ These turn the best existing sales asset — `/api/admin/readiness` — into an 
 
 ## 8. Relationship to existing documents
 
+- Internal capability gap tracker (features, skills, evidence; owners and priorities): `docs/CAPABILITY_GAP_REGISTER.md`
 - Pitch/proposition: `docs/B2B_GOVERNMENT_HOSPITAL_CHAIN_PITCH.md`
 - Sales readiness: `docs/B2B_SALES_READINESS_AND_DEMO_REQUESTS.md`
 - Commercial model: `docs/MONETISATION_AND_GO_TO_MARKET.md`

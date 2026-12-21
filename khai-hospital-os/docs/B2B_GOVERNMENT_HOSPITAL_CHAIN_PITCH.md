@@ -72,6 +72,8 @@ Hospitals do not lack data. They lack **safe, measurable follow-through** betwee
 
 > **Honesty guardrail:** describe cross-site governance as the rollout target, not a shipped capability. See [`WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md`](WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md) for the verified current state.
 
+> **Internal capability tracker:** [`CAPABILITY_GAP_REGISTER.md`](CAPABILITY_GAP_REGISTER.md) lists missing/partial features, skills and evidence with proposed owners and priorities. **Internal use only — do not send to buyers.** Use `/api/admin/readiness` for buyer-facing status.
+
 ---
 
 ### B. Government / public health system
