@@ -111,7 +111,16 @@ is created automatically.
 
 `POST /api/portal/appointments` creates a coordinator-owned task with optional preferred
 date, window (`any/morning/afternoon/evening`), and mode (`in_person/video/phone`). Past
-dates are rejected. No slot is booked automatically.
+dates are rejected. The request stores a **suggested slot** for review. No slot is booked
+automatically.
+
+The patient sees the suggested slot in **Your requests** and can accept it only by pressing
+**Confirm suggested slot** and acknowledging the browser confirmation dialog. That action calls
+`POST /api/portal/appointments/<request_uid>/confirm`, which is entitlement-checked,
+consent-scoped, and audited (`patient_appointment_confirmed`); it creates a follow-up and
+resolves the linked coordinator task. Repeated confirms are idempotent for an already
+scheduled request. Staff can independently confirm/schedule the same request through the
+staff resolve endpoint; both paths are explicit human actions.
 
 ### Staff resolution
 
@@ -136,7 +145,8 @@ Completing or declining a request also resolves the linked review task.
 | `GET` | `/api/portal/summary` | Consent-scoped record summary, including rule-based result explanations. |
 | `POST` | `/api/portal/checkins` | Submit a symptom check-in. |
 | `POST` | `/api/portal/refills` | Submit a refill request. |
-| `POST` | `/api/portal/appointments` | Submit an appointment request. |
+| `POST` | `/api/portal/appointments` | Submit an appointment request (suggested slot only). |
+| `POST` | `/api/portal/appointments/<uid>/confirm` | Explicitly confirm the suggested slot; books a follow-up. |
 | `POST` | `/api/portal/doses/<id>/record` | Record a patient-reported dose. |
 
 ### Staff (staff JWT)
@@ -172,7 +182,7 @@ Important status codes: `401` invalid session/credentials, `402 entitlement_requ
 - `patient_checkins` — symptoms JSON, severity, vitals, urgency, emergency flag, response,
   status, linked task, reviewer.
 - `patient_requests` — refill/appointment type, linked order, status, preferred date/window,
-  mode, reason, resolution note, linked task.
+  mode, reason, resolution note, linked task, suggested slot, and confirmation actor/time.
 
 All joins are by the patient `code`; there is no cross-patient read path.
 

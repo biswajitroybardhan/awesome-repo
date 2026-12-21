@@ -1482,15 +1482,31 @@ def confirm_appointment_request_by_patient(
         raise PortalError("This appointment request cannot be confirmed in its current state", status=409, code="invalid_state")
 
     suggested_for = str(row["suggested_for"] or "").strip()
+    suggested_window = str(row["suggested_window"] or "any").strip().lower() or "any"
     if not suggested_for:
         requested = str(row["requested_for"] or "").strip()
         window = str(row["preferred_window"] or "any").strip().lower()
         suggestion = _suggest_appointment_slot(requested, window)
         suggested_for = suggestion["suggested_for"]
+        suggested_window = suggestion["suggested_window"]
         conn.execute(
-            "UPDATE patient_requests SET suggested_for = ?, suggested_window = ?, updated_at = ? WHERE request_uid = ?",
-            (suggested_for, suggestion["suggested_window"], now_iso(), request_uid),
+            "UPDATE patient_requests SET suggested_for = ?, suggested_window = ?, updated_at = ? WHERE request_uid = ? AND status IN ('submitted','acknowledged')",
+            (suggested_for, suggested_window, now_iso(), request_uid),
         )
+        row = conn.execute("SELECT * FROM patient_requests WHERE request_uid = ? AND code = ?", (request_uid, code)).fetchone()
+        if not row:
+            raise PortalError("Request not found", status=404, code="not_found")
+        if row["status"] == "scheduled":
+            return {
+                "ok": True,
+                "request_uid": request_uid,
+                "status": "scheduled",
+                "followup_uid": row["followup_uid"] or "",
+                "scheduled_for": row["suggested_for"] or suggested_for,
+                "message": "This appointment is already confirmed.",
+            }
+        if row["status"] not in ("submitted", "acknowledged"):
+            raise PortalError("This appointment request cannot be confirmed in its current state", status=409, code="invalid_state")
 
     scheduling = _schedule_appointment_request(
         conn,
@@ -1503,10 +1519,10 @@ def confirm_appointment_request_by_patient(
         note="Patient confirmed suggested slot in portal.",
     )
     ts = now_iso()
-    conn.execute(
+    cur = conn.execute(
         """UPDATE patient_requests
            SET status = 'scheduled', resolution_note = ?, suggested_for = ?, confirmed_by_role = ?, confirmed_at = ?, followup_uid = ?, updated_at = ?
-           WHERE request_uid = ?""",
+           WHERE request_uid = ? AND code = ? AND status IN ('submitted','acknowledged')""",
         (
             "Confirmed by patient from suggested slot.",
             scheduling["scheduled_for"],
@@ -1515,8 +1531,21 @@ def confirm_appointment_request_by_patient(
             scheduling["followup_uid"],
             ts,
             request_uid,
+            code,
         ),
     )
+    if cur.rowcount < 1:
+        latest = conn.execute("SELECT * FROM patient_requests WHERE request_uid = ? AND code = ?", (request_uid, code)).fetchone()
+        if latest and latest["status"] == "scheduled":
+            return {
+                "ok": True,
+                "request_uid": request_uid,
+                "status": "scheduled",
+                "followup_uid": latest["followup_uid"] or scheduling["followup_uid"],
+                "scheduled_for": latest["suggested_for"] or scheduling["scheduled_for"],
+                "message": "This appointment is already confirmed.",
+            }
+        raise PortalError("This appointment request cannot be confirmed in its current state", status=409, code="invalid_state")
     if row["task_uid"]:
         conn.execute(
             """UPDATE review_tasks SET status = 'resolved', resolved_by = ?, resolution_note = ?, resolved_at = ?

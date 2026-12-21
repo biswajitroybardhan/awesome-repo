@@ -1,6 +1,8 @@
-"""Comprehensive API, security, interoperability, and workflow tests for KHAI Hospital OS."""
+﻿"""Comprehensive API, security, interoperability, and workflow tests for KHAI Hospital OS."""
 
 from __future__ import annotations
+
+from datetime import date, timedelta
 
 import hashlib
 import io
@@ -845,8 +847,8 @@ class HospitalOSTestCase(unittest.TestCase):
         hl7_gb = (
             "\x0b"
             "MSH|^~\\&|ZHONGSHAN_HIS|WARD_CN|KHAI_OS|CORE|202612061200||ORU^R01|CN888|P|2.5\r"
-            "PID|1||CN888^^^HIS||张^伟||19650101|M\r"
-            "OBX|1|NM|8480-6^收缩压||165|mm[Hg]|90-140|H|||F|||202612061150\x1c\r"
+            "PID|1||CN888^^^HIS||å¼ ^ä¼Ÿ||19650101|M\r"
+            "OBX|1|NM|8480-6^æ”¶ç¼©åŽ‹||165|mm[Hg]|90-140|H|||F|||202612061150\x1c\r"
         ).encode("gb18030")
         r_hl7 = self.client.post(
             "/api/hl7/ingest",
@@ -1195,10 +1197,11 @@ class HospitalOSTestCase(unittest.TestCase):
             json={"requested_for": "2020-01-01", "reason": "Review"},
         )
         self.assertEqual(r_bad_date.status_code, 400)
+        future_day = (date.today() + timedelta(days=2)).isoformat()
         r_appt = self.client.post(
             "/api/portal/appointments",
             headers=portal_headers,
-            json={"requested_for": "2026-12-20", "preferred_window": "morning", "mode": "video", "reason": "BP review"},
+            json={"requested_for": future_day, "preferred_window": "morning", "mode": "video", "reason": "BP review"},
         )
         self.assertEqual(r_appt.status_code, 201, r_appt.get_data(as_text=True))
         appt = r_appt.get_json()
@@ -1250,6 +1253,48 @@ class HospitalOSTestCase(unittest.TestCase):
         )
         self.assertEqual(r_confirm2.status_code, 200)
         self.assertEqual(r_confirm2.get_json()["status"], "scheduled")
+
+        # Cross-patient confirm is rejected (scoped by patient code).
+        r_cross_confirm = self.client.post(
+            f"/api/portal/appointments/{appt2['request_uid']}/confirm",
+            headers=headers2,
+            json={},
+        )
+        self.assertEqual(r_cross_confirm.status_code, 404)
+
+        # Staff JWT cannot use the patient confirm endpoint.
+        r_staff_confirm = self.client.post(
+            f"/api/portal/appointments/{appt2['request_uid']}/confirm",
+            headers=self._auth(staff_token),
+            json={},
+        )
+        self.assertEqual(r_staff_confirm.status_code, 401)
+
+        # Declined requests cannot be confirmed by the patient.
+        r_appt3 = self.client.post(
+            "/api/portal/appointments",
+            headers=portal_headers,
+            json={"requested_for": (date.today() + timedelta(days=3)).isoformat(), "preferred_window": "morning", "mode": "phone", "reason": "Follow-up"},
+        )
+        self.assertEqual(r_appt3.status_code, 201, r_appt3.get_data(as_text=True))
+        appt3 = r_appt3.get_json()
+        r_decline = self.client.post(
+            f"/api/patient-portal/requests/{appt3['request_uid']}/resolve",
+            headers=self._auth(staff_token),
+            json={"status": "declined", "note": "Patient will call back"},
+        )
+        self.assertEqual(r_decline.status_code, 200, r_decline.get_data(as_text=True))
+        r_confirm_declined = self.client.post(
+            f"/api/portal/appointments/{appt3['request_uid']}/confirm",
+            headers=portal_headers,
+            json={},
+        )
+        self.assertEqual(r_confirm_declined.status_code, 409)
+
+        # Confirmation is audited.
+        admin_token = self._login("admin")
+        audit = self.client.get("/api/audit", headers=self._auth(admin_token)).get_json()["audit"]
+        self.assertTrue(any(row["action"] == "patient_appointment_confirmed" and row["resource_id"] == appt2["request_uid"] for row in audit))
 
         # A confirmable dose can be recorded as patient-reported.
         confirmable = next((dose for dose in summary["doses"] if dose["can_confirm"]), None)
@@ -2112,3 +2157,5 @@ class HospitalOSTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+

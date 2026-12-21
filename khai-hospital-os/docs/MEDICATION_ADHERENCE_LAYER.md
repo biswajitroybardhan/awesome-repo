@@ -35,6 +35,9 @@ human-owned review task when something looks wrong.
 - **No automatic prescribing changes.** Missed doses, repeated skips, food-timing deviations, and
   refill risk become `review_tasks` / `med_discrepancies` owned by a clinician, pharmacist, or
   coordinator. Nothing is auto-corrected or auto-prescribed.
+- **Refill sweeps create review work only.** The adherence sweep deduplicates open refill
+  requests into a pharmacist-owned review task/request. It never dispenses, orders, or refills
+  a medicine; a human must review and resolve the request.
 - **Confirmation is a report, not proof.** A “taken” record means a patient, caregiver, or staff
   member reported it. High-alert medicines are flagged so the team performs an independent check.
 - **Future doses cannot be confirmed.** The API rejects a “taken” record before the dose window

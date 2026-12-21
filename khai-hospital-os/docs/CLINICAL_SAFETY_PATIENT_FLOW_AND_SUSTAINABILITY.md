@@ -190,7 +190,29 @@ happened, including retention runs.
 
 ---
 
-## 4. Verification
+## 4. Human-review-only workflow automation
+
+Deterministic sweeps may prepare work, but they never perform clinical or operational
+actions by themselves:
+
+- **Refills:** the adherence sweep creates a deduplicated pharmacist-owned refill
+  review request/task. No dispense, order, or refill is created automatically.
+- **Appointments:** a request stores a suggested slot and a no-booking note. A
+  follow-up is created only after an explicit staff confirmation or an explicit
+  patient confirmation of that suggested slot (`patient_appointment_confirmed`
+  audit entry). There is no autonomous booking.
+- **Prescribing:** medication orders start as `draft` and become active only on
+  explicit clinician sign-off.
+- **Diagnosis support:** triage emits `diagnosis_support_draft` proposals for
+  clinician review. These are not diagnoses and require clinician sign-off.
+
+All four flows keep consent, entitlement, RBAC, minimum-necessary data, and
+append-only audit controls. They are decision-support/workflow aids, not
+autonomous clinical actors.
+
+---
+
+## 5. Verification
 
 ```powershell
 python -m unittest discover -s tests -v

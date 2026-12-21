@@ -300,6 +300,17 @@ class HospitalUIE2ETest(unittest.TestCase):
             portal.click("#portal-appointment-form button[type='submit']")
             portal.wait_for_selector("#portal-appt-result:not(.hidden)")
             self.assertIn("coordinator", portal.inner_text("#portal-appt-result"))
+            self.assertIn("No appointment is booked", portal.inner_text("#portal-appt-result"))
+
+            # Patient must explicitly confirm the suggested slot (dialog accepted by handler).
+            portal.wait_for_selector("#portal-requests button:has-text('Confirm suggested slot')")
+            portal.click("#portal-requests button:has-text('Confirm suggested slot')")
+            portal.wait_for_function(
+                "() => document.getElementById('portal-requests').textContent.includes('Confirmed by patient from suggested slot.')"
+            )
+            requests_text = portal.inner_text("#portal-requests")
+            self.assertIn("Confirmed by patient from suggested slot.", requests_text)
+            self.assertNotIn("Confirm suggested slot", requests_text)
 
             portal.fill("#pv-sys", "134")
             portal.fill("#pv-dia", "84")
