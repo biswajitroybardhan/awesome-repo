@@ -557,6 +557,28 @@ CREATE TABLE IF NOT EXISTS consumer_orders (
 );
 CREATE INDEX IF NOT EXISTS idx_consumer_orders_email ON consumer_orders(buyer_email);
 
+CREATE TABLE IF NOT EXISTS sales_leads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lead_uid TEXT NOT NULL UNIQUE,
+    organization TEXT NOT NULL,
+    contact_name TEXT NOT NULL,
+    contact_email TEXT NOT NULL,
+    contact_phone TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '',
+    role_title TEXT NOT NULL DEFAULT '',
+    bed_count INTEGER,
+    current_system TEXT NOT NULL DEFAULT '',
+    timeline TEXT NOT NULL DEFAULT '',
+    interests_json TEXT NOT NULL DEFAULT '[]',
+    message TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'web',
+    status TEXT NOT NULL DEFAULT 'new',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sales_leads_status ON sales_leads(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_sales_leads_email ON sales_leads(contact_email);
+
 CREATE TABLE IF NOT EXISTS patient_caregivers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     caregiver_uid TEXT NOT NULL UNIQUE,

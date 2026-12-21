@@ -58,6 +58,28 @@ Configure via environment variables or your secret manager (Kubernetes Secrets, 
 
 ## Data, privacy, backups (detailed)
 - **Backups:** schedule automated backups of the database file(s) and any uploaded/report artifact storage. Store backups encrypted at rest and test **restore drills** quarterly (or per risk). Document RPO/RTO targets.
+
+### Quarterly restore drill (recommended evidence)
+
+Run this in staging first; never restore over a live database while the app is running.
+
+```bash
+# 1. Take a WAL-consistent backup
+python -m khai_hospital.cli backup-db --output /secure/backups/khai-YYYYMMDD.db
+
+# 2. Restore into a separate verification target (no --force needed when absent)
+python -m khai_hospital.cli restore-db \
+  --source /secure/backups/khai-YYYYMMDD.db \
+  --target /tmp/restore-drill/khai_hospital.db
+
+# 3. Verify the restored audit chain and record the result
+python -m khai_hospital.cli verify-audit   # with KHAI_DB_PATH pointed at the restored file
+
+# 4. Restart the app against the restored copy and run the smoke checklist below
+```
+
+Record the drill date, source backup, target, integrity result, audit-chain result, RPO achieved, and RTO achieved. For a real production restore, stop the app first, then pass `--force` to replace the configured database. A `database_restored` audit entry is written into the restored database automatically.
+
 - **Retention:** align with your legal basis and retention policy. Use in-app/admin retention tools only as designed and with audit trails. Do not delete data required for legal hold.
 - **Minimization:** only collect/store fields needed for the documented workflows.
 - **No PHI resale, no advertising use.** Contractually and technically prevent secondary use.

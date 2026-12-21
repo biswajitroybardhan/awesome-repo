@@ -239,7 +239,7 @@ PLANS: dict[str, dict[str, Any]] = {
             "prometheus_metrics": True,
         },
         "highlights": [
-            "Unlimited-scale cluster federation & sovereign VPC / on-prem",
+            "Sovereign VPC / on-prem deployment (single-site today; multi-site federation on roadmap)",
             "Custom adapters: CN Internet-Hospital, SG NEHR, AU My Health Record, IN ABDM",
             "Dedicated HL7/DICOMweb integration engineering & 24/7 SLA",
             "DPIA, cybersecurity pen-test & SaMD dossier support",

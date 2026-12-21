@@ -4,22 +4,26 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import argparse
 import hashlib
 import io
 import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
 from khai_hospital import abdm, create_app
 from khai_hospital.billing import sign_webhook_payload
+from khai_hospital.cli import cmd_restore_db
 from khai_hospital.config import load_config
-from khai_hospital.db import connect
+from khai_hospital.db import connect, init_db
 from khai_hospital.i18n import EXTRA_STRINGS
 from khai_hospital.i18n_native_extra import NATIVE_EXTRA
 from khai_hospital.seed import DEFAULT_STAFF_PASSWORD, DEMO_SYNC_TOKEN
+from khai_hospital.security import append_audit, verify_audit_chain
 
 
 class HospitalOSTestCase(unittest.TestCase):
@@ -168,6 +172,101 @@ class HospitalOSTestCase(unittest.TestCase):
         conn.close()
         r_tamper = self.client.get("/api/audit/verify", headers=self._auth(clin_tok))
         self.assertFalse(r_tamper.get_json()["valid"])
+
+    def test_b2b_sales_leads_and_buyer_readiness(self):
+        """Demo lead capture is business-contact-only, RBAC-protected for follow-up, and audited."""
+        r = self.client.post(
+            "/api/sales/demo-request",
+            json={
+                "organization": "Northwell Demo Hospital",
+                "contact_name": "Avery Admin",
+                "contact_email": "avery@northwell.example",
+                "contact_phone": "+1-555-0100",
+                "country": "US",
+                "role_title": "CMIO",
+                "bed_count": 350,
+                "interests": ["pilot_90_day", "hl7_fhir_integration", "not_a_real_interest"],
+                "timeline": "Pilot this quarter",
+                "current_system": "Epic + HL7 v2",
+                "message": "90-day chronic-care pilot, no patient data in this form.",
+                "source": "unit-test",
+            },
+        )
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        lead = r.get_json()["lead"]
+        lead_uid = lead["lead_uid"]
+        self.assertTrue(lead_uid.startswith("LEAD-"))
+        self.assertEqual(lead["status"], "new")
+        self.assertIn("No PHI", lead["next_step"])
+
+        r_bad = self.client.post(
+            "/api/sales/demo-request",
+            json={"organization": "X", "contact_name": "Y", "contact_email": "bad-email"},
+        )
+        self.assertEqual(r_bad.status_code, 400)
+
+        self.assertEqual(self.client.get("/api/sales/leads").status_code, 401)
+        admin = self._auth(self._login("admin"))
+        r_list = self.client.get("/api/sales/leads", headers=admin)
+        self.assertEqual(r_list.status_code, 200, r_list.get_data(as_text=True))
+        leads = r_list.get_json()["leads"]
+        self.assertEqual([x["lead_uid"] for x in leads].count(lead_uid), 1)
+        stored = next(x for x in leads if x["lead_uid"] == lead_uid)
+        self.assertEqual(stored["interests"], ["pilot_90_day", "hl7_fhir_integration"])
+        self.assertEqual(stored["contact_phone"], "+1-555-0100")
+        self.assertEqual(stored["timeline"], "Pilot this quarter")
+        self.assertEqual(stored["current_system"], "Epic + HL7 v2")
+
+        r_status = self.client.post(
+            f"/api/sales/leads/{lead_uid}/status",
+            headers=admin,
+            json={"status": "qualified", "note": "Budget owner identified"},
+        )
+        self.assertEqual(r_status.status_code, 200, r_status.get_data(as_text=True))
+        self.assertEqual(r_status.get_json()["status"], "qualified")
+        self.assertEqual(self.client.post(f"/api/sales/leads/{lead_uid}/status", headers=admin, json={"status": "bogus"}).status_code, 400)
+        self.assertEqual(self.client.post("/api/sales/leads/LEAD-MISSING/status", headers=admin, json={"status": "won"}).status_code, 404)
+
+        self.assertEqual(self.client.get("/api/admin/readiness").status_code, 401)
+        self.assertEqual(self.client.get("/api/admin/readiness", headers=self._auth(self._login("coord.lin"))).status_code, 403)
+        r_ready = self.client.get("/api/admin/readiness", headers=admin)
+        self.assertEqual(r_ready.status_code, 200, r_ready.get_data(as_text=True))
+        ready = r_ready.get_json()
+        self.assertIn("readiness_checks", ready)
+        self.assertIn("commercial_model", ready)
+        self.assertIn("sales_pipeline", ready)
+        self.assertGreaterEqual(ready["sales_pipeline"]["total_leads"], 1)
+        self.assertNotIn("JWT_SECRET", json.dumps(ready))
+        self.assertNotIn("DATA_KEY", json.dumps(ready))
+        # Honest procurement posture: config checks pass, unshipped/unevidenced
+        # capabilities are reported separately rather than implied as ready.
+        self.assertTrue(ready["audit_chain"]["ok"])
+        self.assertGreater(ready["audit_chain"]["entries"], 0)
+        gap_ids = {g["id"] for g in ready["evidence_gaps"]}
+        self.assertEqual(
+            gap_ids,
+            {"sso_scim", "site_tenancy", "third_party_assurance", "ha_dr", "terminology_conformance"},
+        )
+        self.assertTrue(all(g["status"] == "not_yet_evidenced" for g in ready["evidence_gaps"]))
+        self.assertEqual(ready["evidence_summary"], {"evidenced": 0, "not_yet_evidenced": 5})
+
+        self.assertEqual(self.client.get("/api/pilot/metrics.csv").status_code, 401)
+        r_csv = self.client.get("/api/pilot/metrics.csv", headers=admin)
+        self.assertEqual(r_csv.status_code, 200, r_csv.get_data(as_text=True))
+        self.assertIn("text/csv", r_csv.headers.get("Content-Type", ""))
+        self.assertIn("metric,value", r_csv.get_data(as_text=True))
+
+        # Staff-only sales lead CSV export contains business contacts, no PHI columns.
+        self.assertEqual(self.client.get("/api/sales/leads.csv").status_code, 401)
+        r_lead_csv = self.client.get("/api/sales/leads.csv", headers=admin)
+        self.assertEqual(r_lead_csv.status_code, 200, r_lead_csv.get_data(as_text=True))
+        self.assertIn("lead_uid,created_at,status,organization", r_lead_csv.get_data(as_text=True))
+        self.assertIn("avery@northwell.example", r_lead_csv.get_data(as_text=True))
+
+        audit = self.client.get("/api/audit", headers=admin).get_json()["audit"]
+        actions = [a["action"] for a in audit if a["resource_id"] == lead_uid]
+        self.assertIn("sales_lead_created", actions)
+        self.assertIn("sales_lead_status_updated", actions)
 
     def test_hl7_v2_ingest_triggers_agents_and_fhir_export(self):
         clin_tok = self._login("dr.chen")
@@ -2153,6 +2252,79 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertTrue(
             {"nutrition_upload_stored", "nutrition_image_viewed", "nutrition_reviewed"}.issubset(audit_actions)
         )
+
+
+class RestoreDbCliTest(unittest.TestCase):
+    """restore-db must be staged, verified, auditable, and refuse accidental overwrites."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.backup = os.path.join(self.tmpdir.name, "backup.db")
+        self.env = {
+            "KHAI_DATA_DIR": self.tmpdir.name,
+            "KHAI_DB_PATH": os.path.join(self.tmpdir.name, "live.db"),
+            "KHAI_DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "KHAI_JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "KHAI_PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+        }
+        conn = connect(self.backup)
+        init_db(conn)
+        append_audit(
+            conn,
+            actor="test",
+            role="admin",
+            action="restore_fixture",
+            resource_type="test",
+            resource_id="backup",
+            region_code="SG",
+        )
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _args(self, target: str, force: bool = False) -> argparse.Namespace:
+        return argparse.Namespace(source=self.backup, target=target, force=force)
+
+    def test_restore_into_new_target_and_overwrite_rules(self):
+        target = os.path.join(self.tmpdir.name, "restored.db")
+        with patch.dict(os.environ, self.env, clear=False):
+            self.assertEqual(cmd_restore_db(self._args(target)), 0)
+            conn = connect(target)
+            chain_valid = verify_audit_chain(conn)["valid"]
+            actions = [r[0] for r in conn.execute("SELECT action FROM audit_log ORDER BY id")]
+            conn.close()
+            self.assertTrue(chain_valid)
+            self.assertIn("restore_fixture", actions)
+            self.assertEqual(actions.count("database_restored"), 1)
+
+            # Accidental overwrite is refused unless --force is explicit.
+            self.assertEqual(cmd_restore_db(self._args(target)), 1)
+            self.assertEqual(cmd_restore_db(self._args(target, force=True)), 0)
+
+            conn = connect(target)
+            actions = [r[0] for r in conn.execute("SELECT action FROM audit_log ORDER BY id")]
+            chain_valid = verify_audit_chain(conn)["valid"]
+            conn.close()
+            # Each restore starts from the original backup, so the result is
+            # the fixture entry plus exactly one new database_restored entry.
+            self.assertEqual(actions.count("database_restored"), 1)
+            self.assertTrue(chain_valid)
+
+    def test_restore_rejects_invalid_backup(self):
+        bad = os.path.join(self.tmpdir.name, "garbage.db")
+        with open(bad, "wb") as fh:
+            fh.write(b"not a sqlite database")
+        target = os.path.join(self.tmpdir.name, "never.db")
+        with patch.dict(os.environ, self.env, clear=False):
+            args = argparse.Namespace(source=bad, target=target, force=False)
+            self.assertEqual(cmd_restore_db(args), 1)
+        self.assertFalse(os.path.exists(target))
+
+    def test_restore_refuses_source_equal_to_target(self):
+        with patch.dict(os.environ, self.env, clear=False):
+            self.assertEqual(cmd_restore_db(self._args(self.backup, force=True)), 1)
 
 
 if __name__ == "__main__":

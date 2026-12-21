@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 from .abdm import list_outbox, run_conformance
@@ -61,6 +63,119 @@ def cmd_backup_db(args: argparse.Namespace) -> int:
     dst_conn.close()
     src_conn.close()
     print(f"WAL-consistent database backup written to {out}")
+    return 0
+
+
+def cmd_restore_db(args: argparse.Namespace) -> int:
+    """Restore a WAL-consistent backup into a target database, with safety checks.
+
+    The application must be stopped before restoring. The target is never
+    overwritten without --force, and a staged copy is verified before swap.
+    """
+    cfg = load_config()
+    src = Path(args.source)
+    if not src.exists():
+        print(f"Error: backup not found at {src}", file=sys.stderr)
+        return 1
+
+    target = Path(args.target or cfg["DB_PATH"])
+    if target.resolve() == src.resolve():
+        print("Error: source and target must be different files", file=sys.stderr)
+        return 1
+    if target.exists() and not args.force:
+        print(f"Error: target {target} already exists; pass --force to overwrite", file=sys.stderr)
+        return 1
+
+    # Reject non-SQLite files before opening them as a database.
+    with src.open("rb") as fh:
+        if fh.read(16) != b"SQLite format 3\x00":
+            print("Error: backup does not have a SQLite file header", file=sys.stderr)
+            return 1
+
+    # Validate the backup before touching the target.
+    try:
+        src_conn = connect(str(src))
+        try:
+            integrity = str(src_conn.execute("PRAGMA integrity_check").fetchone()[0])
+            tables = {r[0] for r in src_conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            src_conn.close()
+    except Exception as exc:  # noqa: BLE001 - malformed backup must fail cleanly
+        print(f"Error: unreadable backup: {exc}", file=sys.stderr)
+        return 1
+    if integrity != "ok":
+        print(f"Error: backup failed integrity_check: {integrity}", file=sys.stderr)
+        return 1
+    if "audit_log" not in tables:
+        print("Error: backup is not a KHAI database (audit_log table missing)", file=sys.stderr)
+        return 1
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = target.with_name(f"{target.name}.restore-{uuid.uuid4().hex[:8]}")
+    try:
+        src_conn = connect(str(src))
+        stage_conn = connect(str(stage))
+        try:
+            src_conn.backup(stage_conn)
+            stage_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            stage_conn.close()
+            src_conn.close()
+
+        stage_conn = connect(str(stage))
+        try:
+            staged_integrity = str(stage_conn.execute("PRAGMA integrity_check").fetchone()[0])
+            audit = verify_audit_chain(stage_conn)
+        finally:
+            stage_conn.close()
+        if staged_integrity != "ok":
+            raise RuntimeError(f"staged copy failed integrity_check: {staged_integrity}")
+
+        os.replace(stage, target)
+        # A stale WAL/SHM from the old database must never be replayed onto the restored one.
+        for suffix in ("-wal", "-shm"):
+            stale = Path(str(target) + suffix)
+            if stale.exists():
+                stale.unlink()
+    except Exception as exc:  # noqa: BLE001 - CLI must report and exit non-zero
+        for suffix in ("", "-wal", "-shm"):
+            leftover = Path(str(stage) + suffix)
+            if leftover.exists():
+                leftover.unlink()
+        print(f"Error: restore failed: {exc}", file=sys.stderr)
+        return 1
+
+    # Record the restore in the restored database's own append-only audit chain.
+    conn = connect(str(target))
+    try:
+        append_audit(
+            conn,
+            actor="cli",
+            role="admin",
+            action="database_restored",
+            resource_type="database",
+            resource_id=target.name,
+            region_code=cfg["DEFAULT_REGION"],
+            detail={
+                "source": src.name,
+                "integrity_check": staged_integrity,
+                "audit_chain_valid": bool(audit.get("valid")),
+            },
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    print(json.dumps({
+        "ok": True,
+        "source": str(src),
+        "target": str(target),
+        "integrity_check": staged_integrity,
+        "audit_chain_valid": bool(audit.get("valid")),
+        "audit_chain_entries": audit.get("checked", 0),
+        "restored_at": now_iso(),
+        "note": "Application must be stopped during restore. Run verify-audit and smoke tests before go-live.",
+    }, indent=2, sort_keys=True))
     return 0
 
 
@@ -158,6 +273,12 @@ def main() -> int:
     p_bak = sub.add_parser("backup-db", help="Create a WAL-consistent SQLite backup")
     p_bak.add_argument("--output", required=True)
     p_bak.set_defaults(func=cmd_backup_db)
+
+    p_restore = sub.add_parser("restore-db", help="Restore a verified backup (stop the app first)")
+    p_restore.add_argument("--source", required=True, help="Backup file produced by backup-db")
+    p_restore.add_argument("--target", default=None, help="Database file to restore into (default: configured DB_PATH)")
+    p_restore.add_argument("--force", action="store_true", help="Overwrite an existing target database")
+    p_restore.set_defaults(func=cmd_restore_db)
 
     p_aud = sub.add_parser("verify-audit", help="Verify SHA-256 audit hash chain integrity")
     p_aud.set_defaults(func=cmd_verify_audit)

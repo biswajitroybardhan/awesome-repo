@@ -57,8 +57,8 @@
       throw new Error('Session expired; please sign in.');
     }
     const ct = res.headers.get('content-type') || '';
-    if (ct.includes('application/pdf')) {
-      if (!res.ok) throw new Error('PDF export failed');
+    if (ct.includes('application/pdf') || ct.includes('text/csv')) {
+      if (!res.ok) throw new Error('Download failed');
       return res.blob();
     }
     const data = await res.json();
@@ -1872,6 +1872,7 @@
       if (t.getAttribute('data-tab') === 'portal') refreshPortal();
       if (t.getAttribute('data-tab') === 'toolkit') refreshToolkit();
       if (t.getAttribute('data-tab') === 'stakeholders') refreshStakeholders();
+      if (t.getAttribute('data-tab') === 'billing') { refreshBuyerReadiness(); refreshSalesLeads(); }
     });
   });
 
@@ -2622,6 +2623,9 @@
     });
   }
 
+  const navBilling = $('nav-billing');
+  if (navBilling) navBilling.addEventListener('click', () => { refreshBuyerReadiness(); refreshSalesLeads(); });
+
   $('store-aud-consumer').addEventListener('click', () => {
     state.storeAudience = 'consumer';
     $('store-aud-consumer').className = 'btn primary small';
@@ -2637,6 +2641,122 @@
   $('store-region-select').addEventListener('change', loadPublicStorefront);
   $('store-cycle-select').addEventListener('change', loadPublicStorefront);
   $('btn-close-checkout').addEventListener('click', () => $('store-checkout-box').classList.add('hidden'));
+
+  const b2bDemoForm = $('b2b-demo-form');
+  if (b2bDemoForm) b2bDemoForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const result = $('b2b-demo-result');
+    const submitBtn = $('btn-submit-demo');
+    result.textContent = 'Submitting request...';
+    if (submitBtn) submitBtn.disabled = true;
+    const bedsRaw = $('lead-beds').value.trim();
+    const body = {
+      organization: $('lead-org').value,
+      contact_name: $('lead-name').value,
+      contact_email: $('lead-email').value,
+      contact_phone: $('lead-phone').value,
+      country: $('lead-country').value,
+      role_title: $('lead-role').value,
+      bed_count: bedsRaw === '' ? null : Number(bedsRaw),
+      interests: Array.from($('lead-interest').selectedOptions).map((o) => o.value),
+      timeline: $('lead-timeline').value,
+      current_system: $('lead-system').value,
+      message: $('lead-message').value,
+      source: 'public_demo_panel',
+    };
+    try {
+      const res = await api('/api/sales/demo-request', { method: 'POST', body: JSON.stringify(body) });
+      result.innerHTML = `<strong>Request received (${escapeHtml(res.lead.lead_uid)}).</strong> ${escapeHtml(res.lead.next_step)}`;
+      b2bDemoForm.reset();
+      showToast('Demo request received');
+    } catch (e) { result.textContent = e.message; showToast(e.message); }
+    finally { if (submitBtn) submitBtn.disabled = false; }
+  });
+
+  async function refreshBuyerReadiness() {
+    const box = $('readiness-box');
+    if (!box) return;
+    if (!state.user || state.user.role !== 'admin') {
+      box.innerHTML = '<p class="muted small-txt">Admin sign-in required to view procurement readiness evidence.</p>';
+      const badge = $('readiness-score');
+      if (badge) { badge.textContent = 'Admin only'; badge.className = 'badge muted'; }
+      return;
+    }
+    try {
+      const data = await api('/api/admin/readiness');
+      const sc = data.readiness_score || { passed: 0, total: 1, percent: 0 };
+      const badge = $('readiness-score');
+      if (badge) {
+        badge.textContent = `${sc.percent}% controls ready (${sc.passed}/${sc.total})`;
+        badge.className = 'badge ' + (sc.percent >= 80 ? 'ok' : 'medium');
+      }
+      const checks = (data.readiness_checks || []).map((c) => `<div class="item-box"><div class="item-head"><strong>${escapeHtml(c.label)}</strong><span class="badge ${c.ok ? 'ok' : 'warn'}">${c.ok ? 'Ready' : 'Review'}</span></div><div class="small-txt muted">${escapeHtml(c.detail || '')}</div></div>`).join('');
+      const gaps = (data.evidence_gaps || []).map((g) => `<div class="item-box"><div class="item-head"><strong>${escapeHtml(g.label)}</strong><span class="badge warn">Not yet evidenced</span></div><div class="small-txt muted">${escapeHtml(g.detail || '')}</div></div>`).join('');
+      const pipeline = data.sales_pipeline || { total_leads: 0, by_status: {} };
+      const byStatus = Object.entries(pipeline.by_status || {}).map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(String(v))}`).join(' A\u00b7 ') || 'no leads yet';
+      box.innerHTML = `<div class="small-txt muted">${escapeHtml(data.commercial_model)} ${escapeHtml(data.clinical_safety)}</div>
+        <div class="small-txt mt-6"><strong>Security:</strong> ${escapeHtml(data.security_controls.csp)} A\u00b7 ${escapeHtml(data.security_controls.field_encryption)} A\u00b7 ${escapeHtml(data.security_controls.audit_log)}</div>
+        <div class="small-txt muted mt-6">Evidence checks A\u00b7 audit chain ${data.audit_chain.ok ? 'verified (' + data.audit_chain.entries + ' entries)' : 'requires review'}. Config secrets are never shown.</div>
+        <div class="small-txt muted mt-6"><strong>Sales pipeline:</strong> ${escapeHtml(String(pipeline.total_leads || 0))} total (${byStatus}).</div>
+        <div class="small-txt mt-6"><strong>Not yet evidenced:</strong> ${escapeHtml(String((data.evidence_summary || {}).not_yet_evidenced || 0))} item(s). Config checks passing does not mean independent assurance or shipped multi-site capability.</div>
+        <div class="list-stack mt-8">${checks}</div>
+        <div class="list-stack mt-8">${gaps}</div>`;
+    } catch (e) { box.textContent = e.message; }
+  }
+
+  async function refreshSalesLeads() {
+    const list = $('sales-leads-list');
+    if (!list) return;
+    if (!state.user || !['admin', 'coordinator'].includes(state.user.role)) {
+      list.innerHTML = '<p class="muted small-txt">Admin/coordinator sign-in required to view the sales pipeline.</p>';
+      return;
+    }
+    try {
+      const status = $('sales-lead-status-filter') ? $('sales-lead-status-filter').value : '';
+      const data = await api('/api/sales/leads' + (status ? '?status=' + encodeURIComponent(status) : ''));
+      if (!data.leads.length) { list.innerHTML = '<p class="muted small-txt">No demo/pilot requests yet.</p>'; return; }
+      list.innerHTML = '';
+      data.leads.forEach((lead) => {
+        const el = document.createElement('div'); el.className = 'item-box';
+        el.innerHTML = `<div class="item-head"><strong>${escapeHtml(lead.organization)}</strong><span class="badge ${lead.status === 'won' ? 'ok' : (lead.status === 'lost' || lead.status === 'spam' ? 'warn' : 'muted')}">${escapeHtml(lead.status)}</span></div>
+          <div class="small-txt muted">${escapeHtml(lead.contact_name)} A\u00b7 ${escapeHtml(lead.contact_email)}${lead.contact_phone ? ' A\u00b7 ' + escapeHtml(lead.contact_phone) : ''}${lead.country ? ' A\u00b7 ' + escapeHtml(lead.country) : ''}${lead.bed_count ? ' A\u00b7 ' + escapeHtml(String(lead.bed_count)) + ' beds' : ''}</div>
+          <div class="small-txt muted">${lead.role_title ? escapeHtml(lead.role_title) + ' A\u00b7 ' : ''}${lead.timeline ? escapeHtml(lead.timeline) + ' A\u00b7 ' : ''}${escapeHtml(lead.current_system || '')}</div>
+          <div class="small-txt muted">${(lead.interests || []).map(escapeHtml).join(', ') || 'No interests selected'}</div>
+          ${lead.message ? `<div class="small-txt">${escapeHtml(lead.message)}</div>` : ''}
+          <div class="small-txt muted">${escapeHtml(lead.created_at)} A\u00b7 ${escapeHtml(lead.lead_uid)}</div>`;
+        const row = document.createElement('div'); row.className = 'inline-actions mt-6';
+        ['contacted', 'qualified', 'pilot_scheduled', 'won', 'lost'].forEach((st) => {
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'btn ghost small'; b.textContent = prettyLabel(st);
+          b.addEventListener('click', async () => {
+            try { await api(`/api/sales/leads/${encodeURIComponent(lead.lead_uid)}/status`, { method: 'POST', body: JSON.stringify({ status: st }) }); showToast('Lead updated'); refreshSalesLeads(); }
+            catch (err) { showToast(err.message); }
+          });
+          row.appendChild(b);
+        });
+        el.appendChild(row); list.appendChild(el);
+      });
+    } catch (e) { list.textContent = e.message; }
+  }
+
+  const salesFilter = $('sales-lead-status-filter');
+  if (salesFilter) salesFilter.addEventListener('change', refreshSalesLeads);
+  const salesRefresh = $('btn-sales-leads-refresh');
+  if (salesRefresh) salesRefresh.addEventListener('click', refreshSalesLeads);
+  const pilotCsv = $('btn-pilot-csv');
+  if (pilotCsv) pilotCsv.addEventListener('click', (ev) => {
+    if (!state.token) { ev.preventDefault(); showToast('Sign in to download pilot KPIs.'); }
+    else { ev.preventDefault(); api('/api/pilot/metrics.csv').then((blob) => {
+      const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'khai-pilot-metrics.csv'; a.click(); URL.revokeObjectURL(url);
+    }).catch((e) => showToast(e.message)); }
+  });
+  const leadsCsv = $('btn-leads-csv');
+  if (leadsCsv) leadsCsv.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    if (!state.user || !['admin', 'coordinator'].includes(state.user.role)) { showToast('Admin/coordinator sign-in required.'); return; }
+    api('/api/sales/leads.csv').then((blob) => {
+      const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'khai-sales-leads.csv'; a.click(); URL.revokeObjectURL(url);
+    }).catch((e) => showToast(e.message));
+  });
 
   $('store-checkout-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();

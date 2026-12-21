@@ -51,6 +51,14 @@ from .billing import (
     sign_webhook_payload,
     switch_subscription,
 )
+from .sales import (
+    compute_buyer_readiness,
+    create_demo_lead,
+    list_sales_leads,
+    pilot_metrics_csv,
+    sales_leads_csv,
+    update_sales_lead_status,
+)
 from .config import load_config
 from .db import connect, init_db, now_iso
 from .early_warning import assess_patient, cohort_ews_summary, run_early_warning_agent
@@ -2410,6 +2418,75 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles()
     def pilot_metrics():
         return jsonify(compute_pilot_outcome_report(g.db))
+
+    @app.get("/api/pilot/metrics.csv")
+    @require_roles()
+    def pilot_metrics_csv_export():
+        report = compute_pilot_outcome_report(g.db)
+        csv_body = pilot_metrics_csv(report)
+        return Response(
+            csv_body,
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=khai-pilot-metrics.csv"},
+        )
+
+    @app.get("/api/admin/readiness")
+    @require_roles("admin")
+    def admin_readiness():
+        return jsonify(compute_buyer_readiness(g.db, cfg))
+
+    @app.post("/api/sales/demo-request")
+    @limiter.limit("8 per hour")
+    def sales_demo_request():
+        body = request.get_json(silent=True) or {}
+        try:
+            lead = create_demo_lead(g.db, body, source=str(body.get("source") or "web"))
+        except ValueError as exc:
+            return jsonify({"error": "invalid_lead", "message": str(exc)}), 400
+        g.db.commit()
+        return jsonify({"ok": True, "lead": lead}), 201
+
+    @app.get("/api/sales/leads")
+    @require_roles("admin", "coordinator")
+    def sales_leads_list():
+        status = (request.args.get("status") or "").strip().lower()
+        try:
+            leads = list_sales_leads(g.db, status=status)
+        except ValueError as exc:
+            return jsonify({"error": "invalid_status", "message": str(exc)}), 400
+        return jsonify({"leads": leads, "count": len(leads)})
+
+    @app.get("/api/sales/leads.csv")
+    @require_roles("admin", "coordinator")
+    def sales_leads_csv_export():
+        leads = list_sales_leads(g.db, status="")
+        body = sales_leads_csv(leads)
+        return Response(
+            body,
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=khai-sales-leads.csv"},
+        )
+
+    @app.post("/api/sales/leads/<lead_uid>/status")
+    @require_roles("admin", "coordinator")
+    def sales_lead_status(lead_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            res = update_sales_lead_status(
+                g.db,
+                lead_uid,
+                body.get("status") or "",
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+                note=body.get("note") or "",
+            )
+        except KeyError:
+            return jsonify({"error": "not_found", "message": "Lead not found"}), 404
+        except ValueError as exc:
+            return jsonify({"error": "invalid_status", "message": str(exc)}), 400
+        g.db.commit()
+        return jsonify({"ok": True, **res})
 
     @app.get("/api/ops/resource-model")
     @require_roles()

@@ -103,6 +103,53 @@
 
       <!-- Order Confirmation & Activation Box -->
       <section id="store-order-result" class="callout hidden mt-16"></section>
+
+      <!-- B2B Pilot / Demo Request (business contact only; no PHI) -->
+      <section id="b2b-demo-panel" class="callout mt-16">
+        <div class="item-head">
+          <div>
+            <h3 id="b2b-demo-title" class="m-0">Book a 90-day hospital pilot / live demo</h3>
+            <p class="small-txt muted mb-0">Business contact details only. No patient data is collected here. 90-day KPI targets and purchase-order plans can be shared under NDA.</p>
+          </div>
+          <span class="badge ok">Human-led evaluation</span>
+        </div>
+        <form id="b2b-demo-form" class="stack small-gap mt-8">
+          <div class="row-2">
+            <label>Organization<input type="text" id="lead-org" placeholder="Hospital / clinic / health cluster" required></label>
+            <label>Your name<input type="text" id="lead-name" placeholder="Decision maker / clinical champion" required></label>
+          </div>
+          <div class="row-2">
+            <label>Work email<input type="email" id="lead-email" placeholder="you@hospital.org" required></label>
+            <label>Phone / WhatsApp (optional)<input type="text" id="lead-phone" placeholder="+65 ..."></label>
+          </div>
+          <div class="row-2">
+            <label>Country / region<input type="text" id="lead-country" placeholder="SG, IN, AU, CN, EU, US..."></label>
+            <label>Role<input type="text" id="lead-role" placeholder="CIO / CMIO / Chief Pharmacist / Coordinator"></label>
+          </div>
+          <div class="row-2">
+            <label>Beds (optional)<input type="number" id="lead-beds" min="0" max="100000" placeholder="e.g. 350"></label>
+            <label>Decision timeline<input type="text" id="lead-timeline" placeholder="e.g. Pilot this quarter"></label>
+          </div>
+          <label>Current HIS/EMR/LIS (optional)<input type="text" id="lead-system" placeholder="e.g. Epic / Cerner / Meditech / custom HL7"></label>
+          <label>Areas of interest
+            <select id="lead-interest" multiple size="4">
+              <option value="pilot_90_day" selected>90-day proving pilot</option>
+              <option value="hl7_fhir_integration">HL7 v2 / FHIR R4 integration</option>
+              <option value="closed_loop_meds">Closed-loop pharmacy &amp; eRx</option>
+              <option value="bedside_toolkit">Bedside toolkit &amp; clinical learning</option>
+              <option value="patient_portal">Patient portal &amp; internet-hospital</option>
+              <option value="abdm_integration">ABDM / national health stacks</option>
+              <option value="on_prem_deployment">On-prem / data residency</option>
+              <option value="enterprise_support">Enterprise support SLA</option>
+              <option value="pricing">Pricing &amp; purchase order</option>
+            </select>
+          </label>
+          <label>What should we prepare?<textarea id="lead-message" rows="2" maxlength="2000" placeholder="e.g. Chronic-care post-discharge pilot for 120 patients"></textarea></label>
+          <label class="co-terms-label"><input type="checkbox" id="lead-consent" class="co-terms-input" required><span class="small-txt">I agree to be contacted about a KHAI hospital pilot/demo. I understand no patient data should be sent in this form.</span></label>
+          <div class="actions-row"><button type="submit" class="btn primary small" id="btn-submit-demo">Request pilot / demo</button></div>
+        </form>
+        <div id="b2b-demo-result" class="small-txt mt-6" role="status"></div>
+      </section>
     </section>
 
     <section class="card login-card">
@@ -855,6 +902,26 @@
           <section class="card">
             <h3 data-i18n="ui_b2b_purchase_order_invoice_ledger">B2B Purchase Order &amp; Invoice Ledger</h3>
             <div id="billing-invoices-list" class="list-stack"></div>
+          </section>
+        </div>
+
+        <div class="split-2 mt-16">
+          <section class="card">
+            <div class="item-head"><h3>Buyer Readiness &amp; Procurement Evidence</h3><span id="readiness-score" class="badge muted">Loading</span></div>
+            <div id="readiness-box" class="small-txt">Loading readiness posture...</div>
+            <div class="actions-row mt-8">
+              <button id="btn-pilot-csv" type="button" class="btn ghost small">Download pilot KPIs (CSV)</button>
+              <button id="btn-leads-csv" type="button" class="btn ghost small">Download leads (CSV)</button>
+            </div>
+            <p class="small-txt muted mt-8 mb-0">Procurement pack (in repo): <code>docs/PILOT_PLAYBOOK_AND_ROI.md</code>, <code>docs/B2B_MSA_DPA_SLA_TEMPLATE.md</code>, <code>docs/MONETISATION_AND_GO_TO_MARKET.md</code>, <code>docs/B2B_SALES_READINESS_AND_DEMO_REQUESTS.md</code>.</p>
+          </section>
+          <section class="card">
+            <div class="item-head"><h3>Sales Pipeline (demo/pilot requests)</h3><span class="badge muted">No PHI in leads</span></div>
+            <div id="sales-leads-filter" class="actions-row mt-6">
+              <select id="sales-lead-status-filter"><option value="">All statuses</option><option value="new">New</option><option value="contacted">Contacted</option><option value="qualified">Qualified</option><option value="pilot_scheduled">Pilot scheduled</option><option value="won">Won</option><option value="lost">Lost</option></select>
+              <button id="btn-sales-leads-refresh" type="button" class="btn ghost small">Refresh</button>
+            </div>
+            <div id="sales-leads-list" class="list-stack mt-8"></div>
           </section>
         </div>
       </section>

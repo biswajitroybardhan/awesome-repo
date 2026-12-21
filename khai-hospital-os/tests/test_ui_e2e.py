@@ -73,6 +73,22 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.wait_for_function("() => document.getElementById('store-order-result').textContent.includes('Order Activated')")
             self.assertIn("License Key:", page.inner_text("#store-order-result"))
 
+            # Public B2B demo request: business contact only, no PHI.
+            page.fill("#lead-org", "E2E Demo Hospital")
+            page.fill("#lead-name", "Avery Admin")
+            page.fill("#lead-email", "avery@e2e-hospital.example")
+            page.fill("#lead-phone", "+65 5555 0100")
+            page.fill("#lead-country", "SG")
+            page.fill("#lead-role", "CMIO")
+            page.fill("#lead-beds", "350")
+            page.fill("#lead-timeline", "Pilot this quarter")
+            page.fill("#lead-system", "Epic + HL7v2")
+            page.fill("#lead-message", "90-day chronic care pilot (no patient data).")
+            page.check("#lead-consent")
+            page.click("#btn-submit-demo")
+            page.wait_for_function("() => document.getElementById('b2b-demo-result').textContent.includes('Request received')")
+            self.assertIn("No PHI", page.inner_text("#b2b-demo-result"))
+
             # Sign in as Admin for hospital command center checks
             page.click("button[data-user='admin']")
             page.get_by_role("button", name="Sign In to Command Center").click()
@@ -364,6 +380,11 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.wait_for_function("() => document.getElementById('billing-invoices-list').textContent.includes('INV-')")
             page.locator("#billing-invoices-list button", has_text="Mark PO Paid").first.click()
             page.wait_for_function("() => document.getElementById('billing-invoices-list').textContent.includes('paid')")
+
+            # Buyer readiness evidence + sales pipeline should render without errors.
+            page.wait_for_function("() => document.getElementById('readiness-score').textContent.includes('ready')")
+            self.assertIn("Security:", page.inner_text("#readiness-box"))
+            page.wait_for_function("() => document.getElementById('sales-leads-list').textContent.includes('E2E Demo Hospital')")
 
             browser.close()
 
