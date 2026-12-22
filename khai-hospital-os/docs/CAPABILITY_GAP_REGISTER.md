@@ -71,7 +71,7 @@ Status values: **Missing** · **Partial** · **Planned** · **Done**. Owners are
 
 | ID | Gap | Why it matters | Proposed owner | Priority | Status |
 |---|---|---|---|---|---|
-| G-18 | VAPT report, SOC 2 Type II / ISO 27001, signed DPIA, executed BAA/DPA, SBOM, subprocessor register, breach runbook | Config checks are not independent assurance; reported `not_yet_evidenced` | Security Lead | P0 | Missing |
+| G-18 | VAPT report, SOC 2 Type II / ISO 27001, signed DPIA, executed BAA/DPA, SBOM, subprocessor register, breach runbook | Config checks are not independent assurance; reported `not_yet_evidenced`. Baseline now exists: `SECURITY.md`, `/.well-known/security.txt`, CRA Art. 14 runbook + incident template, and a built-in CycloneDX Python-deps SBOM CLI (no image/OS SBOM, no VAPT/certification). | Security Lead | P0 | Partial (baseline only; no independent assurance) |
 | G-19 | Control→evidence map for buyers | Converts existing strong controls into answerable questionnaire responses | Security Lead | P0 | Missing |
 | G-20 | RPO/RTO statement, failover/replication, load test, **completed and recorded restore drill** | `restore-db` exists but no drill evidence or committed recovery objectives are bundled | DevOps Lead | P1 | Partial |
 | G-21 | RFP/RFI response library, requirement→evidence matrix, security questionnaire, priced BOQ, SLA credits, reference packet, GeM/DPGA artefacts | Tender readiness, especially public sector | Sales Lead | P2 | Missing |

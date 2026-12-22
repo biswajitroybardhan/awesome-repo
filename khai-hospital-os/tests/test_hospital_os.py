@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import argparse
 import hashlib
@@ -11,6 +11,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
@@ -2293,6 +2294,13 @@ class SecurityReadinessN02Tests(unittest.TestCase):
         self.assertIn("Canonical: https://khai.example.org/.well-known/security.txt", body)
         self.assertIn("No patient data / PHI in reports", body)
         self.assertIn("ACTION REQUIRED", body)
+        # RFC 9116: Expires must be present and should be less than a year in the future.
+        expires_line = next(line for line in body.splitlines() if line.startswith("Expires:"))
+        expires = datetime.fromisoformat(expires_line.split(":", 1)[1].strip().replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        self.assertGreater(expires, now)
+        self.assertLessEqual(expires, now + timedelta(days=366))
+        self.assertLess(expires, now + timedelta(days=365))
         r2 = self.client.get("/security.txt")
         self.assertEqual(r2.status_code, 200)
         self.assertIn("Contact:", r2.get_data(as_text=True))
@@ -2345,6 +2353,30 @@ class SecurityReadinessN02Tests(unittest.TestCase):
         self.assertTrue(payload["serialNumber"].startswith("urn:uuid:"))
         dumped = json.dumps(payload)
         self.assertNotIn("BEGIN PRIVATE KEY", dumped)
+        # Baseline SBOM should report completeness/incomplete metadata explicitly.
+        props = {p["name"]: p["value"] for p in payload["metadata"]["properties"]}
+        self.assertEqual(props.get("khai:sbom_scope"), "python-runtime-dependencies")
+        self.assertIn("khai:sbom_incomplete", props)
+        self.assertIn("khai:components_declared", props)
+        self.assertIn("khai:components_unknown_version", props)
+        for comp in payload["components"]:
+            self.assertIn("name", comp)
+            self.assertIn("bom-ref", comp)
+            self.assertIn("purl", comp)
+            self.assertIn("version", comp)
+
+    def test_sbom_marks_missing_requirements_as_incomplete(self):
+        from khai_hospital.supply_chain import build_sbom
+        payload = build_sbom(
+            requirements_path=Path(self.tmpdir.name) / "missing-requirements.txt",
+            app_name="KHAI Hospital OS",
+            app_version="2.1.0",
+        )
+        props = {p["name"]: p["value"] for p in payload["metadata"]["properties"]}
+        self.assertEqual(props.get("khai:requirements_found"), "false")
+        self.assertEqual(props.get("khai:components_declared"), "0")
+        self.assertEqual(props.get("khai:sbom_incomplete"), "true")
+        self.assertEqual(payload["components"], [])
 
     def test_admin_readiness_exposes_security_contact_check(self):
         login = self.client.post("/api/auth/login", json={"username": "admin", "password": "KhaiHospital!2026"})

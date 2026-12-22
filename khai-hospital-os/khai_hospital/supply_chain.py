@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,10 @@ def _now_iso() -> str:
 
 def _normalize_name(name: str) -> str:
     return re.sub(r"[\s\-_.]+", "-", name).lower().strip("-").strip()
+
+def _python_version() -> str:
+    return ".".join(str(x) for x in sys.version_info[:3])
+
 
 
 def parse_requirements(path: Path) -> list[dict[str, str]]:
@@ -101,9 +106,12 @@ def build_sbom(
     """Build a CycloneDX 1.5 JSON SBOM for declared Python runtime deps."""
     reqs = parse_requirements(requirements_path)
     components: list[dict[str, Any]] = []
+    unknown_versions = 0
     for req in reqs:
         name = req["name"]
         version = _installed_version(name)
+        if not version:
+            unknown_versions += 1
         component: dict[str, Any] = {
             "type": "library",
             "name": _normalize_name(name),
@@ -124,6 +132,8 @@ def build_sbom(
             component["licenses"] = [{"license": {"name": lic}}]
         components.append(component)
 
+    requirements_found = requirements_path.exists()
+    incomplete = (not requirements_found) or len(components) == 0 or unknown_versions > 0
     bom: dict[str, Any] = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
@@ -150,6 +160,11 @@ def build_sbom(
             "properties": [
                 {"name": "khai:sbom_scope", "value": "python-runtime-dependencies"},
                 {"name": "khai:requirements_file", "value": str(requirements_path.name)},
+                {"name": "khai:requirements_found", "value": "true" if requirements_found else "false"},
+                {"name": "khai:components_declared", "value": str(len(components))},
+                {"name": "khai:components_unknown_version", "value": str(unknown_versions)},
+                {"name": "khai:sbom_incomplete", "value": "true" if incomplete else "false"},
+                {"name": "khai:python_version", "value": _python_version()},
             ],
         },
         "components": components,
