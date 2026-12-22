@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -422,6 +423,37 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.get("/portal")
     def patient_portal_page():
         return send_from_directory(static_dir, "portal.html")
+
+    @app.get("/.well-known/security.txt")
+    @app.get("/security.txt")
+    def security_txt():
+        contact = (g.cfg.get("SECURITY_CONTACT") or "").strip() or "mailto:security@example.invalid"
+        policy = (g.cfg.get("SECURITY_POLICY_URL") or "").strip()
+        ack = (g.cfg.get("SECURITY_ACK_URL") or "").strip()
+        langs = (g.cfg.get("SECURITY_PREFERRED_LANGUAGES") or "en").strip() or "en"
+        # RFC 9116 requires Expires. Use a rolling window (< 1 year) to avoid a stale file.
+        expires = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=180)).isoformat().replace("+00:00", "Z")
+        lines = [
+            f"Contact: {contact}",
+            f"Expires: {expires}",
+            f"Preferred-Languages: {langs}",
+        ]
+        canonical_base = (g.cfg.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+        if policy:
+            lines.append(f"Policy: {policy}")
+        elif canonical_base:
+            lines.append(f"Policy: {canonical_base}/.well-known/security.txt")
+        if canonical_base:
+            lines.append(f"Canonical: {canonical_base}/.well-known/security.txt")
+        if ack:
+            lines.append(f"Acknowledgments: {ack}")
+        lines.append("")
+        lines.append("# KHAI Hospital OS coordinated vulnerability disclosure.")
+        lines.append("# No patient data / PHI in reports. Use synthetic data only.")
+        if contact == "mailto:security@example.invalid":
+            lines.append("# ACTION REQUIRED: set KHAI_SECURITY_CONTACT to a monitored security mailbox or URL.")
+        body = "\n".join(lines) + "\n"
+        return Response(body, mimetype="text/plain; charset=utf-8")
 
     @app.get("/healthz")
     def healthz():

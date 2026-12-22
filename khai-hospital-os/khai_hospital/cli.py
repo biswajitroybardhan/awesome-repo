@@ -16,6 +16,7 @@ from .db import connect, init_db, now_iso
 from .drug_reference import import_usda_fooddata, import_who_eml_csv, seed_reference_catalog
 from .medication_adherence import run_adherence_sweep
 from .security import append_audit, hash_password, verify_audit_chain
+from .supply_chain import build_sbom
 from .sustainability import run_retention
 
 
@@ -260,6 +261,27 @@ def cmd_meds_sweep(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sbom(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    payload = build_sbom(
+        requirements_path=Path(__file__).resolve().parent.parent / "requirements.txt",
+        app_name=cfg["APP_NAME"],
+        app_version=cfg["VERSION"],
+        notes=(
+            "Runtime Python dependency inventory for CRA/NIS2 procurement evidence. "
+            "Does not include OS packages; generate an image SBOM separately for container deployments."
+        ),
+    )
+    out.write_text(json.dumps(payload, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+    print(json.dumps(
+        {"ok": True, "output": str(out), "components": len(payload.get("components", [])), "format": "CycloneDX-JSON-1.5"},
+        indent=2,
+    ))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m khai_hospital.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -329,6 +351,10 @@ def main() -> int:
     p_rc = sub.add_parser("seed-reference-catalog", help="Seed reference catalog metadata: medical tests/procedures + nutrition sources (links/provenance only)")
     p_rc.add_argument("--imported-by", default="cli")
     p_rc.set_defaults(func=cmd_seed_reference_catalog)
+
+    p_sbom = sub.add_parser("sbom", help="Export a CycloneDX JSON SBOM (Python deps) for CRA/NIS2 procurement")
+    p_sbom.add_argument("--output", required=True, help="Output JSON path")
+    p_sbom.set_defaults(func=cmd_sbom)
 
     def cmd_import_usda(args: argparse.Namespace) -> int:
         cfg = load_config()

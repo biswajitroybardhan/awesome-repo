@@ -250,6 +250,12 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertTrue(all(g["status"] == "not_yet_evidenced" for g in ready["evidence_gaps"]))
         self.assertEqual(ready["evidence_summary"], {"evidenced": 0, "not_yet_evidenced": 5})
 
+        check_ids = {c["id"] for c in ready["readiness_checks"]}
+        self.assertIn("security_contact", check_ids)
+        sec_check = next(c for c in ready["readiness_checks"] if c["id"] == "security_contact")
+        # Test config does not set a monitored disclosure contact.
+        self.assertFalse(sec_check["ok"])
+
         self.assertEqual(self.client.get("/api/pilot/metrics.csv").status_code, 401)
         r_csv = self.client.get("/api/pilot/metrics.csv", headers=admin)
         self.assertEqual(r_csv.status_code, 200, r_csv.get_data(as_text=True))
@@ -2252,6 +2258,121 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertTrue(
             {"nutrition_upload_stored", "nutrition_image_viewed", "nutrition_reviewed"}.issubset(audit_actions)
         )
+
+
+class SecurityReadinessN02Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "n02.db")
+        self.key = Fernet.generate_key().decode("ascii")
+        cfg = {
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": self.key,
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "PUBLIC_BASE_URL": "https://khai.example.org",
+        }
+        self.app = create_app(cfg)
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_security_txt_served_without_auth_and_is_actionable_when_configured(self):
+        r = self.client.get("/.well-known/security.txt")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("text/plain", r.headers.get("Content-Type", ""))
+        body = r.get_data(as_text=True)
+        self.assertIn("Contact: mailto:security@example.invalid", body)
+        self.assertIn("Expires:", body)
+        self.assertIn("Preferred-Languages: en", body)
+        self.assertIn("Policy:", body)
+        self.assertIn("Canonical: https://khai.example.org/.well-known/security.txt", body)
+        self.assertIn("No patient data / PHI in reports", body)
+        self.assertIn("ACTION REQUIRED", body)
+        r2 = self.client.get("/security.txt")
+        self.assertEqual(r2.status_code, 200)
+        self.assertIn("Contact:", r2.get_data(as_text=True))
+
+    def test_security_txt_uses_configured_contact(self):
+        cfg = {
+            "DATA_DIR": os.path.join(self.tmpdir.name, "cfg2"),
+            "DB_PATH": os.path.join(self.tmpdir.name, "cfg2.db"),
+            "DATA_KEY": self.key,
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": False,
+            "SECURITY_CONTACT": "mailto:security@khai.health",
+            "SECURITY_POLICY_URL": "https://khai.health/security",
+            "SECURITY_ACK_URL": "https://khai.health/security/ack",
+            "SECURITY_PREFERRED_LANGUAGES": "en, hi",
+        }
+        app = create_app(cfg)
+        c = app.test_client()
+        body = c.get("/.well-known/security.txt").get_data(as_text=True)
+        self.assertIn("Contact: mailto:security@khai.health", body)
+        self.assertIn("Policy: https://khai.health/security", body)
+        self.assertIn("Acknowledgments: https://khai.health/security/ack", body)
+        self.assertIn("Preferred-Languages: en, hi", body)
+        self.assertNotIn("ACTION REQUIRED", body)
+        self.assertNotIn("security@example.invalid", body)
+
+    def test_sbom_cli_generates_cyclonedx_json(self):
+        out = os.path.join(self.tmpdir.name, "sbom.cdx.json")
+        from khai_hospital.cli import cmd_sbom
+        args = argparse.Namespace(output=out)
+        with patch.dict(os.environ, {
+            "KHAI_DATA_DIR": self.tmpdir.name,
+            "KHAI_DB_PATH": self.db_path,
+            "KHAI_DATA_KEY": self.key,
+            "KHAI_JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "KHAI_PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+        }, clear=False):
+            rc = cmd_sbom(args)
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(out))
+        with open(out, encoding="utf-8") as fh:
+            payload = json.load(fh)
+        self.assertEqual(payload["bomFormat"], "CycloneDX")
+        self.assertEqual(payload["specVersion"], "1.5")
+        self.assertEqual(payload["metadata"]["component"]["name"], "khai-hospital-os")
+        names = {c["name"] for c in payload["components"]}
+        self.assertIn("flask", names)
+        self.assertTrue(payload["serialNumber"].startswith("urn:uuid:"))
+        dumped = json.dumps(payload)
+        self.assertNotIn("BEGIN PRIVATE KEY", dumped)
+
+    def test_admin_readiness_exposes_security_contact_check(self):
+        login = self.client.post("/api/auth/login", json={"username": "admin", "password": "KhaiHospital!2026"})
+        self.assertEqual(login.status_code, 200)
+        tok = login.get_json()["token"]
+        r = self.client.get("/api/admin/readiness", headers={"Authorization": f"Bearer {tok}"})
+        self.assertEqual(r.status_code, 200)
+        ready = r.get_json()
+        sec = next(c for c in ready["readiness_checks"] if c["id"] == "security_contact")
+        self.assertFalse(sec["ok"])
+        self.assertIn("security.txt", sec["detail"])
+
+        cfg = {
+            "DATA_DIR": os.path.join(self.tmpdir.name, "r2"),
+            "DB_PATH": os.path.join(self.tmpdir.name, "r2.db"),
+            "DATA_KEY": self.key,
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "SECURITY_CONTACT": "mailto:psirt@khai.health",
+        }
+        app2 = create_app(cfg)
+        c2 = app2.test_client()
+        tok2 = c2.post("/api/auth/login", json={"username": "admin", "password": "KhaiHospital!2026"}).get_json()["token"]
+        ready2 = c2.get("/api/admin/readiness", headers={"Authorization": f"Bearer {tok2}"}).get_json()
+        sec2 = next(c for c in ready2["readiness_checks"] if c["id"] == "security_contact")
+        self.assertTrue(sec2["ok"])
 
 
 class RestoreDbCliTest(unittest.TestCase):

@@ -194,6 +194,20 @@ def load_config(overrides: dict | None = None) -> dict:
         "CORS_ALLOWED_ORIGINS": cors_allowed_origins,
         "RATE_LIMIT_DEFAULT": rate_limit_default,
         "RATE_LIMIT_STORAGE_URI": rate_limit_storage_uri,
+        # Coordinated vulnerability disclosure (security.txt / CRA readiness)
+        "SECURITY_CONTACT": (
+            str(overrides.get("SECURITY_CONTACT") or os.environ.get("KHAI_SECURITY_CONTACT", "")).strip()
+        ),
+        "SECURITY_POLICY_URL": (
+            str(overrides.get("SECURITY_POLICY_URL") or os.environ.get("KHAI_SECURITY_POLICY_URL", "")).strip()
+        ),
+        "SECURITY_ACK_URL": (
+            str(overrides.get("SECURITY_ACK_URL") or os.environ.get("KHAI_SECURITY_ACK_URL", "")).strip()
+        ),
+        "SECURITY_PREFERRED_LANGUAGES": (
+            str(overrides.get("SECURITY_PREFERRED_LANGUAGES") or os.environ.get("KHAI_SECURITY_PREFERRED_LANGUAGES", "en")).strip()
+            or "en"
+        ),
         "NUTRITION_ENABLED": nutrition_enabled,
         "NUTRITION_UPLOAD_DIR": nutrition_upload_dir,
         "NUTRITION_MAX_IMAGE_BYTES": nutrition_max_bytes,

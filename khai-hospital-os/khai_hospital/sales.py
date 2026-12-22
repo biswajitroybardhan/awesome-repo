@@ -228,6 +228,12 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
             "ok": webhook_secret != "dev-webhook-secret-change-in-prod",
             "detail": "Configure a strong webhook secret before accepting real payments.",
         },
+        {
+            "id": "security_contact",
+            "label": "Coordinated vulnerability disclosure contact configured",
+            "ok": bool((cfg.get("SECURITY_CONTACT") or "").strip()) and (cfg.get("SECURITY_CONTACT") or "").strip() != "mailto:security@example.invalid",
+            "detail": "Set KHAI_SECURITY_CONTACT so /.well-known/security.txt is actionable (RFC 9116).",
+        },
     ]
     passed = sum(1 for c in checks if c["ok"])
     # Capabilities a buyer will ask about that this release cannot evidence yet.

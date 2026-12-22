@@ -25,6 +25,7 @@ These cannot be automated in source code and must be completed before onboarding
 - **Live Hosting, Domain & Monitored Mailboxes:** Provision VPS/cloud VPC in the customer's legal jurisdiction, configure DNS + TLS certs, and monitor `privacy@` / `security@`.
 - **Payment Merchant Accounts:** Configure real Stripe / Razorpay / PayNow merchant keys and bank settlement accounts.
 - **Third-Party Penetration Test & Signed DPIA:** Execute an independent security audit and sign the DPIA per hospital deployment.
+- **Coordinated vulnerability disclosure / CRA readiness:** set a monitored KHAI_SECURITY_CONTACT (and publish it via /.well-known/security.txt), keep a 24h CRA Article 14 notification runbook, and generate a per-release SBOM (python -m khai_hospital.cli sbom --output ...). See docs/SECURITY_VULNERABILITY_DISCLOSURE_AND_CRA_READINESS.md.
 - **Native-Speaker Clinical Translation QA:** Have native-speaking clinicians verify consent and medical strings for all draft locales (`zh-SG`, `ms`, `ta`, `ar`, `fr`, `de`, `ja`, `ko`, `id`, and Android draft locales).
 - **Physical Android Device & Play Store Release:** Run hardware QA, sign `khai-tracker-android` with a production upload key, and submit Google Play Health App + Data Safety declarations.
 - **Regulatory Assessment & Signed Pilot Contract:** Confirm local SaMD status (NMPA / HSA / TGA / CDSCO / EU MDR / FDA) and execute the MSA/DPA with your first pilot clinic.
