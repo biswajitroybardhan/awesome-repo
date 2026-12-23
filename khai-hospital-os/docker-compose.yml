@@ -12,6 +12,8 @@ services:
       # KHAI_DATA_KEY: "<base64-fernet-key>"
       # KHAI_JWT_SECRET: "<random-64-char-secret>"
       # KHAI_PAYMENT_WEBHOOK_SECRET: "<random-64-char-secret>"
+      # Set to the real public HTTPS origin (required for security.txt Canonical/Policy + readiness):
+      # KHAI_PUBLIC_BASE_URL: "https://<public-origin>"
     volumes:
       - ./data:/app/data
     restart: unless-stopped
