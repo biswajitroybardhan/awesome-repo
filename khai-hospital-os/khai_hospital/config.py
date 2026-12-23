@@ -165,7 +165,11 @@ def load_config(overrides: dict | None = None) -> dict:
         "STRIPE_SECRET_KEY": os.environ.get("STRIPE_SECRET_KEY", "").strip(),
         "RAZORPAY_KEY_ID": os.environ.get("RAZORPAY_KEY_ID", "").strip(),
         "RAZORPAY_KEY_SECRET": os.environ.get("RAZORPAY_KEY_SECRET", "").strip(),
-        "PUBLIC_BASE_URL": os.environ.get("KHAI_PUBLIC_BASE_URL", "http://127.0.0.1:8080").rstrip("/"),
+        "PUBLIC_BASE_URL": (
+            os.environ.get("KHAI_PUBLIC_BASE_URL", "").strip()
+            or os.environ.get("PUBLIC_BASE_URL", "").strip()
+            or "http://127.0.0.1:8080"
+        ).rstrip("/"),
         "DEFAULT_REGION": os.environ.get("KHAI_DEFAULT_REGION", "SG").upper(),
         "SEED_DEMO": os.environ.get("KHAI_SEED_DEMO", default_seed) == "1",
         "PATIENT_PORTAL_SESSION_HOURS": int(os.environ.get("KHAI_PORTAL_SESSION_HOURS", "2")),
