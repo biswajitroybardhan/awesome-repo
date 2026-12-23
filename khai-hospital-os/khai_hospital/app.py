@@ -438,7 +438,13 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             f"Expires: {expires}",
             f"Preferred-Languages: {langs}",
         ]
-        canonical_base = (g.cfg.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+        # Only publish Canonical/derived Policy when PUBLIC_BASE_URL is an explicit
+        # non-localhost HTTPS URL. The app default is localhost for dev; leaking it
+        # into a deployed security.txt would publish an untrusted canonical.
+        public_base = (g.cfg.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+        public_base_lower = public_base.lower()
+        is_local_base = public_base_lower.startswith(("http://127.0.0.1", "http://localhost", "https://127.0.0.1", "https://localhost"))
+        canonical_base = public_base if (public_base_lower.startswith("https://") and not is_local_base) else ""
         if policy:
             lines.append(f"Policy: {policy}")
         elif canonical_base:
@@ -452,6 +458,8 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         lines.append("# No patient data / PHI in reports. Use synthetic data only.")
         if contact == "mailto:security@example.invalid":
             lines.append("# ACTION REQUIRED: set KHAI_SECURITY_CONTACT to a monitored security mailbox or URL.")
+        if not canonical_base:
+            lines.append("# NOTE: set KHAI_PUBLIC_BASE_URL to the public HTTPS origin to publish Canonical/Policy.")
         body = "\n".join(lines) + "\n"
         return Response(body, mimetype="text/plain; charset=utf-8")
 

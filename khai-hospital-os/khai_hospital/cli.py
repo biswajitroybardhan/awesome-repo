@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -274,9 +275,28 @@ def cmd_sbom(args: argparse.Namespace) -> int:
             "Does not include OS packages; generate an image SBOM separately for container deployments."
         ),
     )
-    out.write_text(json.dumps(payload, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+    body = json.dumps(payload, indent=2, sort_keys=False) + "\n"
+    out.write_text(body, encoding="utf-8")
+    props = {p.get("name"): p.get("value") for p in (payload.get("metadata", {}).get("properties") or []) if isinstance(p, dict)}
+    incomplete = str(props.get("khai:sbom_incomplete", "false")).lower() == "true"
+    warnings = []
+    if not bool(props.get("khai:requirements_found", "true") == "true"):
+        warnings.append("requirements_file_not_found")
+    unknown = int(str(props.get("khai:components_unknown_version", "0")) or "0")
+    if unknown > 0:
+        warnings.append("component_versions_unknown")
+    if int(str(props.get("khai:components_declared", "0")) or "0") == 0:
+        warnings.append("no_components_declared")
     print(json.dumps(
-        {"ok": True, "output": str(out), "components": len(payload.get("components", [])), "format": "CycloneDX-JSON-1.5"},
+        {
+            "ok": True,
+            "output": str(out),
+            "components": len(payload.get("components", [])),
+            "format": "CycloneDX-JSON-1.5",
+            "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "incomplete": incomplete,
+            "warnings": warnings,
+        },
         indent=2,
     ))
     return 0

@@ -45,7 +45,7 @@
 
 ## 4. Suggested order
 
-1. **N-02** — CRA disclosure policy, `security.txt`, 24-hour runbook, per-release SBOM (legally time-sensitive, modest effort).
+1. **N-02** — CRA disclosure policy, `security.txt`, Art. 14 runbook (24h/72h/final) + incident template, per-release SBOM (legally time-sensitive, modest effort). Baseline shipped; independent assessment still not evidenced.
 2. **N-03** — accessibility ACR and keyboard/screen-reader testing (procurement blocker for NHS/EU/AU public sector).
 3. **N-01 + N-06** — HIMSS Outcomes mapping note plus human-factors telemetry; these compound because the framework asks about workforce impact and governance.
 4. **N-05** — shadow mode; the strongest safety-preserving commercial advantage in this list.

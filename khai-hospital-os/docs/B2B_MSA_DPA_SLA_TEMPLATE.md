@@ -18,5 +18,6 @@
 
 ## 3. Enterprise Service Level Agreement (SLA) Targets
 - **Uptime Target:** 99.5% (`CLINIC_PRO`) / 99.9% (`HOSPITAL_ENTERPRISE` & `CLUSTER_NATIONAL`), excluding scheduled maintenance windows.
-- **Critical Security Incident Notification:** Within 24–72 hours aligned with PDPA / APP / DPDP / GDPR / HIPAA breach-notification timelines.
+- **Personal-data breach notification (controller/processor duties):** without undue delay and within contractually agreed timelines aligned to applicable PDPA / APP / DPDP / GDPR / HIPAA breach-notification duties (role-dependent; not legal advice).
+- **Product-security vulnerability / severe-incident reporting (CRA, where applicable):** if KHAI is supplied in-scope as a product with digital elements, contractually assign the manufacturer/operator reporting role. Baseline CRA Art. 14 timeline: 24h early warning, 72h notification, final report (AEV: within 14 days after corrective/mitigating measure available; severe incident: within 1 month after 72h notification) via the CRA Single Reporting Platform/CSIRT route as applicable. Coordinate with NIS2/GDPR duties; do not assume one notice satisfies all regimes.
 - **Customer Data Portability:** Customer may export complete records at any time in open **FHIR R4 (`$everything`)** JSON format—zero proprietary lock-in.

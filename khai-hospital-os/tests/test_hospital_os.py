@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import argparse
 import hashlib
 import io
+from contextlib import redirect_stdout
 import json
 import os
 import tempfile
@@ -253,9 +254,13 @@ class HospitalOSTestCase(unittest.TestCase):
 
         check_ids = {c["id"] for c in ready["readiness_checks"]}
         self.assertIn("security_contact", check_ids)
+        self.assertIn("security_public_base_url", check_ids)
         sec_check = next(c for c in ready["readiness_checks"] if c["id"] == "security_contact")
         # Test config does not set a monitored disclosure contact.
         self.assertFalse(sec_check["ok"])
+        base_check = next(c for c in ready["readiness_checks"] if c["id"] == "security_public_base_url")
+        # Default localhost PUBLIC_BASE_URL is not a public HTTPS canonical.
+        self.assertFalse(base_check["ok"])
 
         self.assertEqual(self.client.get("/api/pilot/metrics.csv").status_code, 401)
         r_csv = self.client.get("/api/pilot/metrics.csv", headers=admin)
@@ -2294,6 +2299,7 @@ class SecurityReadinessN02Tests(unittest.TestCase):
         self.assertIn("Canonical: https://khai.example.org/.well-known/security.txt", body)
         self.assertIn("No patient data / PHI in reports", body)
         self.assertIn("ACTION REQUIRED", body)
+        # Canonical is published because this test config sets an explicit https PUBLIC_BASE_URL.
         # RFC 9116: Expires must be present and should be less than a year in the future.
         expires_line = next(line for line in body.splitlines() if line.startswith("Expires:"))
         expires = datetime.fromisoformat(expires_line.split(":", 1)[1].strip().replace("Z", "+00:00"))
@@ -2328,6 +2334,25 @@ class SecurityReadinessN02Tests(unittest.TestCase):
         self.assertIn("Preferred-Languages: en, hi", body)
         self.assertNotIn("ACTION REQUIRED", body)
         self.assertNotIn("security@example.invalid", body)
+
+    def test_security_txt_omits_localhost_canonical_when_base_url_not_public_https(self):
+        cfg = {
+            "DATA_DIR": os.path.join(self.tmpdir.name, "cfg3"),
+            "DB_PATH": os.path.join(self.tmpdir.name, "cfg3.db"),
+            "DATA_KEY": self.key,
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": False,
+            "SECURITY_CONTACT": "mailto:security@khai.health",
+            "PUBLIC_BASE_URL": "http://127.0.0.1:8080",
+        }
+        app = create_app(cfg)
+        c = app.test_client()
+        body = c.get("/.well-known/security.txt").get_data(as_text=True)
+        self.assertNotIn("Canonical:", body)
+        self.assertNotIn("http://127.0.0.1:8080/.well-known/security.txt", body)
+        self.assertIn("KHAI_PUBLIC_BASE_URL", body)
 
     def test_sbom_cli_generates_cyclonedx_json(self):
         out = os.path.join(self.tmpdir.name, "sbom.cdx.json")
@@ -2364,6 +2389,29 @@ class SecurityReadinessN02Tests(unittest.TestCase):
             self.assertIn("bom-ref", comp)
             self.assertIn("purl", comp)
             self.assertIn("version", comp)
+
+    def test_sbom_cli_reports_sha256_and_incomplete_flag(self):
+        out = os.path.join(self.tmpdir.name, "sbom2.cdx.json")
+        from khai_hospital.cli import cmd_sbom
+        args = argparse.Namespace(output=out)
+        with patch.dict(os.environ, {
+            "KHAI_DATA_DIR": self.tmpdir.name,
+            "KHAI_DB_PATH": self.db_path,
+            "KHAI_DATA_KEY": self.key,
+            "KHAI_JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "KHAI_PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+        }, clear=False):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cmd_sbom(args)
+        self.assertEqual(rc, 0)
+        result = json.loads(buf.getvalue())
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["format"], "CycloneDX-JSON-1.5")
+        self.assertIn("sha256", result)
+        self.assertEqual(len(result["sha256"]), 64)
+        self.assertIn("incomplete", result)
+        self.assertIsInstance(result.get("warnings"), list)
 
     def test_sbom_marks_missing_requirements_as_incomplete(self):
         from khai_hospital.supply_chain import build_sbom

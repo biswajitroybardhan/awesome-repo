@@ -234,6 +234,15 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
             "ok": bool((cfg.get("SECURITY_CONTACT") or "").strip()) and (cfg.get("SECURITY_CONTACT") or "").strip() != "mailto:security@example.invalid",
             "detail": "Set KHAI_SECURITY_CONTACT so /.well-known/security.txt is actionable (RFC 9116).",
         },
+        {
+            "id": "security_public_base_url",
+            "label": "Public HTTPS base URL configured for security.txt Canonical/Policy",
+            "ok": (
+                str(cfg.get("PUBLIC_BASE_URL") or "").strip().lower().startswith("https://")
+                and not str(cfg.get("PUBLIC_BASE_URL") or "").strip().lower().startswith(("https://127.0.0.1", "https://localhost"))
+            ),
+            "detail": "Set KHAI_PUBLIC_BASE_URL to the public HTTPS origin (localhost default is not published as Canonical).",
+        },
     ]
     passed = sum(1 for c in checks if c["ok"])
     # Capabilities a buyer will ask about that this release cannot evidence yet.
