@@ -953,6 +953,12 @@ CREATE INDEX IF NOT EXISTS idx_conflict_disclosures_user ON conflict_disclosures
 CREATE INDEX IF NOT EXISTS idx_incentive_events_user ON incentive_events(username, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_drug_identifiers ON drug_identifiers(drug_id, system, value);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_drug_names ON drug_names(drug_id, name, name_type, source, country);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+);
 """
 
 
@@ -962,35 +968,47 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
-def init_db(conn: sqlite3.Connection) -> None:
-    conn.executescript(SCHEMA_SQL)
-    # Step 2: link medication orders to imported drug reference (optional)
+def _m_0001_initial_schema(_conn: sqlite3.Connection) -> None:
+    # Baseline tables created by SCHEMA_SQL.
+    return None
+
+
+def _m_0002_med_orders_drug_ref(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "med_orders", "drug_id", "drug_id TEXT")
     _ensure_column(conn, "med_orders", "drug_system", "drug_system TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "med_orders", "drug_code", "drug_code TEXT NOT NULL DEFAULT ''")
-    # Caregiver multi-profile consent scopes (additive for existing installations)
+
+
+def _m_0003_caregiver_consent_scopes(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "patient_caregivers", "consent_scopes_json", "TEXT NOT NULL DEFAULT '[]'")
     _ensure_column(conn, "patient_caregivers", "updated_at", "TEXT")
-    # Prescribing draft/signoff workflow (decision support only; no auto-prescribe/dispense)
+
+
+def _m_0004_med_orders_draft_signoff(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "med_orders", "drafted_by", "drafted_by TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "med_orders", "drafted_at", "drafted_at TEXT")
     _ensure_column(conn, "med_orders", "signed_by", "signed_by TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "med_orders", "signed_at", "signed_at TEXT")
     _ensure_column(conn, "med_orders", "signoff_note", "signoff_note TEXT NOT NULL DEFAULT ''")
 
-    # Appointment request suggestion/confirmation (human-confirmed booking only)
+
+def _m_0005_patient_requests_booking_confirm(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "patient_requests", "suggested_for", "suggested_for TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "patient_requests", "suggested_window", "suggested_window TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "patient_requests", "confirmed_by_role", "confirmed_by_role TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "patient_requests", "confirmed_at", "confirmed_at TEXT")
     _ensure_column(conn, "patient_requests", "followup_uid", "followup_uid TEXT NOT NULL DEFAULT ''")
-    # Clinical governance / independent human-review evidence on agent proposals
+
+
+def _m_0006_governance_oversight_evidence(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "agent_proposals", "review_rationale", "review_rationale TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "agent_proposals", "review_basis", "review_basis TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "agent_proposals", "reviewer_name", "reviewer_name TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "agent_proposals", "reviewer_qualification", "reviewer_qualification TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "agent_proposals", "override_reason", "override_reason TEXT NOT NULL DEFAULT ''")
-    # Enterprise identity / IGA baseline (G-15/G-17): additive local columns.
+
+
+def _m_0007_enterprise_identity_iga(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "users", "identity_provider", "identity_provider TEXT NOT NULL DEFAULT 'local'")
     _ensure_column(conn, "users", "external_id_hash", "external_id_hash TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "users", "idp_groups_json", "idp_groups_json TEXT NOT NULL DEFAULT '[]'")
@@ -1000,9 +1018,59 @@ def init_db(conn: sqlite3.Connection) -> None:
         """CREATE UNIQUE INDEX IF NOT EXISTS ux_users_idp_external
            ON users(identity_provider, external_id_hash) WHERE external_id_hash != ''"""
     )
-    # Multi-site tenancy (G-16): additive patient site assignment + service scope.
+
+
+def _m_0008_multi_site_tenancy(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "patients", "site_code", "site_code TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "service_identities", "site_codes_json", "site_codes_json TEXT NOT NULL DEFAULT '[]'")
+
+
+MIGRATIONS: list[tuple[str, str, object]] = [
+    ("0001_initial_schema", "Baseline SQLite WAL tables and indexes", _m_0001_initial_schema),
+    ("0002_med_orders_drug_ref", "Link medication orders to reference catalog", _m_0002_med_orders_drug_ref),
+    ("0003_caregiver_consent_scopes", "Per-caregiver consent scopes JSON", _m_0003_caregiver_consent_scopes),
+    ("0004_med_orders_draft_signoff", "Clinician draft and explicit sign-off tracking", _m_0004_med_orders_draft_signoff),
+    ("0005_patient_requests_booking_confirm", "Explicit patient slot confirmation fields", _m_0005_patient_requests_booking_confirm),
+    ("0006_governance_oversight_evidence", "Human-review rationale, basis, and override evidence", _m_0006_governance_oversight_evidence),
+    ("0007_enterprise_identity_iga", "IdP provisioning hooks and token revocation version", _m_0007_enterprise_identity_iga),
+    ("0008_multi_site_tenancy", "Org/chain/site row scoping columns", _m_0008_multi_site_tenancy),
+]
+
+
+def get_schema_status(conn: sqlite3.Connection) -> dict[str, object]:
+    """Return applied schema migration versions and any pending migrations."""
+    try:
+        rows = conn.execute(
+            "SELECT version, description, applied_at FROM schema_migrations ORDER BY version ASC"
+        ).fetchall()
+        applied = [dict(r) for r in rows]
+    except sqlite3.OperationalError:
+        applied = []
+    applied_set = {item["version"] for item in applied}
+    pending = [ver for ver, _, _ in MIGRATIONS if ver not in applied_set]
+    return {
+        "current_version": applied[-1]["version"] if applied else None,
+        "applied_count": len(applied),
+        "expected_count": len(MIGRATIONS),
+        "pending_versions": pending,
+        "applied": applied,
+    }
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA_SQL)
+    applied = {
+        r["version"]
+        for r in conn.execute("SELECT version FROM schema_migrations").fetchall()
+    }
+    ts = now_iso()
+    for version, description, fn in MIGRATIONS:
+        if version not in applied:
+            fn(conn)
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
+                (version, description, ts),
+            )
     conn.commit()
     # Idempotent default hierarchy; imports are deferred to avoid module cycles.
     from .tenancy import ensure_default_tenancy

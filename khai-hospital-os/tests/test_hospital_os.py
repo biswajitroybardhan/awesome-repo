@@ -3740,6 +3740,42 @@ class AssuranceAndHumanFactorsTests(unittest.TestCase):
         self.assertEqual(ready_gov["human_factors"]["decisions_total"], 8)
 
 
+class SchemaMigrationAndScaleTests(unittest.TestCase):
+    def test_versioned_schema_migrations_and_i18n_safety_boundary(self):
+        from khai_hospital.db import MIGRATIONS, get_schema_status
+        from khai_hospital.i18n import get_i18n_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dbp = os.path.join(tmp, "mig.db")
+            conn = connect(dbp)
+            init_db(conn)
+            status1 = get_schema_status(conn)
+            init_db(conn)  # idempotent second pass
+            status2 = get_schema_status(conn)
+            conn.close()
+
+        self.assertEqual(status1["applied_count"], len(MIGRATIONS))
+        self.assertEqual(status1["pending_versions"], [])
+        self.assertEqual(status2["applied_count"], len(MIGRATIONS))
+        self.assertEqual(status2["current_version"], MIGRATIONS[-1][0])
+
+        bundles = get_i18n_bundle()
+        self.assertTrue(bundles["en"]["clinical_safety_reviewed"])
+        self.assertFalse(bundles["zh-CN"]["clinical_safety_reviewed"])
+        self.assertFalse(bundles["hi"]["clinical_safety_reviewed"])
+
+    def test_scale_concurrency_and_dr_benchmark_smoke(self):
+        from tools.benchmark_scale_dr import run_scale_dr_benchmark
+
+        report = run_scale_dr_benchmark(patients=120, concurrency=4, requests_per_worker=4)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["total_requests"], 16)
+        self.assertEqual(report["failures"], [])
+        self.assertEqual(report["drill"]["integrity_check"], "ok")
+        self.assertTrue(report["drill"]["audit_chain_valid"])
+        self.assertEqual(report["ha_dr_status"], "evidenced")
+
+
 if __name__ == "__main__":
     unittest.main()
 

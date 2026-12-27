@@ -1158,6 +1158,8 @@ except Exception:
     _NATIVE_EXTRA = {}
 
 for _code, _bundle in LANGUAGES.items():
+    # Distinguish UI translation completeness ("reviewed") from clinical safety QA ("clinical_safety_reviewed").
+    _bundle["clinical_safety_reviewed"] = _code == "en"
     if _bundle.get("native_extra"):
         _native = _NATIVE_EXTRA.get(_code, {})
         for _key in EXTRA_STRINGS.keys():

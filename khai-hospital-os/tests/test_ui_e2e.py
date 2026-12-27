@@ -358,6 +358,40 @@ class HospitalUIE2ETest(unittest.TestCase):
             self.assertIn("Confirmed by patient from suggested slot.", requests_text)
             self.assertEqual(portal.locator("#portal-requests button[data-confirm-slot]").count(), 0)
 
+            # Automated CSP-safe accessibility & 400%-zoom (320px) reflow checks (N-03).
+            portal_a11y = portal.evaluate(
+                """() => {
+                    const issues = [];
+                    if (!document.querySelector('h1')) issues.push('missing_h1');
+                    if (!document.querySelector('main')) issues.push('missing_main_landmark');
+                    for (const btn of document.querySelectorAll('button')) {
+                        const rect = btn.getBoundingClientRect();
+                        if (rect.width === 0 || rect.height === 0) continue;
+                        const label = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+                        if (!label) issues.push('unlabeled_button:' + (btn.id || btn.className));
+                    }
+                    for (const ctrl of document.querySelectorAll('input, select, textarea')) {
+                        const rect = ctrl.getBoundingClientRect();
+                        if (rect.width === 0 || rect.height === 0 || ctrl.type === 'hidden') continue;
+                        const hasLabel = Boolean(
+                            ctrl.closest('label') ||
+                            (ctrl.id && document.querySelector(`label[for="${ctrl.id}"]`)) ||
+                            ctrl.getAttribute('aria-label') ||
+                            ctrl.getAttribute('aria-labelledby')
+                        );
+                        if (!hasLabel) issues.push('unlabeled_control:' + (ctrl.id || ctrl.name || ctrl.tagName));
+                    }
+                    return issues;
+                }"""
+            )
+            self.assertEqual(portal_a11y, [], f"Portal accessibility issues: {portal_a11y}")
+
+            portal.set_viewport_size({"width": 320, "height": 640})
+            portal.wait_for_timeout(100)
+            overflow = portal.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+            self.assertLessEqual(overflow, 2, f"Portal horizontal overflow at 320px reflow width: {overflow}px")
+            portal.set_viewport_size({"width": 1280, "height": 800})
+
             portal.fill("#pv-sys", "134")
             portal.fill("#pv-dia", "84")
             portal.click("#portal-vitals-form button[type='submit']")
@@ -416,6 +450,21 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.wait_for_function("() => document.getElementById('readiness-score').textContent.includes('ready')")
             self.assertIn("Security:", page.inner_text("#readiness-box"))
             page.wait_for_function("() => document.getElementById('sales-leads-list').textContent.includes('E2E Demo Hospital')")
+
+            staff_a11y = page.evaluate(
+                """() => {
+                    const issues = [];
+                    if (!document.querySelector('main')) issues.push('missing_main_landmark');
+                    for (const btn of document.querySelectorAll('button')) {
+                        const rect = btn.getBoundingClientRect();
+                        if (rect.width === 0 || rect.height === 0) continue;
+                        const label = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+                        if (!label) issues.push('unlabeled_button:' + (btn.id || btn.className));
+                    }
+                    return issues;
+                }"""
+            )
+            self.assertEqual(staff_a11y, [], f"Staff console accessibility issues: {staff_a11y}")
 
             browser.close()
 

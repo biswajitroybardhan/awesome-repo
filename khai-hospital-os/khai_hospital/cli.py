@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .abdm import list_outbox, run_conformance
 from .config import load_config
-from .db import connect, init_db, now_iso
+from .db import connect, get_schema_status, init_db, now_iso
 from .dr_readiness import default_drill_report_path, evaluate_dr_readiness, run_restore_drill
 from .drug_reference import import_usda_fooddata, import_who_eml_csv, seed_reference_catalog
 from .medication_adherence import run_adherence_sweep
@@ -428,6 +428,20 @@ def main() -> int:
     p_sbom = sub.add_parser("sbom", help="Export a CycloneDX JSON SBOM (Python deps) for CRA/NIS2 procurement")
     p_sbom.add_argument("--output", required=True, help="Output JSON path")
     p_sbom.set_defaults(func=cmd_sbom)
+
+    def cmd_schema_status(_args: argparse.Namespace) -> int:
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            res = get_schema_status(conn)
+        finally:
+            conn.close()
+        print(json.dumps(res, indent=2))
+        return 0 if not res["pending_versions"] else 1
+
+    p_schema = sub.add_parser("schema-status", help="Inspect versioned SQLite schema migrations (G-09)")
+    p_schema.set_defaults(func=cmd_schema_status)
 
     def cmd_import_usda(args: argparse.Namespace) -> int:
         cfg = load_config()

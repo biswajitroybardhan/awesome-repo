@@ -253,21 +253,21 @@
           <p class="small-txt muted">Encrypted daily readings trigger safety review prompts for your clinician if outside thresholds.</p>
           <form id="portal-vitals-form" class="stack small-gap">
             <div class="row-2">
-              <input id="pv-sys" type="number" min="50" max="300" placeholder="Systolic BP">
-              <input id="pv-dia" type="number" min="20" max="200" placeholder="Diastolic BP">
+              <input id="pv-sys" type="number" min="50" max="300" placeholder="Systolic BP" aria-label="Systolic BP (mmHg)">
+              <input id="pv-dia" type="number" min="20" max="200" placeholder="Diastolic BP" aria-label="Diastolic BP (mmHg)">
             </div>
             <div class="row-2">
-              <input id="pv-glu" type="number" min="20" max="900" placeholder="Blood sugar (mg/dL)">
-              <select id="pv-gctx">
+              <input id="pv-glu" type="number" min="20" max="900" placeholder="Blood sugar (mg/dL)" aria-label="Blood sugar (mg/dL)">
+              <select id="pv-gctx" aria-label="Blood sugar context">
                 <option data-i18n="ui_fasting" value="fasting">Fasting</option>
                 <option data-i18n="ui_after_meal" value="post_meal">After meal</option>
               </select>
             </div>
             <div class="row-2">
-              <input id="pv-pulse" type="number" min="25" max="250" placeholder="Pulse (/min)">
-              <input id="pv-weight" type="number" min="15" max="400" step="0.1" placeholder="Weight (kg)">
+              <input id="pv-pulse" type="number" min="25" max="250" placeholder="Pulse (/min)" aria-label="Pulse (beats per minute)">
+              <input id="pv-weight" type="number" min="15" max="400" step="0.1" placeholder="Weight (kg)" aria-label="Weight (kg)">
             </div>
-            <input id="pv-note" type="text" maxlength="300" placeholder="Optional note">
+            <input id="pv-note" type="text" maxlength="300" placeholder="Optional note" aria-label="Optional vitals note">
             <button data-i18n="ui_save_vitals" class="btn primary small" type="submit">Save Vitals</button>
           </form>
           <div id="portal-vitals-result" class="callout hidden mt-8"></div>
@@ -301,7 +301,7 @@
           <h2 data-i18n="ui_verify_pharmacy_bag_qr">Verify pharmacy bag QR</h2>
           <p class="small-txt muted">Confirm the QR code on your medicine pack matches your hospital prescription.</p>
           <form id="portal-qr-form" class="row-form">
-            <input id="portal-qr-input" type="text" placeholder="e.g. QR-SG-88412" required>
+            <input id="portal-qr-input" type="text" placeholder="e.g. QR-SG-88412" aria-label="Pharmacy bag QR code" required>
             <button data-i18n="ui_verify_bag_qr" class="btn primary small" type="submit">Verify Bag QR</button>
           </form>
           <div id="portal-qr-result" class="callout hidden mt-8"></div>
