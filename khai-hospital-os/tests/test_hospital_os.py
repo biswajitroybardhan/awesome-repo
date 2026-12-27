@@ -3739,6 +3739,77 @@ class AssuranceAndHumanFactorsTests(unittest.TestCase):
         ready_gov = self.client.get("/api/admin/readiness", headers=admin).get_json()["clinical_governance"]
         self.assertEqual(ready_gov["human_factors"]["decisions_total"], 8)
 
+    def test_g05_conflict_context_links_disclosures_and_engagements_to_decisions(self):
+        from khai_hospital.security import verify_audit_chain
+        from khai_hospital.stakeholder_hub import create_disclosure, create_engagement
+
+        conn = connect(self.db_path)
+        create_disclosure(
+            conn, username="dr.chen", role="clinician", company_name="MedTech Demo Ltd",
+            relationship_type="advisory", amount_range="under_5000_usd",
+        )
+        create_engagement(
+            conn, company_name="MedTech Demo Ltd", clinician_username="dr.chen",
+            requested_by="admin", purpose="education_session", subject="Device workflow briefing",
+        )
+        conn.close()
+
+        admin = self._auth(self._login("admin"))
+        clin = self._auth(self._login("dr.chen"))
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=admin).status_code, 200)
+        pending = [
+            p["proposal_uid"]
+            for p in self.client.get("/api/dashboard", headers=admin).get_json()["proposals"]
+            if p["decision"] == "pending"
+        ]
+        self.assertTrue(pending)
+        uid = pending[0]
+        res = self.client.post(
+            f"/api/proposals/{uid}/decision", headers=clin,
+            json={"decision": "accepted", "rationale": "Bedside review confirms suggestion."},
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        ctx = res.get_json()["review"]["conflict_context"]
+        self.assertEqual(ctx["reviewer"], "dr.chen")
+        self.assertEqual(ctx["disclosure_count"], 1)
+        self.assertEqual(ctx["engagement_count"], 1)
+        self.assertTrue(ctx["conflict_review_required"])
+        self.assertIn("No automated recusal", ctx["notice"])
+        self.assertEqual(ctx["active_disclosures"][0]["relationship_type"], "advisory")
+        self.assertEqual(ctx["linked_engagements"][0]["purpose"], "education_session")
+
+        conn = connect(self.db_path)
+        chain = verify_audit_chain(conn)
+        conn.close()
+        self.assertEqual(chain["valid"], True)
+
+        self.assertEqual(self.client.get(f"/api/governance/decision-conflicts/{uid}").status_code, 401)
+        self.assertEqual(self.client.get(f"/api/governance/decision-conflicts/{uid}", headers=clin).status_code, 403)
+        agenda = self.client.get(f"/api/governance/decision-conflicts/{uid}", headers=admin)
+        self.assertEqual(agenda.status_code, 200, agenda.get_data(as_text=True))
+        payload = agenda.get_json()
+        self.assertEqual(payload["proposal_uid"], uid)
+        self.assertEqual(payload["decision"], "accepted")
+        self.assertEqual(payload["conflict_context"]["disclosure_count"], 1)
+        body = json.dumps(payload)
+        for forbidden in ("SGP01", "Bedside review confirms", "device_sync_token"):
+            self.assertNotIn(forbidden, body)
+        self.assertEqual(self.client.get("/api/governance/decision-conflicts/PROP-MISSING", headers=admin).status_code, 404)
+
+    def test_poc_harness_is_pre_registered_phi_free_and_passing(self):
+        from tools.poc_harness import PRE_REGISTERED_CASES, run_poc_harness
+
+        report = run_poc_harness()
+        self.assertEqual(report["status"], "pass", json.dumps(report))
+        self.assertEqual(report["passed"], len(PRE_REGISTERED_CASES))
+        self.assertEqual(report["failed"], 0)
+        self.assertTrue(report["phi_free"])
+        self.assertIn("Not a hospital POC", report["disclaimer"])
+        self.assertEqual([c["id"] for c in report["cases"]], [c["id"] for c in PRE_REGISTERED_CASES])
+        raw = json.dumps(report)
+        for forbidden in ("SGP01", "CHN02", "JWT_SECRET", "246810"):
+            self.assertNotIn(forbidden, raw)
+
 
 class SchemaMigrationAndScaleTests(unittest.TestCase):
     def test_versioned_schema_migrations_and_i18n_safety_boundary(self):
@@ -3774,6 +3845,121 @@ class SchemaMigrationAndScaleTests(unittest.TestCase):
         self.assertEqual(report["drill"]["integrity_check"], "ok")
         self.assertTrue(report["drill"]["audit_chain_valid"])
         self.assertEqual(report["ha_dr_status"], "evidenced")
+
+    def test_portal_topup_b2b_quote_pdf_and_live_payment_adapters(self):
+        from unittest.mock import patch
+        from khai_hospital import create_app
+        from khai_hospital.billing import create_consumer_checkout
+
+        # 1. Public demo request automatically generates localized B2B quote + proposal PDF
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            app = create_app(
+                {
+                    "DATA_DIR": tmp.name,
+                    "DB_PATH": os.path.join(tmp.name, "monetize.db"),
+                    "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                    "JWT_SECRET": "monetize-jwt-secret-32-bytes-minimum",
+                    "DEFAULT_REGION": "SG",
+                    "SEED_DEMO": True,
+                }
+            )
+            client = app.test_client()
+            admin_tok = client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD},
+            ).get_json()["token"]
+            admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+
+            r_lead = client.post(
+                "/api/sales/demo-request",
+                json={
+                    "organization": "Metro Cardiac Center",
+                    "contact_name": "Dr. Rao",
+                    "contact_email": "rao@metrocardiac.example",
+                    "country": "IN",
+                    "bed_count": 240,
+                    "current_system": "HL7 v2 + Legacy HIS",
+                    "interests": ["hl7_fhir_integration", "closed_loop_meds"],
+                },
+            )
+            self.assertEqual(r_lead.status_code, 201, r_lead.get_data(as_text=True))
+            lead = r_lead.get_json()["lead"]
+            quote = lead["recommended_quote"]
+            self.assertEqual(quote["currency"], "INR")
+            self.assertEqual(quote["recommended_plan_code"], "HOSPITAL_ENTERPRISE")
+            self.assertTrue(any(a["code"] == "HL7_PACS_ONBOARDING" for a in quote["one_time_addons"]))
+
+            r_pdf = client.get(f"/api/sales/leads/{lead['lead_uid']}/proposal.pdf", headers=admin_hdr)
+            self.assertEqual(r_pdf.status_code, 200)
+            self.assertEqual(r_pdf.mimetype, "application/pdf")
+            self.assertTrue(r_pdf.data.startswith(b"%PDF"))
+
+            # 2. Portal login + self-serve credit top-up adds 3 credits directly to existing patient
+            r_plog = client.post(
+                "/api/portal/login",
+                json={"access_code": "khai-portal-demo-SGP01-2026", "pin": "246810"},
+            )
+            pt_hdr = {"Authorization": f"Bearer {r_plog.get_json()['token']}"}
+            before = client.get("/api/portal/credits", headers=pt_hdr).get_json()["teleconsult_credits"]
+            r_top = client.post("/api/portal/topup", headers=pt_hdr, json={"kind": "credits_3"})
+            self.assertEqual(r_top.status_code, 201, r_top.get_data(as_text=True))
+            ord_uid = r_top.get_json()["order"]["order_uid"]
+            self.assertEqual(r_top.get_json()["order"]["participant_code"], "SGP01")
+            r_set = client.post(f"/api/portal/topup/{ord_uid}/confirm-sandbox", headers=pt_hdr, json={})
+            self.assertEqual(r_set.status_code, 200)
+            self.assertEqual(r_set.get_json()["teleconsult_credits"], before + 3)
+
+            # 3. Gateway adapters route Stripe subscription, PayNow SG, and Razorpay UPI cleanly
+            captured_calls = []
+
+            class _FakeResp:
+                def __init__(self, body: dict):
+                    self._raw = json.dumps(body).encode("utf-8")
+
+                def read(self):
+                    return self._raw
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+            def _fake_urlopen(req, timeout=15):
+                captured_calls.append((req.full_url, req.data.decode("utf-8")))
+                if "razorpay.com" in req.full_url:
+                    return _FakeResp({"id": "order_rzp_123", "short_url": "https://rzp.io/i/mock"})
+                return _FakeResp({"id": "cs_live_123", "url": "https://checkout.stripe.com/pay/mock"})
+
+            conn = connect(os.path.join(tmp.name, "monetize.db"))
+            live_cfg = {
+                **app.config,
+                "PUBLIC_BASE_URL": "https://khai.example",
+                "STRIPE_SECRET_KEY": "sk_test_mock_key",
+                "RAZORPAY_KEY_ID": "rzp_test_id",
+                "RAZORPAY_KEY_SECRET": "rzp_test_sec",
+            }
+            with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                s_order = create_consumer_checkout(
+                    conn, live_cfg, "Asha", "asha@example.com", "CONSUMER_CARE_PRO", "monthly", "SG", "stripe_card", True
+                )
+                p_order = create_consumer_checkout(
+                    conn, live_cfg, "Wei", "wei@example.com", "CONSUMER_CARE_PRO", "monthly", "SG", "paynow_sg", True, addons=["CARE_PACK_3_VISITS"]
+                )
+                r_order = create_consumer_checkout(
+                    conn, live_cfg, "Dev", "dev@example.com", "CONSUMER_CARE_PRO", "monthly", "IN", "razorpay_upi", True
+                )
+            conn.close()
+
+            self.assertEqual(s_order["provider_mode"], "stripe_live")
+            self.assertIn("mode=subscription", captured_calls[0][1])
+            self.assertEqual(p_order["provider_mode"], "stripe_live")
+            self.assertIn("paynow", captured_calls[1][1])
+            self.assertEqual(r_order["provider_mode"], "razorpay_live")
+            self.assertEqual(r_order["provider_session_id"], "order_rzp_123")
+        finally:
+            tmp.cleanup()
 
 
 if __name__ == "__main__":

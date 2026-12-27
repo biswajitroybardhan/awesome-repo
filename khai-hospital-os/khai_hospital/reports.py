@@ -6,6 +6,7 @@ import io
 import json
 import sqlite3
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -145,7 +146,7 @@ def generate_purchase_receipt_pdf(order: dict[str, Any]) -> bytes:
     ]
     rows = [
         ["Field", "Detail"],
-        ["Buyer", f"{order['buyer_name']} ({order['buyer_email']})"],
+        ["Buyer", f"{xml_escape(str(order['buyer_name']))} ({xml_escape(str(order['buyer_email']))})"],
         ["Plan", f"{order['plan_code']} ({order['billing_cycle']})"],
         ["Region / Currency", f"{order['region_code']} / {order['currency']}"],
         ["Subtotal", f"{order['currency']} {order['subtotal']:.2f}"],
@@ -342,3 +343,64 @@ def answer_grounded_guide(question: str, lang: str = "en") -> dict[str, Any]:
             "hi": "KHAI गाइड केवल अस्पताल वर्कफ़्लो, HL7/FHIR, क्लोज़्ड-लूप दवा और ऑडिट से जुड़े सत्यापित प्रश्नों का उत्तर देता है। चिकित्सीय सलाह के लिए डॉक्टर से संपर्क करें।",
         }[norm_lang],
     }
+
+
+def generate_b2b_proposal_pdf(lead: dict[str, Any], quote: dict[str, Any]) -> bytes:
+    """Render a concise 1-page localized B2B Pilot & Commercial Proposal PDF (no PHI)."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=32, rightMargin=32, topMargin=28, bottomMargin=28)
+    styles = getSampleStyleSheet()
+    h1 = styles["Heading2"]
+    body = styles["BodyText"]
+    body.fontSize = 10
+    body.leading = 14
+
+    sym = quote.get("symbol", "")
+    story = [
+        Paragraph("<b>KHAI Hospital OS — Commercial &amp; Shadow-Pilot Proposal</b>", h1),
+        Paragraph(
+            f"Prepared for: <b>{xml_escape(str(lead.get('organization', 'Hospital Partner')))}</b> "
+            f"({xml_escape(str(lead.get('contact_name', '')))} · {xml_escape(str(lead.get('role_title') or 'Leadership'))}) "
+            f"· Ref: <b>{xml_escape(str(lead.get('lead_uid', '')))}</b>",
+            body,
+        ),
+        Spacer(1, 10),
+    ]
+    rows = [
+        ["Proposal Element", "Detail"],
+        ["Recommended Package", f"{quote.get('recommended_plan_name')} ({quote.get('recommended_plan_code')})"],
+        ["Entry Motion", str(quote.get("entry_motion", ""))],
+        ["Region / Currency", f"{quote.get('region_code')} / {quote.get('currency')}"],
+        ["Monthly Rate", f"{sym}{quote.get('monthly_rate_local')}/mo"],
+        ["Annual Rate (15% savings)", f"{sym}{quote.get('annual_monthly_rate_local')}/mo billed annually"],
+        [
+            "Integration Onboarding",
+            ", ".join(f"{a['name']} ({sym}{a['local_amount']} one-time)" for a in (quote.get("one_time_addons") or []))
+            or "Self-serve FHIR R4 / ABDM / HL7 v2 standard endpoints",
+        ],
+        ["Estimated Bed Scale", xml_escape(str(lead.get("bed_count") or "Clinic / Outpatient Cohort"))],
+        ["Current System Context", xml_escape(str(lead.get("current_system") or "Brownfield HL7 / FHIR / standalone"))],
+    ]
+    tbl = Table(rows, colWidths=[165, 345])
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#14534d")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cccccc")),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+    story.append(tbl)
+    story.append(Spacer(1, 10))
+    story.append(
+        Paragraph(
+            "<i>Boundary: Clinician-in-the-loop workflow &amp; interoperability middleware only. Zero autonomous "
+            "prescribing/dispensing/diagnosis/booking, zero third-party data resale, and subject to local DPIA/MSA execution.</i>",
+            body,
+        )
+    )
+    doc.build(story)
+    return buf.getvalue()

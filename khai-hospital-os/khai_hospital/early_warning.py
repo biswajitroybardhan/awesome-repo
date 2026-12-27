@@ -301,27 +301,45 @@ def cohort_ews_summary(
     conn: sqlite3.Connection,
     site_scope: tuple[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """Compact cohort-level deterioration summary (optionally site-scoped)."""
+    """Compact cohort-level deterioration summary using batched observation lookup."""
     if site_scope:
         from .tenancy import qualify_site_clause
 
+        site_where = qualify_site_clause(site_scope[0])
         codes = [
             r["code"]
             for r in conn.execute(
-                f"SELECT code FROM patients p WHERE {qualify_site_clause(site_scope[0])} ORDER BY code",
+                f"SELECT code FROM patients p WHERE {site_where} ORDER BY code",
                 site_scope[1],
             ).fetchall()
         ]
+        obs_rows = conn.execute(
+            f"""SELECT o.code, o.source, o.loinc_code, o.display, o.value_num, o.value_text, o.unit, o.observed_at, o.id
+                FROM observations o
+                JOIN patients p ON p.code = o.code
+                WHERE {site_where}
+                ORDER BY o.code, o.observed_at DESC, o.id DESC""",
+            site_scope[1],
+        ).fetchall()
     else:
         codes = [r["code"] for r in conn.execute("SELECT code FROM patients ORDER BY code").fetchall()]
+        obs_rows = conn.execute(
+            """SELECT code, source, loinc_code, display, value_num, value_text, unit, observed_at, id
+               FROM observations
+               ORDER BY code, observed_at DESC, id DESC"""
+        ).fetchall()
+
+    obs_by_code: dict[str, list[sqlite3.Row]] = {}
+    for row in obs_rows:
+        bucket = obs_by_code.setdefault(row["code"], [])
+        if len(bucket) < 200:
+            bucket.append(row)
+
     counts = {"low": 0, "low_medium": 0, "medium": 0, "high": 0}
     sepsis_concerns = 0
     incomplete = 0
     for code in codes:
-        try:
-            res = assess_patient(conn, code)
-        except KeyError:
-            continue
+        res = assess_rows(code, obs_by_code.get(code, []))
         counts[res["risk_level"]] = counts.get(res["risk_level"], 0) + 1
         sepsis_concerns += 1 if res["sepsis"]["concern"] else 0
         incomplete += 0 if res["complete"] else 1

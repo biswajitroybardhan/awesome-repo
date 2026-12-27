@@ -1148,6 +1148,34 @@
       });
     }
 
+    const buyCreditsBtn = $("portal-buy-credits");
+    if (buyCreditsBtn) {
+      buyCreditsBtn.addEventListener("click", async () => {
+        try {
+          const res = await api("/api/portal/topup", {
+            method: "POST",
+            body: { kind: "credits_3" },
+          });
+          const ord = res.order || {};
+          if (ord.checkout_url) {
+            window.location.assign(ord.checkout_url);
+            return;
+          }
+          if (ord.provider_mode === "sandbox" && ord.order_uid) {
+            const settled = await api("/api/portal/topup/" + encodeURIComponent(ord.order_uid) + "/confirm-sandbox", {
+              method: "POST",
+              body: {},
+            });
+            setText("portal-credits-val", settled.teleconsult_credits || 0);
+            toast(tr("ui_credits_added", "3 Tele-Consult Credits added to your account."));
+            await loadSummary();
+          }
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    }
+
     const fill = $("portal-demo-fill");
     if (fill) {
       fill.addEventListener("click", () => {

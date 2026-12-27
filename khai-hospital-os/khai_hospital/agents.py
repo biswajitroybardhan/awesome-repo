@@ -653,23 +653,35 @@ def compute_ops_qc_metrics(
     )
     patients_total = conn.execute(patients_sql, site_scope[1] if site_scope else []).fetchone()["c"]
     code_f, p = _site_code_filter(site_scope)
-    days_total = conn.execute(f"SELECT COUNT(*) AS c FROM day_records WHERE 1=1{code_f}", p).fetchone()["c"]
-    days_complete = conn.execute(
-        f"SELECT COUNT(*) AS c FROM day_records WHERE completeness = 'complete'{code_f}", p
-    ).fetchone()["c"]
+    day_row = conn.execute(
+        f"""SELECT COUNT(*) AS total,
+                   COALESCE(SUM(CASE WHEN completeness = 'complete' THEN 1 ELSE 0 END), 0) AS complete
+            FROM day_records WHERE 1=1{code_f}""",
+        p,
+    ).fetchone()
+    days_total = day_row["total"]
+    days_complete = day_row["complete"]
     completeness_pct = round((days_complete / days_total) * 100, 1) if days_total else 0.0
 
-    open_tasks = conn.execute(f"SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open'{code_f}", p).fetchone()["c"]
-    critical_tasks = conn.execute(
-        f"SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open' AND priority = 'critical'{code_f}", p
-    ).fetchone()["c"]
-    overdue_tasks = conn.execute(
-        f"SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open' AND sla_due_at < ?{code_f}",
+    task_row = conn.execute(
+        f"""SELECT COUNT(*) AS open_tasks,
+                   COALESCE(SUM(CASE WHEN priority = 'critical' THEN 1 ELSE 0 END), 0) AS critical_tasks,
+                   COALESCE(SUM(CASE WHEN sla_due_at < ? THEN 1 ELSE 0 END), 0) AS overdue_tasks
+            FROM review_tasks WHERE status = 'open'{code_f}""",
         [now, *p],
-    ).fetchone()["c"]
+    ).fetchone()
+    open_tasks = task_row["open_tasks"]
+    critical_tasks = task_row["critical_tasks"]
+    overdue_tasks = task_row["overdue_tasks"]
 
-    open_disc = conn.execute(f"SELECT COUNT(*) AS c FROM med_discrepancies WHERE status = 'open'{code_f}", p).fetchone()["c"]
-    resolved_disc = conn.execute(f"SELECT COUNT(*) AS c FROM med_discrepancies WHERE status = 'resolved'{code_f}", p).fetchone()["c"]
+    disc_row = conn.execute(
+        f"""SELECT COALESCE(SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), 0) AS open_disc,
+                   COALESCE(SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END), 0) AS resolved_disc
+            FROM med_discrepancies WHERE 1=1{code_f}""",
+        p,
+    ).fetchone()
+    open_disc = disc_row["open_disc"]
+    resolved_disc = disc_row["resolved_disc"]
 
     pending_studies = conn.execute(
         f"SELECT COUNT(*) AS c FROM diagnostic_studies WHERE status != 'signed_off'{code_f}", p

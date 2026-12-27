@@ -106,7 +106,52 @@ def create_demo_lead(conn: sqlite3.Connection, body: dict[str, Any], *, source: 
         "organization": org,
         "contact_email": email,
         "created_at": ts,
+        "recommended_quote": recommend_b2b_package(
+            {
+                "country": country,
+                "bed_count": bed_count,
+                "interests": interests,
+                "current_system": current_system,
+            }
+        ),
         "next_step": "A KHAI hospital solutions specialist will follow up for a scoped pilot/demo. No PHI was collected.",
+    }
+
+
+def recommend_b2b_package(lead: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically size an annual/monthly B2B package + 30-day Shadow Mode pilot quote."""
+    from .billing import ADDONS, CURRENCY_BY_REGION, PLANS, convert_price
+
+    country = str(lead.get("country") or "SG").strip().upper()
+    region = country if country in CURRENCY_BY_REGION else "US"
+    beds = int(lead.get("bed_count") or 0)
+    interests = set(lead.get("interests") or [])
+    cur_sys = str(lead.get("current_system") or "").lower()
+
+    plan_code = "HOSPITAL_ENTERPRISE" if (beds > 80 or "closed_loop_meds" in interests) else "CLINIC_PRO"
+    plan = PLANS[plan_code]
+    monthly = convert_price(plan["monthly_usd"], region, annual=False)
+    annual = convert_price(plan["monthly_usd"], region, annual=True)
+
+    cur = CURRENCY_BY_REGION[region]
+    addons_selected = []
+    if beds > 80 or "hl7_fhir_integration" in interests or any(k in cur_sys for k in ("hl7", "epic", "cerner", "his")):
+        hl7 = next((a for a in ADDONS if a["code"] == "HL7_PACS_ONBOARDING"), None)
+        if hl7:
+            addons_selected.append(
+                {"code": hl7["code"], "name": hl7["name"], "local_amount": round(hl7["price_usd"] * cur["rate"])}
+            )
+    return {
+        "region_code": region,
+        "currency": annual["currency"],
+        "symbol": annual["symbol"],
+        "recommended_plan_code": plan_code,
+        "recommended_plan_name": plan["name"],
+        "monthly_rate_local": monthly["monthly_equivalent"],
+        "annual_monthly_rate_local": annual["monthly_equivalent"],
+        "annual_savings_pct": 15,
+        "one_time_addons": addons_selected,
+        "entry_motion": "30-day observe-only Shadow Mode diagnostic (zero clinical writes) -> 90-day scoped clinical pilot",
     }
 
 

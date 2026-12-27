@@ -7,6 +7,7 @@ from selling patient health records or displaying advertising.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -572,7 +573,7 @@ def process_payment_webhook(
         (event_id, provider, invoice_uid, event_type, inv["amount"], inv["currency"], ts),
     )
 
-    if event_type in ("payment.succeeded", "invoice.paid"):
+    if event_type in ("payment.succeeded", "invoice.paid", "invoice.payment_succeeded"):
         conn.execute("UPDATE invoices SET status = 'paid', paid_at = ? WHERE invoice_uid = ?", (ts, invoice_uid))
         conn.execute("UPDATE subscriptions SET status = 'active_paid', updated_at = ? WHERE sub_uid = ?", (ts, inv["sub_uid"]))
         provision_consumer_order_access(conn, invoice_uid, paid_at=ts)
@@ -586,7 +587,20 @@ def process_payment_webhook(
             region_code="GLOBAL",
             detail={"event_id": event_id, "amount": inv["amount"], "currency": inv["currency"]},
         )
-    return {"ok": True, "idempotent_replay": False, "event_id": event_id, "invoice_uid": invoice_uid, "status": "paid"}
+    elif event_type == "customer.subscription.deleted":
+        conn.execute("UPDATE subscriptions SET status = 'cancelled', active = 0, updated_at = ? WHERE sub_uid = ?", (ts, inv["sub_uid"]))
+        append_audit(
+            conn,
+            actor=f"webhook:{provider}",
+            role="billing_gateway",
+            action="subscription_cancelled_webhook",
+            resource_type="subscription",
+            resource_id=inv["sub_uid"],
+            region_code="GLOBAL",
+            detail={"event_id": event_id, "invoice_uid": invoice_uid},
+        )
+    status = "cancelled" if event_type == "customer.subscription.deleted" else "paid"
+    return {"ok": True, "idempotent_replay": False, "event_id": event_id, "invoice_uid": invoice_uid, "status": status}
 
 
 def get_public_store_catalog(region_code: str = "SG", annual: bool = False) -> dict[str, Any]:
@@ -642,7 +656,9 @@ def _provision_order_tokens(conn: sqlite3.Connection, order_row: sqlite3.Row, ts
             "device_sync_token": order_row["device_sync_token"],
         }
 
-    pcode = f"KHAI{uuid.uuid4().hex[:6].upper()}"
+    # An in-portal topup targets an existing patient code; never mint a new
+    # participant identity for it.
+    pcode = (order_row["participant_code"] or "").strip().upper() or f"KHAI{uuid.uuid4().hex[:6].upper()}"
     lkey = f"KHAI-{uuid.uuid4().hex[:4].upper()}-{uuid.uuid4().hex[:4].upper()}-{uuid.uuid4().hex[:4].upper()}"
     dev_token = f"khai-user-{uuid.uuid4().hex}"
     tok_id = f"DEVTOK-{uuid.uuid4().hex[:8].upper()}"
@@ -692,11 +708,17 @@ def provision_consumer_order_access(conn: sqlite3.Connection, invoice_uid: str, 
         return prov
 
     from .patient_portal import issue_access
-    from .patient_tools import add_teleconsult_credits
+    from .patient_tools import add_teleconsult_credits, get_teleconsult_credits
 
     plan = all_plans_map().get(order["plan_code"], {})
+    has_existing_portal = bool(
+        conn.execute(
+            "SELECT 1 FROM patient_portal_tokens WHERE code = ? AND status = 'active' AND revoked_at IS NULL LIMIT 1",
+            (prov["participant_code"],),
+        ).fetchone()
+    )
     portal_inv = None
-    if plan.get("features", {}).get("patient_portal", False):
+    if not has_existing_portal and plan.get("features", {}).get("patient_portal", False):
         portal_inv = issue_access(
             conn,
             code=prov["participant_code"],
@@ -712,12 +734,18 @@ def provision_consumer_order_access(conn: sqlite3.Connection, invoice_uid: str, 
     if inv_row:
         try:
             items = json.loads(inv_row["line_items_json"] or "[]")
+            if any(str(it.get("code", "")).startswith("TOPUP_") for it in items):
+                credits_granted = 0
             for it in items:
                 if "CARE_PACK_3_VISITS" in str(it.get("code", "")) or "3 Tele-Consult" in str(it.get("item", "")):
                     credits_granted += 3
         except Exception:
             pass
-    total_credits = add_teleconsult_credits(conn, prov["participant_code"], credits_granted) if credits_granted else 0
+    total_credits = (
+        add_teleconsult_credits(conn, prov["participant_code"], credits_granted)
+        if credits_granted
+        else get_teleconsult_credits(conn, prov["participant_code"])
+    )
     if portal_inv:
         conn.execute(
             """INSERT INTO consumer_portal_provisions
@@ -752,6 +780,16 @@ def attach_portal_provision_details(conn: sqlite3.Connection, order_dict: dict[s
     return order_dict
 
 
+def _stripe_payment_methods(payment_method: str, currency: str) -> list[str]:
+    cur = currency.upper()
+    pm = (payment_method or "stripe_card").lower()
+    if pm == "paynow_sg" and cur == "SGD":
+        return ["paynow"]
+    if pm == "alipay_wechat" and cur in ("CNY", "SGD"):
+        return ["alipay", "wechat_pay"]
+    return ["card"]
+
+
 def _create_stripe_checkout_session(
     stripe_key: str,
     order_uid: str,
@@ -761,22 +799,30 @@ def _create_stripe_checkout_session(
     total_amount: float,
     buyer_email: str,
     public_base_url: str,
+    *,
+    payment_method: str = "stripe_card",
+    billing_cycle: str = "monthly",
+    recurring: bool = False,
 ) -> tuple[str, str]:
     unit_amount = int(round(total_amount * 100))
-    form = urllib.parse.urlencode(
-        {
-            "mode": "payment",
-            "customer_email": buyer_email,
-            "success_url": f"{public_base_url}/?order={order_uid}&status=success",
-            "cancel_url": f"{public_base_url}/?order={order_uid}&status=cancelled",
-            "line_items[0][price_data][currency]": currency.lower(),
-            "line_items[0][price_data][product_data][name]": f"KHAI — {plan_name}",
-            "line_items[0][price_data][unit_amount]": str(unit_amount),
-            "line_items[0][quantity]": "1",
-            "metadata[invoice_uid]": invoice_uid,
-            "metadata[order_uid]": order_uid,
-        }
-    ).encode("utf-8")
+    fields: dict[str, str] = {
+        "mode": "subscription" if recurring else "payment",
+        "customer_email": buyer_email,
+        "success_url": f"{public_base_url}/?order={order_uid}&status=success",
+        "cancel_url": f"{public_base_url}/?order={order_uid}&status=cancelled",
+        "line_items[0][price_data][currency]": currency.lower(),
+        "line_items[0][price_data][product_data][name]": f"KHAI — {plan_name}",
+        "line_items[0][price_data][unit_amount]": str(unit_amount),
+        "line_items[0][quantity]": "1",
+        "metadata[invoice_uid]": invoice_uid,
+        "metadata[order_uid]": order_uid,
+    }
+    if recurring:
+        fields["line_items[0][price_data][recurring][interval]"] = "year" if billing_cycle == "annual" else "month"
+    else:
+        for idx, method_type in enumerate(_stripe_payment_methods(payment_method, currency)):
+            fields[f"payment_method_types[{idx}]"] = method_type
+    form = urllib.parse.urlencode(fields).encode("utf-8")
     req = urllib.request.Request(
         "https://api.stripe.com/v1/checkout/sessions",
         data=form,
@@ -786,6 +832,39 @@ def _create_stripe_checkout_session(
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         return data["id"], data["url"]
+
+
+def _create_razorpay_payment_link(
+    key_id: str,
+    key_secret: str,
+    *,
+    order_uid: str,
+    invoice_uid: str,
+    currency: str,
+    total_amount: float,
+    public_base_url: str,
+) -> tuple[str, str]:
+    """Create a hosted Razorpay Payment Link for UPI / card / NetBanking checkout."""
+    auth_token = base64.b64encode(f"{key_id}:{key_secret}".encode("utf-8")).decode("ascii")
+    payload = json.dumps(
+        {
+            "amount": int(round(total_amount * 100)),
+            "currency": currency.upper(),
+            "description": f"KHAI — {order_uid}",
+            "reference_id": invoice_uid,
+            "callback_url": f"{public_base_url}/?order={order_uid}&status=success",
+            "notes": {"order_uid": order_uid, "invoice_uid": invoice_uid},
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.razorpay.com/v1/payment_links",
+        data=payload,
+        headers={"Authorization": f"Basic {auth_token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return str(data["id"]), str(data.get("short_url") or "")
 
 
 def create_consumer_checkout(
@@ -799,6 +878,8 @@ def create_consumer_checkout(
     payment_method: str,
     accepted_terms: bool,
     addons: list[str] | None = None,
+    *,
+    target_participant_code: str | None = None,
 ) -> dict[str, Any]:
     """Create a consumer or self-serve clinic order, invoice, and gateway checkout session."""
     if not accepted_terms:
@@ -818,19 +899,23 @@ def create_consumer_checkout(
     if reg not in CURRENCY_BY_REGION:
         reg = "SG"
 
+    is_topup = bool(target_participant_code)
     pricing = convert_price(plan["monthly_usd"], reg, annual=(cycle == "annual"), local_monthly_map=plan.get("local_monthly"))
-    base_sub = float(pricing["monthly_equivalent"] * (12 if cycle == "annual" else 1))
+    base_sub = 0.0 if (is_topup and addons) else float(pricing["monthly_equivalent"] * (12 if cycle == "annual" else 1))
 
     cur = CURRENCY_BY_REGION[reg]
     c_addon_map = {a["code"]: a for a in CONSUMER_ADDONS}
-    line_items: list[dict[str, Any]] = [{"item": f"{plan['name']} ({cycle})", "amount": base_sub}]
+    line_items: list[dict[str, Any]] = []
+    if base_sub > 0 or not addons:
+        line_items.append({"item": f"{plan['name']} ({cycle})", "amount": base_sub})
     addon_total = 0.0
     for code in (addons or []):
         a = c_addon_map.get(str(code).strip().upper())
         if a:
             amt = float(a["local_price"].get(cur["code"], round(a["price_usd"] * cur["rate"])))
             addon_total += amt
-            line_items.append({"code": a["code"], "item": a["name"], "amount": amt})
+            code_tag = f"TOPUP_{a['code']}" if is_topup else a["code"]
+            line_items.append({"code": code_tag, "item": a["name"], "amount": amt})
 
     subtotal = round(base_sub + addon_total, 2)
     tax_amount = round(subtotal * pricing["tax_rate"], 2)
@@ -862,23 +947,41 @@ def create_consumer_checkout(
     provider_mode = "free" if total_amount == 0 else "sandbox"
     provider_session_id = ""
     checkout_url = ""
-    if total_amount > 0 and payment_method == "stripe_card" and cfg.get("STRIPE_SECRET_KEY"):
-        provider_session_id, checkout_url = _create_stripe_checkout_session(
-            cfg["STRIPE_SECRET_KEY"],
-            order_uid,
-            inv_uid,
-            plan["name"],
-            pricing["currency"],
-            total_amount,
-            buyer_email,
-            cfg.get("PUBLIC_BASE_URL", "http://127.0.0.1:8080"),
-        )
-        provider_mode = "stripe_live"
+    pm = (payment_method or "stripe_card").strip().lower()
+    if total_amount > 0:
+        if pm == "razorpay_upi" and cfg.get("RAZORPAY_KEY_ID") and cfg.get("RAZORPAY_KEY_SECRET"):
+            provider_session_id, checkout_url = _create_razorpay_payment_link(
+                cfg["RAZORPAY_KEY_ID"],
+                cfg["RAZORPAY_KEY_SECRET"],
+                order_uid=order_uid,
+                invoice_uid=inv_uid,
+                currency=pricing["currency"],
+                total_amount=total_amount,
+                public_base_url=cfg.get("PUBLIC_BASE_URL", "http://127.0.0.1:8080"),
+            )
+            provider_mode = "razorpay_live"
+        elif pm in ("stripe_card", "paynow_sg", "alipay_wechat") and cfg.get("STRIPE_SECRET_KEY"):
+            use_sub = pm == "stripe_card" and base_sub > 0 and not addon_total
+            provider_session_id, checkout_url = _create_stripe_checkout_session(
+                cfg["STRIPE_SECRET_KEY"],
+                order_uid,
+                inv_uid,
+                plan["name"],
+                pricing["currency"],
+                total_amount,
+                buyer_email,
+                cfg.get("PUBLIC_BASE_URL", "http://127.0.0.1:8080"),
+                payment_method=pm,
+                billing_cycle=cycle,
+                recurring=use_sub,
+            )
+            provider_mode = "stripe_live"
 
+    pre_pcode = target_participant_code.upper() if target_participant_code else ""
     conn.execute(
         """INSERT INTO consumer_orders
-           (order_uid, invoice_uid, buyer_name, buyer_email, audience, plan_code, billing_cycle, region_code, currency, subtotal, tax_amount, total_amount, payment_method, provider_mode, provider_session_id, checkout_url, status, accepted_terms_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           (order_uid, invoice_uid, buyer_name, buyer_email, audience, plan_code, billing_cycle, region_code, currency, subtotal, tax_amount, total_amount, payment_method, provider_mode, provider_session_id, checkout_url, status, participant_code, accepted_terms_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             order_uid,
             inv_uid,
@@ -892,11 +995,12 @@ def create_consumer_checkout(
             subtotal,
             tax_amount,
             total_amount,
-            payment_method or "stripe_card",
+            pm,
             provider_mode,
             provider_session_id,
             checkout_url,
             "active" if total_amount == 0 else "pending_payment",
+            pre_pcode,
             ts,
             ts,
         ),
@@ -917,3 +1021,40 @@ def create_consumer_checkout(
     )
     row = dict(conn.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone())
     return attach_portal_provision_details(conn, row)
+
+
+def create_portal_topup_order(
+    conn: sqlite3.Connection,
+    cfg: dict[str, Any],
+    *,
+    code: str,
+    kind: str,
+    region_code: str,
+    payment_method: str = "stripe_card",
+) -> dict[str, Any]:
+    """Create an in-portal add-on topup order linked directly to an existing patient code."""
+    pcode = (code or "").strip().upper()
+    if not conn.execute("SELECT 1 FROM patients WHERE code = ?", (pcode,)).fetchone():
+        raise KeyError("Patient not found")
+    norm_kind = (kind or "credits_3").strip().lower()
+    if norm_kind == "credits_3":
+        addons = ["CARE_PACK_3_VISITS"]
+        plan_code = "CONSUMER_CARE_PRO"
+    elif norm_kind == "caregiver_circle":
+        addons = ["CAREGIVER_CIRCLE_ADDON"]
+        plan_code = "FAMILY_CARE_CIRCLE"
+    else:
+        raise ValueError("kind must be 'credits_3' or 'caregiver_circle'")
+    return create_consumer_checkout(
+        conn,
+        cfg,
+        buyer_name=f"Patient {pcode}",
+        buyer_email=f"{pcode.lower()}@portal.khai.local",
+        plan_code=plan_code,
+        billing_cycle="monthly",
+        region_code=region_code,
+        payment_method=payment_method,
+        accepted_terms=True,
+        addons=addons,
+        target_participant_code=pcode,
+    )

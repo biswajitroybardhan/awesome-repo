@@ -45,6 +45,7 @@ from .billing import (
     check_entitlement,
     check_patient_feature_entitlement,
     create_consumer_checkout,
+    create_portal_topup_order,
     ensure_default_subscription,
     get_billing_workspace,
     get_public_store_catalog,
@@ -57,6 +58,7 @@ from .sales import (
     create_demo_lead,
     list_sales_leads,
     pilot_metrics_csv,
+    recommend_b2b_package,
     sales_leads_csv,
     update_sales_lead_status,
 )
@@ -65,6 +67,7 @@ from .config import load_config
 from .db import connect, init_db, now_iso
 from .early_warning import assess_patient, cohort_ews_summary, run_early_warning_agent
 from .governance import (
+    compute_decision_conflict_context,
     compute_governance_evidence,
     compute_human_factors_telemetry,
     normalize_proposal_decision,
@@ -106,6 +109,7 @@ from .medication_adherence import (
 from .regions import get_region, list_regions
 from .reports import (
     answer_grounded_guide,
+    generate_b2b_proposal_pdf,
     generate_clinician_one_pager_pdf,
     generate_patient_emergency_card_pdf,
     generate_purchase_receipt_pdf,
@@ -1118,6 +1122,54 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_portal_session
     def portal_credits():
         return jsonify({"code": g.portal["code"], "teleconsult_credits": get_teleconsult_credits(g.db, g.portal["code"])})
+
+    @app.post("/api/portal/topup")
+    @require_portal_session
+    def portal_topup():
+        body = request.get_json(silent=True) or {}
+        try:
+            order = create_portal_topup_order(
+                g.db,
+                cfg,
+                code=g.portal["code"],
+                kind=str(body.get("kind") or "credits_3"),
+                region_code=str(body.get("region_code") or active_region_code(g.db)),
+                payment_method=str(body.get("payment_method") or "stripe_card"),
+            )
+        except KeyError:
+            return jsonify({"error": "not_found"}), 404
+        except ValueError as exc:
+            return jsonify({"error": "invalid_topup", "message": str(exc)}), 400
+        g.db.commit()
+        return jsonify({"ok": True, "order": order}), 201
+
+    @app.post("/api/portal/topup/<order_uid>/confirm-sandbox")
+    @require_portal_session
+    def portal_topup_confirm_sandbox(order_uid: str):
+        order = g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        if not order or order["participant_code"] != g.portal["code"]:
+            return jsonify({"error": "not_found"}), 404
+        if order["provider_mode"] != "sandbox":
+            return jsonify({"error": "not_sandbox", "message": "Live orders must settle via payment webhook"}), 400
+        if order["status"] != "active":
+            hook_payload = json.dumps(
+                {
+                    "event_id": f"sandbox_topup_{order['order_uid']}",
+                    "provider": order["payment_method"],
+                    "event_type": "payment.succeeded",
+                    "invoice_uid": order["invoice_uid"],
+                }
+            ).encode("utf-8")
+            sig = sign_webhook_payload(hook_payload, cfg["PAYMENT_WEBHOOK_SECRET"])
+            process_payment_webhook(g.db, hook_payload, sig, cfg["PAYMENT_WEBHOOK_SECRET"])
+            g.db.commit()
+        return jsonify(
+            {
+                "ok": True,
+                "order_uid": order_uid,
+                "teleconsult_credits": get_teleconsult_credits(g.db, g.portal["code"]),
+            }
+        )
 
     @app.get("/api/portal/caregivers")
     @require_portal_session
@@ -2913,6 +2965,22 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         g.db.commit()
         return jsonify({"ok": True, **res})
 
+    @app.get("/api/sales/leads/<lead_uid>/proposal.pdf")
+    @require_roles("admin", "coordinator")
+    def sales_lead_proposal_pdf(lead_uid: str):
+        row = g.db.execute("SELECT * FROM sales_leads WHERE lead_uid = ?", (lead_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found", "message": "Lead not found"}), 404
+        lead = dict(row)
+        lead["interests"] = json.loads(lead.pop("interests_json", "[]") or "[]")
+        quote = recommend_b2b_package(lead)
+        pdf_bytes = generate_b2b_proposal_pdf(lead, quote)
+        return Response(
+            pdf_bytes,
+            mimetype="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="khai-proposal-{lead_uid}.pdf"'},
+        )
+
     @app.get("/api/ops/resource-model")
     @require_roles()
     def ops_resource_model():
@@ -3191,6 +3259,30 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles("admin", "coordinator", "clinician")
     def governance_human_factors():
         return jsonify(compute_human_factors_telemetry(g.db))
+
+    @app.get("/api/governance/decision-conflicts/<proposal_uid>")
+    @require_roles("admin", "coordinator")
+    def governance_decision_conflicts(proposal_uid: str):
+        """G-05: COI disclosures and logged engagements for a proposal's reviewer.
+
+        Agenda evidence only. No patient code, proposal evidence, or rationale is
+        returned, and no automated recusal or conflict determination is made.
+        """
+        row = g.db.execute(
+            "SELECT proposal_uid, decided_by, decision, decided_at FROM agent_proposals WHERE proposal_uid = ?",
+            (proposal_uid,),
+        ).fetchone()
+        if not row:
+            return jsonify({"error": "not_found", "message": "Proposal not found"}), 404
+        reviewer = str(request.args.get("reviewer") or row["decided_by"] or "").strip()
+        return jsonify(
+            {
+                "proposal_uid": row["proposal_uid"],
+                "decision": row["decision"],
+                "decided_at": row["decided_at"],
+                "conflict_context": compute_decision_conflict_context(g.db, reviewer),
+            }
+        )
 
     # ── N-05 Shadow mode / observe-only sandbox ───────────────────────────────
 

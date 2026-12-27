@@ -65,6 +65,55 @@ def normalize_proposal_decision(body: dict[str, Any], *, role: str, username: st
     }
 
 
+def compute_decision_conflict_context(conn: sqlite3.Connection, username: str) -> dict[str, Any]:
+    """G-05: attach COI disclosures and logged engagements to a review record.
+
+    This is evidence for a local committee agenda, not an automated conflict
+    determination, recusal, or endorsement check.
+    """
+    user = (username or "").strip()
+    if not user:
+        return {
+            "reviewer": "",
+            "active_disclosures": [],
+            "linked_engagements": [],
+            "disclosure_count": 0,
+            "engagement_count": 0,
+            "conflict_review_required": False,
+            "notice": (
+                "No reviewer username recorded; COI/engagement linkage unavailable. "
+                "Committee review and any recusal remain human decisions."
+            ),
+        }
+    disclosures = conn.execute(
+        """SELECT disclosure_id, company_name, relationship_type, amount_range, disclosed_at, expires_at
+           FROM conflict_disclosures
+           WHERE username = ? AND status = 'active'
+           ORDER BY disclosed_at DESC""",
+        (user,),
+    ).fetchall()
+    engagements = conn.execute(
+        """SELECT engagement_id, company_name, purpose, subject, status, scheduled_at
+           FROM mr_engagements
+           WHERE clinician_username = ? AND status != 'declined'
+           ORDER BY created_at DESC""",
+        (user,),
+    ).fetchall()
+    material = [d for d in disclosures if d["relationship_type"] != "none"]
+    return {
+        "reviewer": user,
+        "active_disclosures": [dict(d) for d in disclosures],
+        "linked_engagements": [dict(e) for e in engagements],
+        "disclosure_count": len(disclosures),
+        "engagement_count": len(engagements),
+        "conflict_review_required": bool(material or engagements),
+        "notice": (
+            "In-product COI/engagement linkage for committee agenda review only. "
+            "No automated recusal, conflict determination, or clearance is made."
+        ),
+    }
+
+
 def record_proposal_decision(
     conn: sqlite3.Connection,
     *,
@@ -76,6 +125,7 @@ def record_proposal_decision(
 ) -> dict[str, Any]:
     """Persist review rationale/qualification and append it to the audit hash chain."""
     ts = decision["reviewed_at"]
+    conflict_context = compute_decision_conflict_context(conn, actor)
     conn.execute(
         """UPDATE agent_proposals
            SET decision = ?, decision_note = ?, decided_by = ?, decided_at = ?,
@@ -108,6 +158,7 @@ def record_proposal_decision(
         "override_reason": decision["override_reason"],
         "reviewed_at": ts,
         "evidence": json.loads(proposal_row["evidence_json"] or "[]"),
+        "conflict_context": conflict_context,
     }
     append_audit(
         conn,

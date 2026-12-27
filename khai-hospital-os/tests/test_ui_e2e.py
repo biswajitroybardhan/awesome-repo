@@ -310,6 +310,11 @@ class HospitalUIE2ETest(unittest.TestCase):
             self.assertIn("noopener", source_link.get_attribute("rel"))
 
             portal.wait_for_function("() => document.getElementById('portal-code-display').textContent.includes('SGP01')")
+            credits_before = int(portal.inner_text("#portal-credits-val").strip() or "0")
+            portal.click("#portal-buy-credits")
+            portal.wait_for_function(
+                f"() => parseInt((document.getElementById('portal-credits-val').textContent || '0').trim(), 10) >= {credits_before + 3}"
+            )
             portal.wait_for_selector("#portal-med-list .item-box")
             self.assertGreaterEqual(portal.locator("#portal-med-list .item-box").count(), 1)
             self.assertIn("Consent", portal.inner_text("#portal-consent-line"))

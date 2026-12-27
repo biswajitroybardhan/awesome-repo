@@ -39,7 +39,7 @@ Status values: **Missing** · **Partial** · **Planned** · **Done**. Owners are
 | G-02 | Independent-review evidence: reviewer identity/qualifications, review date, cited basis, override rationale, exportable per decision | Human oversight must be *demonstrable*, not just asserted | Clinical Governance Lead | P0 | Partial (rationale required, basis/qualification/override reason recorded on `agent_proposals` + hash-chained `audit_log`; aggregate view at `GET /api/governance/oversight-evidence`; independent appointment/ratification still required) |
 | G-03 | Intended-use register: function-by-function intended purpose, versioned, exposed in-product | FDA CDS guidance and EU MDR Rule 11 treat intended purpose and promotional claims as evidence questions | Product Owner + Regulatory Lead | P0 | Baseline shipped (`khai_hospital/intended_use.py`, `GET /api/governance/intended-use`, staff console; draft for local clinical governance review, not clearance) |
 | G-04 | FDA four-criteria mapping, EU MDR Rule 11 boundary memo, WHO oversight mapping | Regulators and procurement ask for the mapping, not just the design intent | Regulatory Lead | P0 | Partial (engineering draft `docs/REGULATORY_BOUNDARY_MAPPING.md` maps in-product evidence to FDA CDS criteria, MDR Rule 11 boundary and WHO oversight expectations with explicit "not clearance" limits; local legal/clinical ratification and claim review still required) |
-| G-05 | Link COI disclosures and stakeholder engagements to specific committee agenda items | COI data exists but is not attached to the decision it could bias | Clinical Governance Lead | P1 | Partial |
+| G-05 | Link COI disclosures and stakeholder engagements to specific committee agenda items | COI data exists but is not attached to the decision it could bias | Clinical Governance Lead | P1 | Partial (in-product linkage shipped: `compute_decision_conflict_context` in `governance.py` embeds active COI disclosures and logged engagements in each `record_proposal_decision` audit record and exposes a PHI-free agenda view at `GET /api/governance/decision-conflicts/<proposal_uid>` (admin/coordinator); no automated recusal or conflict determination — local committee charter, recusal policy and named review still required) |
 
 ### B. Shared language & standards
 
@@ -55,7 +55,7 @@ Status values: **Missing** · **Partial** · **Planned** · **Done**. Owners are
 
 | ID | Gap | Why it matters | Proposed owner | Priority | Status |
 |---|---|---|---|---|---|
-| G-11 | POC harness with pre-registered test cases and acceptance criteria | Productises the rigorous 3-week POC discipline that won her vendor selection | Product Owner | P1 | Missing |
+| G-11 | POC harness with pre-registered test cases and acceptance criteria | Productises the rigorous 3-week POC discipline that won her vendor selection | Product Owner | P1 | Done (functional in-repo baseline: `tools/poc_harness.py` + `docs/POC_HARNESS.md`, 6 pre-registered acceptance cases, PHI-free JSON report; site-specific clinical POC execution and sign-off still required — not clinical validation) |
 | G-12 | Baseline/endline export, comparator site, de-identified analytics | Required to turn a demo into quantitative adoption evidence | Data/Pilot Lead | P2 | Missing |
 | G-13 | TCO/ROI calculator, board dashboard, published case study | Roadmap P2; executive buyers need the business case | Sales Lead | P2 | Missing |
 | G-14 | Onboarding wizard, air-gapped installer, training records | Roadmap P1; reduces deployment friction | Engineering Lead | P1 | Missing |

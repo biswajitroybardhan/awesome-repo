@@ -13,9 +13,10 @@ def now_iso() -> str:
 def connect(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=15, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA temp_store=MEMORY")
     return conn
 
 
@@ -1025,6 +1026,19 @@ def _m_0008_multi_site_tenancy(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "service_identities", "site_codes_json", "site_codes_json TEXT NOT NULL DEFAULT '[]'")
 
 
+def _m_0009_hot_query_indexes(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_obs_loinc_code_at ON observations(loinc_code, code, observed_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_proposals_decision_code ON agent_proposals(decision, code);
+        CREATE INDEX IF NOT EXISTS idx_review_tasks_status_prio ON review_tasks(status, priority, sla_due_at);
+        CREATE INDEX IF NOT EXISTS idx_patients_site_ward ON patients(site_code, ward_or_clinic, risk_tier);
+        CREATE INDEX IF NOT EXISTS idx_med_discrepancies_status ON med_discrepancies(status, code);
+        CREATE INDEX IF NOT EXISTS idx_day_records_completeness ON day_records(completeness, code);
+        """
+    )
+
+
 MIGRATIONS: list[tuple[str, str, object]] = [
     ("0001_initial_schema", "Baseline SQLite WAL tables and indexes", _m_0001_initial_schema),
     ("0002_med_orders_drug_ref", "Link medication orders to reference catalog", _m_0002_med_orders_drug_ref),
@@ -1034,6 +1048,7 @@ MIGRATIONS: list[tuple[str, str, object]] = [
     ("0006_governance_oversight_evidence", "Human-review rationale, basis, and override evidence", _m_0006_governance_oversight_evidence),
     ("0007_enterprise_identity_iga", "IdP provisioning hooks and token revocation version", _m_0007_enterprise_identity_iga),
     ("0008_multi_site_tenancy", "Org/chain/site row scoping columns", _m_0008_multi_site_tenancy),
+    ("0009_hot_query_indexes", "Composite indexes for dashboard, EWS, and queue hot paths", _m_0009_hot_query_indexes),
 ]
 
 
@@ -1058,6 +1073,7 @@ def get_schema_status(conn: sqlite3.Connection) -> dict[str, object]:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA_SQL)
     applied = {
         r["version"]

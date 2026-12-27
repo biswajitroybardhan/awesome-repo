@@ -2619,7 +2619,7 @@
     if (order.checkout_url) {
       box.innerHTML = `
         <strong>Redirecting to Live Payment Gateway...</strong><br>
-        <a class="btn primary small" href="${order.checkout_url}" target="_blank" rel="noopener">Open Stripe Checkout</a>
+        <a class="btn primary small" href="${escapeHtml(order.checkout_url)}" target="_blank" rel="noopener">Open Payment Gateway Checkout</a>
       `;
       return;
     }
