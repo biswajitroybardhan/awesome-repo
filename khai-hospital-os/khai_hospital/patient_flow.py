@@ -46,8 +46,16 @@ def _today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def compute_capacity_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
-    rows = [_bed_row(r) for r in conn.execute("SELECT * FROM beds ORDER BY ward, bed_label").fetchall()]
+def compute_capacity_metrics(conn: sqlite3.Connection, site_code: str | None = None) -> dict[str, Any]:
+    if site_code:
+        bed_rows = conn.execute(
+            """SELECT * FROM beds WHERE ward IN (SELECT ward FROM tenant_site_wards WHERE site_code = ?)
+               ORDER BY ward, bed_label""",
+            (site_code,),
+        ).fetchall()
+    else:
+        bed_rows = conn.execute("SELECT * FROM beds ORDER BY ward, bed_label").fetchall()
+    rows = [_bed_row(r) for r in bed_rows]
     total = len(rows)
     occupied = sum(1 for b in rows if b["status"] == "occupied")
     available = sum(1 for b in rows if b["status"] == "available")

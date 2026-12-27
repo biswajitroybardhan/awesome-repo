@@ -197,10 +197,13 @@ actions by themselves:
 
 - **Refills:** the adherence sweep creates a deduplicated pharmacist-owned refill
   review request/task. No dispense, order, or refill is created automatically.
-- **Appointments:** a request stores a suggested slot and a no-booking note. A
-  follow-up is created only after an explicit staff confirmation or an explicit
-  patient confirmation of that suggested slot (`patient_appointment_confirmed`
-  audit entry). There is no autonomous booking.
+- **Appointments:** slot suggestions are conflict-checked against local scheduled
+  follow-ups and pending suggestions (capacity 3/hour; not a live EMR calendar).
+  A request stores a suggested slot and a no-booking note. A follow-up is created
+  only after an explicit staff confirmation or a one-tap patient confirmation of
+  the exact displayed slot (`patient_appointment_confirmed` audit entry). Stale or
+  conflicted suggestions return `409 slot_unavailable` with a fresh suggestion and
+  book nothing until re-confirmed. There is no autonomous booking.
 - **Prescribing:** medication orders start as `draft` and become active only on
   explicit clinician sign-off.
 - **Diagnosis support:** triage emits `diagnosis_support_draft` proposals for

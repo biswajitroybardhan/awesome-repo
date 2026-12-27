@@ -80,6 +80,7 @@ def issue_jwt(user: dict[str, Any], secret: str, ttl_hours: int = 12) -> str:
         "name": user["display_name"],
         "role": user["role"],
         "dept": user.get("department", ""),
+        "tv": int(user.get("token_version", 1) or 1),
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=ttl_hours)).timestamp()),
         "jti": secrets.token_hex(8),
@@ -192,11 +193,13 @@ def require_roles(*allowed_roles: str) -> Callable:
             if not claims:
                 return jsonify({"error": "unauthorized", "message": "Invalid or expired token"}), 401
             user = g.db.execute(
-                "SELECT username, display_name, role, department, active FROM users WHERE username = ?",
+                "SELECT username, display_name, role, department, active, token_version FROM users WHERE username = ?",
                 (claims.get("sub"),),
             ).fetchone()
             if not user or not user["active"]:
                 return jsonify({"error": "unauthorized", "message": "Account inactive or missing"}), 401
+            if int(claims.get("tv", 1) or 1) != int(user["token_version"] or 1):
+                return jsonify({"error": "session_revoked", "message": "Session has been revoked; sign in again"}), 401
             if allowed_roles and user["role"] not in allowed_roles:
                 return (
                     jsonify(
@@ -208,6 +211,87 @@ def require_roles(*allowed_roles: str) -> Callable:
                     403,
                 )
             g.user = dict(user)
+            from .tenancy import TenancyError, attach_request_scope
+
+            try:
+                g.actor_sites, g.selected_site = attach_request_scope(
+                    g.db, user=g.user, requested_site=request.headers.get("X-Site-Code", "")
+                )
+            except TenancyError as exc:
+                return exc.to_response()
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+def require_staff_or_service(scope: str, *allowed_roles: str) -> Callable:
+    """Allow a human staff JWT (RBAC) OR a scoped, expiring service identity.
+
+    Service identities never populate g.user and can never reach human-only
+    endpoints (proposal decisions, sign-off, admin). They are restricted to
+    the named non-authoritative scope (currently `agents:run` only).
+    """
+
+    def decorator(fn: Callable) -> Callable:
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            auth_header = request.headers.get("Authorization", "")
+            if not auth_header.startswith("Bearer "):
+                return jsonify({"error": "unauthorized", "message": "Bearer token required"}), 401
+            token = auth_header[7:].strip()
+            claims = decode_jwt(token, g.cfg["JWT_SECRET"])
+            if claims:
+                user = g.db.execute(
+                    "SELECT username, display_name, role, department, active, token_version FROM users WHERE username = ?",
+                    (claims.get("sub"),),
+                ).fetchone()
+                if not user or not user["active"]:
+                    return jsonify({"error": "unauthorized", "message": "Account inactive or missing"}), 401
+                if int(claims.get("tv", 1) or 1) != int(user["token_version"] or 1):
+                    return jsonify({"error": "session_revoked", "message": "Session has been revoked; sign in again"}), 401
+                if allowed_roles and user["role"] not in allowed_roles:
+                    return (
+                        jsonify(
+                            {
+                                "error": "forbidden",
+                                "message": f"Role '{user['role']}' is not permitted; requires one of {list(allowed_roles)}",
+                            }
+                        ),
+                        403,
+                    )
+                g.user = dict(user)
+                g.service_identity = None
+                g.actor = user["username"]
+                g.actor_role = user["role"]
+                from .tenancy import TenancyError, attach_request_scope
+
+                try:
+                    g.actor_sites, g.selected_site = attach_request_scope(
+                        g.db, user=g.user, requested_site=request.headers.get("X-Site-Code", "")
+                    )
+                except TenancyError as exc:
+                    return exc.to_response()
+                return fn(*args, **kwargs)
+
+            from .identity import authenticate_service_token
+
+            svc = authenticate_service_token(g.db, token, scope)
+            if not svc:
+                return jsonify({"error": "unauthorized", "message": "Invalid, expired, or insufficient-scope token"}), 401
+            g.user = None
+            g.service_identity = svc
+            g.actor = svc["actor"]
+            g.actor_role = svc["role"]
+            from .tenancy import TenancyError, attach_request_scope
+
+            try:
+                g.actor_sites, g.selected_site = attach_request_scope(
+                    g.db, service_identity=svc, requested_site=request.headers.get("X-Site-Code", "")
+                )
+            except TenancyError as exc:
+                return exc.to_response()
             return fn(*args, **kwargs)
 
         return wrapper

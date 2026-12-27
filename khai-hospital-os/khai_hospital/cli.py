@@ -14,6 +14,7 @@ from pathlib import Path
 from .abdm import list_outbox, run_conformance
 from .config import load_config
 from .db import connect, init_db, now_iso
+from .dr_readiness import default_drill_report_path, evaluate_dr_readiness, run_restore_drill
 from .drug_reference import import_usda_fooddata, import_who_eml_csv, seed_reference_catalog
 from .medication_adherence import run_adherence_sweep
 from .security import append_audit, hash_password, verify_audit_chain
@@ -262,6 +263,47 @@ def cmd_meds_sweep(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_drill_restore(args: argparse.Namespace) -> int:
+    """Run a staged restore drill and write an auditable evidence report.
+
+    The drill restores into a separate target DB (never the live DB) and records
+    integrity + audit-chain verification. This is local evidence only; it is not
+    HA/failover/replication or independent assurance.
+    """
+    cfg = load_config()
+    report_path = args.report or str(default_drill_report_path(cfg["DB_PATH"]))
+    target = args.target
+    if not target:
+        target = str(Path(report_path).with_name(f"dr-drill-restore-{uuid.uuid4().hex[:8]}.db"))
+    try:
+        report = run_restore_drill(
+            source_backup=args.source,
+            target_db=target,
+            report_path=report_path,
+            app_name=cfg["APP_NAME"],
+            app_version=cfg["VERSION"],
+            actor="cli",
+            region_code=cfg.get("DEFAULT_REGION", "SG"),
+            rpo_minutes_target=int(cfg.get("DR_RPO_MINUTES") or 0),
+            rto_minutes_target=int(cfg.get("DR_RTO_MINUTES") or 0),
+            backup_created_at=args.backup_created_at,
+        )
+    except Exception as exc:  # noqa: BLE001 - report failure cleanly
+        print(json.dumps({"ok": False, "error": str(exc), "report_path": str(report_path)}, indent=2), file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_dr_readiness(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    if args.report:
+        cfg["DR_DRILL_REPORT_PATH"] = args.report
+    result = evaluate_dr_readiness(cfg)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if result["evidence_gap"]["status"] == "evidenced" else 2
+
+
 def cmd_sbom(args: argparse.Namespace) -> int:
     cfg = load_config()
     out = Path(args.output)
@@ -371,6 +413,17 @@ def main() -> int:
     p_rc = sub.add_parser("seed-reference-catalog", help="Seed reference catalog metadata: medical tests/procedures + nutrition sources (links/provenance only)")
     p_rc.add_argument("--imported-by", default="cli")
     p_rc.set_defaults(func=cmd_seed_reference_catalog)
+
+    p_drill = sub.add_parser("drill-restore", help="Run a staged restore drill and write a DR evidence report")
+    p_drill.add_argument("--source", required=True, help="Backup file produced by backup-db")
+    p_drill.add_argument("--target", default=None, help="Isolated drill DB target (default: unique file beside report)")
+    p_drill.add_argument("--report", default=None, help="Report JSON output path (default: dr_drill_report.json beside DB)")
+    p_drill.add_argument("--backup-created-at", default=None, help="Optional ISO-8601 UTC backup timestamp for measured RPO")
+    p_drill.set_defaults(func=cmd_drill_restore)
+
+    p_dr = sub.add_parser("dr-readiness", help="Evaluate RPO/RTO targets and latest recorded restore drill")
+    p_dr.add_argument("--report", default=None, help="Override drill report JSON path")
+    p_dr.set_defaults(func=cmd_dr_readiness)
 
     p_sbom = sub.add_parser("sbom", help="Export a CycloneDX JSON SBOM (Python deps) for CRA/NIS2 procurement")
     p_sbom.add_argument("--output", required=True, help="Output JSON path")

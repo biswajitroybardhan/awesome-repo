@@ -204,7 +204,7 @@
 
         <article class="card engagement-only" id="portal-appointment-card">
           <h2 data-i18n="ui_appointment_request">Appointment request</h2>
-          <p class="small-txt muted">The coordinator will contact you to confirm. This form does not book a slot automatically.</p>
+          <p class="small-txt muted">Pick an available suggested slot, then confirm it in one tap. Nothing is booked until you explicitly confirm.</p>
           <form id="portal-appointment-form" class="stack">
             <label>
               <span data-i18n="ui_preferred_date_optional">Preferred date (optional)</span>
@@ -237,6 +237,7 @@
               <input id="portal-appt-use-credit" type="checkbox" class="co-terms-input">
               <span data-i18n="ui_reserve_1_tele_consult_credit_with_this_request" class="small-txt">Reserve 1 Tele-Consult Credit with this request</span>
             </label>
+            <div id="portal-appt-suggestions" class="mt-6"></div>
             <button data-i18n="ui_send_appointment_request" class="btn primary" type="submit">Send appointment request</button>
           </form>
           <div id="portal-appt-result" class="callout hidden mt-8" role="status"></div>

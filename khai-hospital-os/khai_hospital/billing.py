@@ -647,10 +647,13 @@ def _provision_order_tokens(conn: sqlite3.Connection, order_row: sqlite3.Row, ts
     dev_token = f"khai-user-{uuid.uuid4().hex}"
     tok_id = f"DEVTOK-{uuid.uuid4().hex[:8].upper()}"
 
+    from .tenancy import site_for_region
+
+    site_code = site_for_region(conn, order_row["region_code"]) or ""
     conn.execute(
-        """INSERT OR IGNORE INTO patients (code, age_band, sex, ward_or_clinic, region_code, conditions_json, assigned_clinician, risk_tier, created_at, updated_at)
-           VALUES (?, '40_49', 'unknown', 'Self-Serve Consumer Care', ?, '[]', 'dr.chen', 'standard', ?, ?)""",
-        (pcode, order_row["region_code"], ts, ts),
+        """INSERT OR IGNORE INTO patients (code, age_band, sex, ward_or_clinic, region_code, site_code, conditions_json, assigned_clinician, risk_tier, created_at, updated_at)
+           VALUES (?, '40_49', 'unknown', 'Self-Serve Consumer Care', ?, ?, '[]', 'dr.chen', 'standard', ?, ?)""",
+        (pcode, order_row["region_code"], site_code, ts, ts),
     )
     conn.execute(
         """INSERT INTO consents (code, region_code, purpose, consent_version, language, status, granted_at, recorded_by)

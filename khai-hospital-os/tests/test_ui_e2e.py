@@ -100,6 +100,13 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#btn-run-sweep")
             page.wait_for_function("() => document.getElementById('toast').textContent.includes('Sweep complete')")
 
+            # 1b. Human-only proposal sign-off requires an auditable rationale.
+            prop = page.locator("#proposals-list .item-box").first
+            prop.locator("input[aria-label='Review rationale']").wait_for()
+            prop.locator("input[aria-label='Review rationale']").fill("Bedside review confirms the prompt; no autonomous action taken.")
+            prop.get_by_role("button", name="Accepted").click()
+            page.wait_for_function("() => document.getElementById('toast').textContent.includes('Proposal accepted')")
+
             # 2. Switch Region to CN and Language to zh-CN
             page.select_option("#region-select", "CN")
             page.wait_for_function("() => document.getElementById('region-summary-line').textContent.includes('China')")
@@ -263,6 +270,14 @@ class HospitalUIE2ETest(unittest.TestCase):
             page.click("#btn-retention-preview")
             page.wait_for_function("() => document.getElementById('toast').textContent.includes('Retention dry-run')")
 
+            # Versioned intended-use register and recorded human-review evidence.
+            page.wait_for_function("() => document.getElementById('intended-use-box').textContent.includes('Intended-use register')")
+            self.assertIn("Not intended:", page.inner_text("#intended-use-box"))
+            page.wait_for_function("() => document.getElementById('oversight-evidence-box').textContent.includes('Decisions recorded:')")
+            self.assertIn("not an independent clinical governance committee", page.inner_text("#oversight-evidence-box").lower())
+            page.click("#btn-gov-refresh")
+            page.wait_for_function("() => document.getElementById('toast').textContent.includes('Governance evidence refreshed')")
+
             # 8. Patient portal: consent-scoped medicines, results and human-reviewed requests
             portal = browser.new_page()
             portal.on("pageerror", lambda err: errors.append(f"portal pageerror: {err}"))
@@ -312,21 +327,29 @@ class HospitalUIE2ETest(unittest.TestCase):
             self.assertIn("human review", portal.inner_text("#portal-refill-result"))
 
             portal.fill("#portal-appt-date", (date.today() + timedelta(days=2)).isoformat())
+            portal.wait_for_selector("#portal-appt-suggestions .chip")
+            chosen_chip = portal.locator("#portal-appt-suggestions .chip").first
+            chosen_slot = chosen_chip.get_attribute("data-slot")
+            self.assertTrue(chosen_slot)
+            chosen_chip.click()
+            self.assertIn("selected", chosen_chip.get_attribute("class"))
             portal.fill("#portal-appt-reason", "Blood pressure review")
             portal.click("#portal-appointment-form button[type='submit']")
             portal.wait_for_selector("#portal-appt-result:not(.hidden)")
             self.assertIn("coordinator", portal.inner_text("#portal-appt-result"))
             self.assertIn("No appointment is booked", portal.inner_text("#portal-appt-result"))
 
-            # Patient must explicitly confirm the suggested slot (dialog accepted by handler).
-            portal.wait_for_selector("#portal-requests button:has-text('Confirm suggested slot')")
-            portal.click("#portal-requests button:has-text('Confirm suggested slot')")
+            # One-tap patient confirmation books exactly the offered slot (no modal).
+            portal.wait_for_selector("#portal-requests button[data-confirm-slot]")
+            confirm_btn = portal.locator("#portal-requests button[data-confirm-slot]").first
+            self.assertEqual(confirm_btn.get_attribute("data-confirm-slot"), chosen_slot)
+            confirm_btn.click()
             portal.wait_for_function(
                 "() => document.getElementById('portal-requests').textContent.includes('Confirmed by patient from suggested slot.')"
             )
             requests_text = portal.inner_text("#portal-requests")
             self.assertIn("Confirmed by patient from suggested slot.", requests_text)
-            self.assertNotIn("Confirm suggested slot", requests_text)
+            self.assertEqual(portal.locator("#portal-requests button[data-confirm-slot]").count(), 0)
 
             portal.fill("#pv-sys", "134")
             portal.fill("#pv-dia", "84")
@@ -337,6 +360,7 @@ class HospitalUIE2ETest(unittest.TestCase):
             portal.click("#portal-caregiver-form button[type='submit']")
             portal.wait_for_selector("#portal-cg-invite-result:not(.hidden)")
             self.assertIn("khai-cg-", portal.inner_text("#portal-cg-invite-result"))
+            portal.wait_for_function("() => document.querySelectorAll('#portal-caregivers-list .item-box').length >= 1")
             self.assertGreaterEqual(portal.locator("#portal-caregivers-list .item-box").count(), 1)
             self.assertIn("Missed-dose adherence", portal.inner_text("#portal-caregivers-list"))
 

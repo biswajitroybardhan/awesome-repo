@@ -63,7 +63,13 @@ from .sales import (
 from .config import load_config
 from .db import connect, init_db, now_iso
 from .early_warning import assess_patient, cohort_ews_summary, run_early_warning_agent
+from .governance import (
+    compute_governance_evidence,
+    normalize_proposal_decision,
+    record_proposal_decision,
+)
 from .i18n import get_i18n_bundle
+from .intended_use import get_intended_use_register
 from .interoperability import (
     build_fhir_everything,
     decode_hl7_bytes,
@@ -137,6 +143,17 @@ from .stakeholder_hub import (
     list_incentive_programs, list_profiles, update_engagement,
 )
 
+from .shadow import (
+    ShadowError,
+    SHADOW_ALLOWED_POST_PATHS,
+    SHADOW_ALLOWED_PREFIXES,
+    compute_shadow_evidence,
+    list_shadow_proposals,
+    open_readonly,
+    review_shadow_proposal,
+    run_shadow_sweep,
+    verify_shadow_audit_chain,
+)
 from .security import append_audit as _append_audit
 
 def audit(conn, actor: str, action: str, resource_type: str, resource_id: str = "", detail: dict[str, Any] | None = None, *, role: str = "", region_code: str = "") -> None:
@@ -174,7 +191,31 @@ from .patient_portal import (
     revoke_access,
     revoke_all_for_patient,
     submit_checkin,
+    suggest_appointment_slots,
     validate_session,
+)
+from .identity import (
+    SCOPE_DESCRIPTIONS,
+    SERVICE_SCOPES,
+    compute_identity_evidence,
+    deprovision_idp_user,
+    identity_audit_csv,
+    issue_service_identity,
+    list_service_identities,
+    provision_idp_user,
+    revoke_service_identity,
+    revoke_user_sessions,
+)
+from .tenancy import (
+    TenancyError,
+    assign_user_sites,
+    code_scope_clause,
+    compute_tenancy_evidence,
+    create_site,
+    patient_scope_clause,
+    selected_site,
+    site_kpi_rollup,
+    tenant_hierarchy,
 )
 from .security import (
     ROLES,
@@ -185,6 +226,7 @@ from .security import (
     hash_password,
     issue_jwt,
     require_roles,
+    require_staff_or_service,
     sha256_hex,
     verify_audit_chain,
     verify_password,
@@ -228,6 +270,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     else:
         ensure_default_subscription(init_conn, cfg["DEFAULT_REGION"])
         init_conn.commit()
+    from .tenancy import ensure_default_tenancy
+
+    ensure_default_tenancy(init_conn, cfg["DEFAULT_REGION"])
     init_conn.close()
 
     def active_region_code(conn) -> str:
@@ -238,7 +283,38 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     def _open_request_context():
         g.cfg = cfg
         g.crypto = crypto
-        g.db = connect(cfg["DB_PATH"])
+        # Shadow endpoints never open the clinical database read-write.
+        if cfg.get("SHADOW_MODE") and request.path.startswith("/api/shadow/"):
+            g.db = open_readonly(cfg["DB_PATH"])
+        else:
+            g.db = connect(cfg["DB_PATH"])
+
+    @app.before_request
+    def _shadow_mode_write_guard():
+        """N-05: when observe-only mode is active, refuse every mutating clinical write."""
+        if not cfg.get("SHADOW_MODE"):
+            return None
+        g.shadow_mode = True
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return None
+        path = request.path
+        allowed = path in SHADOW_ALLOWED_POST_PATHS or path.startswith(SHADOW_ALLOWED_PREFIXES)
+        if allowed:
+            return None
+        return (
+            jsonify(
+                {
+                    "error": "shadow_mode_read_only",
+                    "message": (
+                        "Observe-only shadow deployment: clinical writes, ingest, booking, "
+                        "ordering, dispensing, and decisions are disabled."
+                    ),
+                    "mode": "observe_only_sandbox",
+                    "clinical_actions": 0,
+                }
+            ),
+            403,
+        )
 
     @app.teardown_request
     def _close_request_context(_exc):
@@ -353,7 +429,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         return jsonify({"error": exc.code, "message": str(exc)}), exc.status
 
     def portal_error(exc: PortalError):
-        return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        return jsonify({"error": exc.code, "message": str(exc), **exc.extra}), exc.status
 
     def toolkit_error(exc: ToolkitError):
         return jsonify({"error": exc.code, "message": str(exc)}), exc.status
@@ -545,19 +621,40 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             "display_name": user["display_name"],
             "role": user["role"],
             "department": user["department"],
+            "token_version": int(user["token_version"] or 1),
         }
         token = issue_jwt(user_dict, cfg["JWT_SECRET"])
-        append_audit(
-            g.db,
-            actor=user["username"],
-            role=user["role"],
-            action="staff_login",
-            resource_type="session",
-            resource_id=user["username"],
-            region_code=active_region_code(g.db),
-            detail={"department": user["department"]},
-        )
-        g.db.commit()
+        if cfg.get("SHADOW_MODE"):
+            # Keep the clinical DB byte-for-byte untouched in observe-only mode;
+            # authentication evidence goes to the isolated shadow audit chain.
+            from .shadow import append_shadow_audit, connect_shadow_db
+
+            sconn = connect_shadow_db(cfg["SHADOW_DB_PATH"])
+            try:
+                append_shadow_audit(
+                    sconn,
+                    actor=user["username"],
+                    role=user["role"],
+                    action="staff_login",
+                    resource_type="session",
+                    resource_id=user["username"],
+                    detail={"department": user["department"], "shadow_mode": True},
+                )
+                sconn.commit()
+            finally:
+                sconn.close()
+        else:
+            append_audit(
+                g.db,
+                actor=user["username"],
+                role=user["role"],
+                action="staff_login",
+                resource_type="session",
+                resource_id=user["username"],
+                region_code=active_region_code(g.db),
+                detail={"department": user["department"]},
+            )
+            g.db.commit()
         return jsonify({"token": token, "user": user_dict})
 
     # ── Bedside Toolkit & Clinical Learning (staff) ───────────────────────────
@@ -800,6 +897,22 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             return portal_error(exc)
         g.db.commit()
         return jsonify(result), 201
+
+    @app.get("/api/portal/appointments/suggestions")
+    @require_portal_session
+    def portal_appointment_suggestions():
+        try:
+            ok, reason = check_patient_feature_entitlement(g.db, g.portal["code"], "patient_engagement")
+            if not ok:
+                raise PortalError(reason, status=402, code="entitlement_required")
+            return jsonify(suggest_appointment_slots(
+                g.db,
+                code=g.portal["code"],
+                requested_for=request.args.get("requested_for") or "",
+                window=request.args.get("window") or "any",
+            ))
+        except PortalError as exc:
+            return portal_error(exc)
 
     @app.post("/api/portal/appointments")
     @require_portal_session
@@ -1309,6 +1422,25 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                department = excluded.department, password_hash = excluded.password_hash, active = 1""",
             (uname, dname, role, dept, hash_password(pw), now_iso()),
         )
+        if body.get("site_codes"):
+            try:
+                scope_res = assign_user_sites(
+                    g.db, username=uname, site_codes=body["site_codes"],
+                    actor=g.user["username"], role=g.user["role"],
+                )
+                assigned_sites = scope_res["site_codes"]
+            except TenancyError as exc:
+                g.db.rollback()
+                return exc.to_response()
+        else:
+            assigned_sites = sorted(
+                r["site_code"] for r in g.db.execute("SELECT site_code FROM tenant_sites WHERE active = 1").fetchall()
+            )
+            for site_code in assigned_sites:
+                g.db.execute(
+                    "INSERT OR IGNORE INTO user_site_scopes (username, site_code, created_at) VALUES (?, ?, ?)",
+                    (uname, site_code, now_iso()),
+                )
         append_audit(
             g.db,
             actor=g.user["username"],
@@ -1317,10 +1449,133 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             resource_type="user",
             resource_id=uname,
             region_code=active_region_code(g.db),
-            detail={"assigned_role": role, "department": dept},
+            detail={"assigned_role": role, "department": dept, "site_codes": assigned_sites},
         )
         g.db.commit()
-        return jsonify({"ok": True, "username": uname, "role": role}), 201
+        return jsonify({"ok": True, "username": uname, "role": role, "site_codes": assigned_sites}), 201
+
+    # ── Enterprise Identity / IGA hooks & scoped service identities (G-15/G-17) ─
+
+    @app.get("/api/admin/identity/evidence")
+    @require_roles("admin")
+    def identity_evidence():
+        return jsonify(compute_identity_evidence(cfg, g.db))
+
+    @app.get("/api/admin/identity/audit.csv")
+    @require_roles("admin")
+    def identity_audit_export():
+        body = identity_audit_csv(g.db)
+        return Response(body, mimetype="text/csv; charset=utf-8", headers={
+            "Content-Disposition": "attachment; filename=khai_identity_audit.csv"
+        })
+
+    @app.get("/api/admin/identity/service-identities")
+    @require_roles("admin")
+    def get_service_identities():
+        return jsonify({
+            "service_identities": list_service_identities(g.db),
+            "allowed_scopes": sorted(SERVICE_SCOPES),
+            "scope_descriptions": SCOPE_DESCRIPTIONS,
+        })
+
+    @app.post("/api/admin/identity/service-identities")
+    @require_roles("admin")
+    def create_service_identity():
+        body = request.get_json(silent=True) or {}
+        try:
+            issued = issue_service_identity(
+                g.db,
+                name=body.get("name") or "",
+                scopes=body.get("scopes") or [],
+                ttl_minutes=body.get("ttl_minutes", cfg["SERVICE_IDENTITY_TTL_MINUTES"]),
+                created_by=g.user["username"],
+                actor_role=g.user["role"],
+                region_code=active_region_code(g.db),
+                max_ttl_minutes=cfg["SERVICE_IDENTITY_TTL_MINUTES"],
+                site_codes=body.get("site_codes") or [],
+            )
+        except (ValueError, TenancyError) as exc:
+            status = exc.status if isinstance(exc, TenancyError) else 400
+            return jsonify({"error": "invalid_service_identity", "message": str(exc)}), status
+        return jsonify(issued), 201
+
+    @app.post("/api/admin/identity/service-identities/<int:identity_id>/revoke")
+    @require_roles("admin")
+    def revoke_service_token(identity_id: int):
+        body = request.get_json(silent=True) or {}
+        ok = revoke_service_identity(
+            g.db,
+            identity_id=identity_id,
+            actor=g.user["username"],
+            actor_role=g.user["role"],
+            region_code=active_region_code(g.db),
+            reason=str(body.get("reason") or ""),
+        )
+        if not ok:
+            return jsonify({"error": "not_found", "message": "Service identity not found"}), 404
+        return jsonify({"ok": True, "id": identity_id, "active": False})
+
+    @app.post("/api/admin/identity/provision")
+    @require_roles("admin")
+    def idp_provision():
+        body = request.get_json(silent=True) or {}
+        try:
+            res = provision_idp_user(
+                g.db,
+                external_id=str(body.get("external_id") or ""),
+                username=str(body.get("username") or ""),
+                display_name=str(body.get("display_name") or ""),
+                role=body.get("role"),
+                department=str(body.get("department") or "General Medicine"),
+                groups=body.get("groups") or [],
+                group_role_map=cfg.get("IDP_GROUP_ROLE_MAP") or {},
+                actor=g.user["username"],
+                actor_role=g.user["role"],
+                region_code=active_region_code(g.db),
+                secret=cfg["JWT_SECRET"],
+                provider=str(body.get("identity_provider") or cfg.get("SSO_PROVIDER") or "oidc").strip().lower(),
+                group_site_map=cfg.get("IDP_GROUP_SITE_MAP") or {},
+            )
+        except (ValueError, TenancyError) as exc:
+            status = exc.status if isinstance(exc, TenancyError) else 400
+            return jsonify({"error": "invalid_provisioning", "message": str(exc)}), status
+        return jsonify({"ok": True, **res}), 201
+
+    @app.post("/api/admin/identity/deprovision")
+    @require_roles("admin")
+    def idp_deprovision():
+        body = request.get_json(silent=True) or {}
+        try:
+            res = deprovision_idp_user(
+                g.db,
+                username=str(body.get("username") or ""),
+                actor=g.user["username"],
+                actor_role=g.user["role"],
+                region_code=active_region_code(g.db),
+                reason=str(body.get("reason") or ""),
+            )
+        except ValueError as exc:
+            return jsonify({"error": "invalid_deprovisioning", "message": str(exc)}), 400
+        return jsonify(res)
+
+    @app.post("/api/admin/identity/revoke-sessions")
+    @require_roles("admin")
+    def admin_revoke_sessions():
+        body = request.get_json(silent=True) or {}
+        try:
+            res = revoke_user_sessions(
+                g.db,
+                username=str(body.get("username") or ""),
+                actor=g.user["username"],
+                actor_role=g.user["role"],
+                region_code=active_region_code(g.db),
+                reason=str(body.get("reason") or ""),
+                all_users=bool(body.get("all_users")),
+            )
+        except ValueError as exc:
+            return jsonify({"error": "invalid_revocation", "message": str(exc)}), 400
+        # An admin revoking all sessions also invalidates their own current JWT.
+        return jsonify(res)
 
     @app.post("/api/site/region")
     @require_roles("admin", "coordinator")
@@ -1347,39 +1602,116 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         g.db.commit()
         return jsonify({"ok": True, "active_region": reg})
 
+    # ── G-16 Multi-site tenancy: hierarchy, site scopes, PHI-free rollup ───────
+
+    @app.get("/api/admin/tenancy/hierarchy")
+    @require_roles("admin", "coordinator")
+    def tenancy_hierarchy_view():
+        return jsonify(tenant_hierarchy(g.db))
+
+    @app.post("/api/admin/tenancy/sites")
+    @require_roles("admin")
+    def tenancy_create_site():
+        body = request.get_json(silent=True) or {}
+        try:
+            site = create_site(
+                g.db,
+                site_code=str(body.get("site_code") or ""),
+                org_code=str(body.get("org_code") or "CHAIN-DEFAULT"),
+                name=str(body.get("name") or ""),
+                region_code=str(body.get("region_code") or cfg["DEFAULT_REGION"]),
+                actor=g.user["username"],
+                role=g.user["role"],
+            )
+        except TenancyError as exc:
+            return exc.to_response()
+        return jsonify({"ok": True, "site": site}), 201
+
+    @app.post("/api/admin/tenancy/scope")
+    @require_roles("admin")
+    def tenancy_assign_scope():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = assign_user_sites(
+                g.db,
+                username=str(body.get("username") or ""),
+                site_codes=list(body.get("site_codes") or []),
+                actor=g.user["username"],
+                role=g.user["role"],
+            )
+        except TenancyError as exc:
+            return exc.to_response()
+        return jsonify({"ok": True, **result})
+
+    @app.get("/api/admin/tenancy/rollup")
+    @require_roles("admin", "coordinator")
+    def tenancy_rollup():
+        try:
+            target = selected_site(g.db, g.actor_sites, request.headers.get("X-Site-Code", "") or request.args.get("site_code", ""))
+        except TenancyError as exc:
+            return exc.to_response()
+        report = site_kpi_rollup(g.db, [target] if target else g.actor_sites)
+        append_audit(
+            g.db,
+            actor=g.user["username"],
+            role=g.user["role"],
+            action="chain_rollup_viewed",
+            resource_type="tenancy_rollup",
+            resource_id=target or "SCOPED_SITES",
+            region_code=active_region_code(g.db),
+            detail={"sites_visible": report["chain_totals"]["sites_visible"], "phi_free": True},
+        )
+        g.db.commit()
+        return jsonify(report)
+
+    @app.get("/api/admin/tenancy/evidence")
+    @require_roles("admin", "coordinator")
+    def tenancy_evidence():
+        return jsonify(compute_tenancy_evidence(g.db))
+
     # ── Command Center & Multi-Agent Orchestrator ─────────────────────────────
 
     @app.get("/api/dashboard")
     @require_roles()
     def dashboard():
-        metrics_data = compute_ops_qc_metrics(g.db)
+        from .tenancy import site_in_clause
+
+        site_scope = site_in_clause(g.actor_sites, selected=g.selected_site)
+        code_sql, code_params = code_scope_clause(g.actor_sites, selected=g.selected_site)
+        metrics_data = compute_ops_qc_metrics(g.db, site_scope=site_scope)
         tasks = [
             dict(r)
             for r in g.db.execute(
-                """SELECT * FROM review_tasks
+                f"""SELECT * FROM review_tasks WHERE {code_sql}
                    ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END,
                             CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
                             sla_due_at ASC
-                   LIMIT 50"""
+                   LIMIT 50""",
+                code_params,
             ).fetchall()
         ]
         proposals = [
             dict(r)
             for r in g.db.execute(
-                "SELECT * FROM agent_proposals ORDER BY CASE decision WHEN 'pending' THEN 0 ELSE 1 END, id DESC LIMIT 30"
+                f"SELECT * FROM agent_proposals WHERE {code_sql} ORDER BY CASE decision WHEN 'pending' THEN 0 ELSE 1 END, id DESC LIMIT 30",
+                code_params,
             ).fetchall()
         ]
         hl7_recent = [
             dict(r)
             for r in g.db.execute(
-                "SELECT id, message_control_id, message_type, sending_app, code, status, summary, received_at FROM hl7_inbox ORDER BY id DESC LIMIT 15"
+                f"SELECT id, message_control_id, message_type, sending_app, code, status, summary, received_at "
+                f"FROM hl7_inbox WHERE {code_sql} ORDER BY id DESC LIMIT 15",
+                code_params,
             ).fetchall()
         ]
         return jsonify(
             {
                 "active_region": get_region(active_region_code(g.db)),
+                "selected_site": g.selected_site,
+                "actor_sites": g.actor_sites,
                 "metrics": metrics_data,
-                "capacity": compute_capacity_metrics(g.db),
+                "capacity": compute_capacity_metrics(g.db, site_code=g.selected_site),
                 "ews": {
                     "high_risk_patients": metrics_data["news2_high_risk_patients"],
                     "medium_or_higher_patients": metrics_data["news2_medium_or_higher_patients"],
@@ -1394,41 +1726,63 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         )
 
     @app.post("/api/agents/sweep")
-    @require_roles("admin", "coordinator", "clinician")
+    @require_staff_or_service("agents:run", "admin", "coordinator", "clinician")
     def trigger_sweep():
         reg = active_region_code(g.db)
-        summary = run_hospital_wide_sweep(g.db, g.crypto, actor=g.user["username"], role=g.user["role"], region_code=reg)
+        sweep_sites = [g.selected_site] if g.selected_site else g.actor_sites
+        # Service identities can only draft proposals/tasks; they never sign or decide.
+        summary = run_hospital_wide_sweep(
+            g.db, g.crypto, actor=g.actor, role=g.actor_role, region_code=reg, site_codes=sweep_sites
+        )
         g.db.commit()
-        return jsonify({"ok": True, "sweep": summary})
+        return jsonify(
+            {
+                "ok": True,
+                "sweep": summary,
+                "actor": g.actor,
+                "actor_role": g.actor_role,
+                "site_scope": sweep_sites,
+            }
+        )
 
     @app.post("/api/proposals/<proposal_uid>/decision")
     @require_roles("clinician", "radiologist_mdt", "admin")
     def decide_proposal(proposal_uid: str):
         body = request.get_json(silent=True) or {}
-        decision = (body.get("decision") or "").strip().lower()
-        note = (body.get("note") or "").strip()
-        if decision not in ("accepted", "edited", "rejected"):
-            return jsonify({"error": "invalid_decision", "message": "decision must be accepted, edited, or rejected"}), 400
+        try:
+            decision = normalize_proposal_decision(
+                body, role=g.user["role"], username=g.user["username"]
+            )
+        except ValueError as exc:
+            return jsonify({"error": "invalid_decision", "message": str(exc)}), 400
         row = g.db.execute("SELECT * FROM agent_proposals WHERE proposal_uid = ?", (proposal_uid,)).fetchone()
         if not row:
             return jsonify({"error": "not_found", "message": "Proposal not found"}), 404
-        ts = now_iso()
-        g.db.execute(
-            "UPDATE agent_proposals SET decision = ?, decision_note = ?, decided_by = ?, decided_at = ? WHERE proposal_uid = ?",
-            (decision, note, g.user["username"], ts, proposal_uid),
-        )
-        append_audit(
+        try:
+            from .tenancy import assert_code_in_scope
+
+            assert_code_in_scope(g.db, row["code"], g.actor_sites, selected=g.selected_site)
+        except TenancyError as exc:
+            return exc.to_response()
+        if row["decision"] != "pending":
+            return jsonify({"error": "already_decided", "message": "Proposal already has a recorded human decision"}), 409
+        review = record_proposal_decision(
             g.db,
+            proposal_row=dict(row),
+            decision=decision,
             actor=g.user["username"],
             role=g.user["role"],
-            action=f"proposal_{decision}",
-            resource_type="agent_proposal",
-            resource_id=proposal_uid,
             region_code=active_region_code(g.db),
-            detail={"code": row["code"], "note": note},
         )
         g.db.commit()
-        return jsonify({"ok": True, "proposal_uid": proposal_uid, "decision": decision})
+        return jsonify(
+            {
+                "ok": True,
+                "proposal_uid": proposal_uid,
+                "decision": decision["decision"],
+                "review": review,
+            }
+        )
 
     @app.post("/api/tasks/<task_uid>/resolve")
     @require_roles()
@@ -1438,6 +1792,12 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         row = g.db.execute("SELECT * FROM review_tasks WHERE task_uid = ?", (task_uid,)).fetchone()
         if not row:
             return jsonify({"error": "not_found", "message": "Task not found"}), 404
+        try:
+            from .tenancy import assert_code_in_scope
+
+            assert_code_in_scope(g.db, row["code"], g.actor_sites, selected=g.selected_site)
+        except TenancyError as exc:
+            return exc.to_response()
         if g.user["role"] not in ("admin", "coordinator", row["owner_role"]):
             return jsonify({"error": "forbidden", "message": f"Task owned by {row['owner_role']}"}), 403
         ts = now_iso()
@@ -1463,14 +1823,16 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.get("/api/patients")
     @require_roles()
     def list_patients():
+        site_sql, site_params = patient_scope_clause(g.db, g.actor_sites, selected=g.selected_site)
         rows = g.db.execute(
-            """SELECT p.*,
+            f"""SELECT p.*,
                       (SELECT COUNT(*) FROM review_tasks t WHERE t.code = p.code AND t.status = 'open') AS open_tasks,
                       (SELECT COUNT(*) FROM med_discrepancies d WHERE d.code = p.code AND d.status = 'open') AS open_discrepancies,
                       (SELECT COUNT(*) FROM day_records dr WHERE dr.code = p.code) AS logged_days
-               FROM patients p ORDER BY p.code ASC"""
+               FROM patients p WHERE {site_sql} ORDER BY p.code ASC""",
+            site_params,
         ).fetchall()
-        return jsonify({"patients": [dict(r) for r in rows]})
+        return jsonify({"patients": [dict(r) for r in rows], "selected_site": g.selected_site})
 
     @app.post("/api/patients")
     @require_roles("admin", "coordinator", "clinician")
@@ -1490,15 +1852,30 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         reg = (body.get("region_code") or active_region_code(g.db)).strip().upper()
         risk = (body.get("risk_tier") or "standard").strip()
         conds = body.get("conditions") or []
+        from .tenancy import default_write_site
+
+        requested_site = (body.get("site_code") or "").strip().upper() or g.selected_site
+        try:
+            selected_site(g.db, g.actor_sites, requested_site)
+        except TenancyError as exc:
+            return exc.to_response()
+        site_code = default_write_site(g.db, g.actor_sites, requested_site)
+        if not site_code:
+            return jsonify({"error": "site_forbidden", "message": "No site scope assigned"}), 403
         ts = now_iso()
         g.db.execute(
-            """INSERT INTO patients (code, age_band, sex, ward_or_clinic, region_code, conditions_json, assigned_clinician, risk_tier, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO patients (code, age_band, sex, ward_or_clinic, region_code, site_code, conditions_json, assigned_clinician, risk_tier, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(code) DO UPDATE SET
                age_band = excluded.age_band, sex = excluded.sex, ward_or_clinic = excluded.ward_or_clinic,
-               region_code = excluded.region_code, conditions_json = excluded.conditions_json,
+               region_code = excluded.region_code, site_code = excluded.site_code,
+               conditions_json = excluded.conditions_json,
                risk_tier = excluded.risk_tier, updated_at = excluded.updated_at""",
-            (code, age_band, sex, ward, reg, json.dumps(conds), "dr.chen", risk, ts, ts),
+            (code, age_band, sex, ward, reg, site_code, json.dumps(conds), "dr.chen", risk, ts, ts),
+        )
+        g.db.execute(
+            "INSERT OR IGNORE INTO tenant_site_wards (site_code, ward, created_at) VALUES (?, ?, ?)",
+            (site_code, ward, ts),
         )
         g.db.execute(
             "INSERT INTO consents (code, region_code, purpose, consent_version, language, status, granted_at, recorded_by) VALUES (?, ?, 'hospital_care_and_sync', '2.0', 'en', 'active', ?, ?)",
@@ -1512,7 +1889,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             resource_type="patient",
             resource_id=code,
             region_code=reg,
-            detail={"ward_or_clinic": ward, "risk_tier": risk},
+            detail={"ward_or_clinic": ward, "risk_tier": risk, "site_code": site_code},
         )
         g.db.commit()
         return jsonify({"ok": True, "code": code}), 201
@@ -2789,6 +3166,87 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles()
     def verify_audit():
         return jsonify(verify_audit_chain(g.db))
+
+    # ── Clinical Governance: Intended Use & Oversight Evidence ────────────────
+
+    @app.get("/api/governance/intended-use")
+    @require_roles()
+    def governance_intended_use():
+        return jsonify(get_intended_use_register())
+
+    @app.get("/api/governance/oversight-evidence")
+    @require_roles("admin", "coordinator", "clinician")
+    def governance_oversight_evidence():
+        return jsonify(compute_governance_evidence(g.db))
+
+    # ── N-05 Shadow mode / observe-only sandbox ───────────────────────────────
+
+    @app.get("/api/shadow/status")
+    @require_roles("admin", "coordinator", "clinician")
+    def shadow_status():
+        evidence = compute_shadow_evidence(cfg["SHADOW_DB_PATH"], cfg)
+        evidence["allowed_post_paths"] = sorted(SHADOW_ALLOWED_POST_PATHS)
+        evidence["allowed_prefixes"] = list(SHADOW_ALLOWED_PREFIXES)
+        return jsonify(evidence)
+
+    @app.post("/api/shadow/sweep")
+    @require_roles("admin", "coordinator")
+    def shadow_sweep():
+        try:
+            result = run_shadow_sweep(
+                source_db_path=cfg["DB_PATH"],
+                shadow_db_path=cfg["SHADOW_DB_PATH"],
+                actor=g.user["username"],
+                role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except ShadowError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        return jsonify({"ok": True, "shadow": result})
+
+    @app.get("/api/shadow/proposals")
+    @require_roles("admin", "coordinator", "clinician")
+    def shadow_proposals():
+        status = (request.args.get("status") or "").strip()
+        try:
+            limit = int(request.args.get("limit", "100"))
+        except ValueError:
+            limit = 100
+        return jsonify(
+            {
+                "proposals": list_shadow_proposals(cfg["SHADOW_DB_PATH"], limit=limit, status=status),
+                "mode": "observe_only_sandbox",
+                "clinical_actions": 0,
+            }
+        )
+
+    @app.post("/api/shadow/proposals/<proposal_uid>/review")
+    @require_roles("admin", "coordinator", "clinician")
+    def shadow_proposal_review(proposal_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = review_shadow_proposal(
+                cfg["SHADOW_DB_PATH"],
+                proposal_uid,
+                decision=(body.get("decision") or "").strip(),
+                rationale=body.get("rationale") or "",
+                reviewer_role=g.user["role"],
+                actor=g.user["username"],
+            )
+        except ShadowError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        return jsonify(result)
+
+    @app.get("/api/shadow/audit/verify")
+    @require_roles("admin", "coordinator", "clinician")
+    def shadow_audit_verify():
+        from .shadow import connect_shadow_db
+
+        conn = connect_shadow_db(cfg["SHADOW_DB_PATH"])
+        try:
+            return jsonify(verify_shadow_audit_chain(conn))
+        finally:
+            conn.close()
 
     # ── Sustainability, Retention & Offline-Sync Health ───────────────────────
 

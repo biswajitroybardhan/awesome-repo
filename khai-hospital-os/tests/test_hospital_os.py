@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import argparse
 import hashlib
 import io
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import json
 import os
 import tempfile
@@ -19,9 +19,10 @@ from cryptography.fernet import Fernet
 
 from khai_hospital import abdm, create_app
 from khai_hospital.billing import sign_webhook_payload
-from khai_hospital.cli import cmd_restore_db
+from khai_hospital.cli import cmd_dr_readiness, cmd_drill_restore, cmd_restore_db
 from khai_hospital.config import load_config
 from khai_hospital.db import connect, init_db
+from khai_hospital.dr_readiness import evaluate_dr_readiness
 from khai_hospital.i18n import EXTRA_STRINGS
 from khai_hospital.i18n_native_extra import NATIVE_EXTRA
 from khai_hospital.seed import DEFAULT_STAFF_PASSWORD, DEMO_SYNC_TOKEN
@@ -249,8 +250,16 @@ class HospitalOSTestCase(unittest.TestCase):
             gap_ids,
             {"sso_scim", "site_tenancy", "third_party_assurance", "ha_dr", "terminology_conformance"},
         )
-        self.assertTrue(all(g["status"] == "not_yet_evidenced" for g in ready["evidence_gaps"]))
-        self.assertEqual(ready["evidence_summary"], {"evidenced": 0, "not_yet_evidenced": 5})
+        # G-16 in-app multi-site baseline is evidenced with explicit isolation caveats;
+        # the remaining roadmap gaps stay not_yet_evidenced.
+        self.assertEqual(ready["evidence_summary"], {"evidenced": 1, "not_yet_evidenced": 4})
+        tenancy_gap = next(g for g in ready["evidence_gaps"] if g["id"] == "site_tenancy")
+        self.assertEqual(tenancy_gap["status"], "evidenced")
+        self.assertIn("not cryptographic tenant isolation", tenancy_gap["detail"])
+        self.assertTrue(all(
+            g["status"] == "not_yet_evidenced"
+            for g in ready["evidence_gaps"] if g["id"] != "site_tenancy"
+        ))
 
         check_ids = {c["id"] for c in ready["readiness_checks"]}
         self.assertIn("security_contact", check_ids)
@@ -2455,6 +2464,154 @@ class SecurityReadinessN02Tests(unittest.TestCase):
         self.assertTrue(sec2["ok"])
 
 
+class ClinicalGovernanceTests(unittest.TestCase):
+    """G-01/G-02/G-03 in-product intended-use and auditable human-review evidence."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.app = create_app(
+            {
+                "DATA_DIR": self.tmpdir.name,
+                "DB_PATH": os.path.join(self.tmpdir.name, "test_hospital.db"),
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": True,
+            }
+        )
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str) -> str:
+        res = self.client.post(
+            "/api/auth/login",
+            json={"username": username, "password": DEFAULT_STAFF_PASSWORD},
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    def _auth(self, token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_intended_use_register_is_versioned_and_rbac_protected(self):
+        self.assertEqual(self.client.get("/api/governance/intended-use").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        r = self.client.get("/api/governance/intended-use", headers=clin)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        reg = r.get_json()
+        self.assertTrue(reg["version"])
+        self.assertEqual(reg["status"], "draft_for_clinical_governance_review")
+        self.assertIn("not regulatory clearance, certification", reg["notice"].lower())
+        self.assertGreaterEqual(len(reg["functions"]), 5)
+        for fn in reg["functions"]:
+            for key in ("function_id", "intended_use", "not_intended_for", "human_oversight"):
+                self.assertTrue(fn.get(key), f"missing {key} on {fn.get('function_id')}")
+        engagement = next(f for f in reg["functions"] if f["function_id"] == "patient_engagement")
+        self.assertIn("autonomous diagnosis", engagement["not_intended_for"].lower())
+        self.assertIn("appointment booking", engagement["not_intended_for"].lower())
+
+        self.assertEqual(self.client.get("/api/governance/oversight-evidence").status_code, 401)
+        self.assertEqual(self.client.get("/api/governance/oversight-evidence", headers=clin).status_code, 200)
+        coord = self._auth(self._login("coord.lin"))
+        self.assertEqual(self.client.get("/api/governance/oversight-evidence", headers=coord).status_code, 200)
+
+    def test_proposal_decision_requires_rationale_and_records_oversight(self):
+        admin = self._auth(self._login("admin"))
+        sweep = self.client.post("/api/agents/sweep", headers=admin)
+        self.assertEqual(sweep.status_code, 200, sweep.get_data(as_text=True))
+        dash = self.client.get("/api/dashboard", headers=admin).get_json()
+        pending = [p for p in dash["proposals"] if p["decision"] == "pending"]
+        self.assertGreaterEqual(len(pending), 1)
+        uid = pending[0]["proposal_uid"]
+
+        bad = self.client.post(
+            f"/api/proposals/{uid}/decision",
+            headers=admin,
+            json={"decision": "accepted", "note": "   "},
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("rationale", bad.get_json()["message"].lower())
+
+        r = self.client.post(
+            f"/api/proposals/{uid}/decision",
+            headers=admin,
+            json={
+                "decision": "accepted",
+                "rationale": "Reviewed vitals and repeat measurement; clinical assessment agrees with prompt.",
+                "review_basis": "Bedside repeat BP + local escalation SOP",
+                "reviewer_qualification": "licensed_clinician_or_clinical_officer",
+            },
+        )
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        review = r.get_json()["review"]
+        self.assertEqual(review["decision"], "accepted")
+        self.assertTrue(review["rationale"])
+        self.assertEqual(review["review_basis"], "Bedside repeat BP + local escalation SOP")
+        self.assertEqual(review["reviewer_qualification"], "licensed_clinician_or_clinical_officer")
+
+        again = self.client.post(
+            f"/api/proposals/{uid}/decision",
+            headers=admin,
+            json={"decision": "rejected", "rationale": "Attempted silent overwrite"},
+        )
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(again.get_json()["error"], "already_decided")
+
+        verify = self.client.get("/api/audit/verify", headers=admin).get_json()
+        self.assertTrue(verify["valid"])
+        audit = self.client.get("/api/audit", headers=admin).get_json()["audit"]
+        entry = next((a for a in audit if a["action"] == "proposal_accepted" and a["resource_id"] == uid), None)
+        self.assertIsNotNone(entry)
+        detail = json.loads(entry["detail_json"])
+        self.assertEqual(detail.get("review_basis"), "Bedside repeat BP + local escalation SOP")
+        self.assertEqual(detail.get("override_reason"), "")
+        self.assertTrue(detail.get("rationale"))
+
+        evidence = self.client.get("/api/governance/oversight-evidence", headers=admin).get_json()
+        o = evidence["oversight"]
+        self.assertEqual(o["decisions_recorded"], 1)
+        self.assertEqual(o["decisions_with_rationale"], 1)
+        self.assertEqual(o["decisions_with_review_basis"], 1)
+        self.assertEqual(o["decisions_with_reviewer_qualification"], 1)
+        self.assertIn("not an independent clinical governance committee", evidence["limits"].lower())
+
+    def test_override_reason_recorded_and_aggregate_evidence_phi_free(self):
+        clin = self._auth(self._login("dr.chen"))
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=clin).status_code, 200)
+        pending = [p for p in self.client.get("/api/dashboard", headers=clin).get_json()["proposals"] if p["decision"] == "pending"]
+        self.assertGreaterEqual(len(pending), 1)
+        r = self.client.post(
+            f"/api/proposals/{pending[0]['proposal_uid']}/decision",
+            headers=clin,
+            json={"decision": "rejected", "note": "Repeat BP normal; no urgency signal after bedside review."},
+        )
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(
+            r.get_json()["review"]["override_reason"],
+            "Repeat BP normal; no urgency signal after bedside review.",
+        )
+        evidence = self.client.get("/api/governance/oversight-evidence", headers=clin).get_json()
+        self.assertEqual(evidence["oversight"]["overrides_recorded"], 1)
+        self.assertEqual(evidence["oversight"]["overrides_with_reason"], 1)
+        self.assertEqual(evidence["oversight"]["distinct_decided_by"], 1)
+        self.assertNotIn("SGP01", json.dumps(evidence))
+
+    def test_readiness_includes_clinical_governance_without_secrets(self):
+        admin = self._auth(self._login("admin"))
+        ready = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        gov = ready["clinical_governance"]
+        self.assertTrue(gov["intended_use_version"])
+        self.assertEqual(gov["intended_use_status"], "draft_for_clinical_governance_review")
+        self.assertIn("oversight", gov)
+        self.assertIn("not an independent", gov["limits"].lower())
+        body = json.dumps(ready)
+        self.assertNotIn("JWT_SECRET", body)
+        self.assertNotIn("DATA_KEY", body)
+
+
 class RestoreDbCliTest(unittest.TestCase):
     """restore-db must be staged, verified, auditable, and refuse accidental overwrites."""
 
@@ -2526,6 +2683,930 @@ class RestoreDbCliTest(unittest.TestCase):
     def test_restore_refuses_source_equal_to_target(self):
         with patch.dict(os.environ, self.env, clear=False):
             self.assertEqual(cmd_restore_db(self._args(self.backup, force=True)), 1)
+
+
+class DrRestoreEvidenceTests(unittest.TestCase):
+    """G-20: RPO/RTO targets and a staged, verified restore-drill report."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.backup = os.path.join(self.tmpdir.name, "backup.db")
+        self.report = os.path.join(self.tmpdir.name, "dr_drill_report.json")
+        self.drill_db = os.path.join(self.tmpdir.name, "dr_drill_restore.db")
+        self.env = {
+            "KHAI_DATA_DIR": self.tmpdir.name,
+            "KHAI_DB_PATH": os.path.join(self.tmpdir.name, "live.db"),
+            "KHAI_DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "KHAI_JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "KHAI_PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "KHAI_DR_RPO_MINUTES": "60",
+            "KHAI_DR_RTO_MINUTES": "30",
+            "KHAI_DR_DRILL_REPORT_PATH": self.report,
+        }
+        conn = connect(self.backup)
+        init_db(conn)
+        append_audit(
+            conn,
+            actor="test",
+            role="admin",
+            action="dr_fixture",
+            resource_type="test",
+            resource_id="backup",
+            region_code="SG",
+        )
+        conn.commit()
+        conn.close()
+        self.backup_sha = hashlib.sha256(Path(self.backup).read_bytes()).hexdigest()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _drill_args(self, source: str | None = None, target: str | None = None, report: str | None = None):
+        return argparse.Namespace(
+            source=source or self.backup,
+            target=target or self.drill_db,
+            report=report or self.report,
+            backup_created_at=None,
+        )
+
+    def test_drill_restore_is_verified_auditable_and_readiness_reflects_it(self):
+        with patch.dict(os.environ, self.env, clear=False):
+            # Before a drill: honest "not_yet_evidenced" posture with explicit checks.
+            initial = load_config()
+            pre = evaluate_dr_readiness(initial)
+            self.assertEqual(pre["evidence_gap"]["status"], "not_yet_evidenced")
+            self.assertTrue(pre["targets"]["configured"])
+            self.assertEqual({c["id"] for c in pre["checks"]}, {
+                "dr_targets_configured", "dr_restore_drill_recorded", "dr_rpo_met", "dr_rto_met"
+            })
+            self.assertEqual(cmd_dr_readiness(argparse.Namespace(report=None)), 2)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cmd_drill_restore(self._drill_args())
+            self.assertEqual(rc, 0, buf.getvalue())
+            report = json.loads(Path(self.report).read_text(encoding="utf-8"))
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["kind"], "khai_restore_drill_report_v1")
+            self.assertEqual(report["integrity_check"], "ok")
+            self.assertTrue(report["audit_chain_valid"])
+            self.assertEqual(report["source_backup_sha256"], self.backup_sha)
+            self.assertEqual(report["target_db_name"], Path(self.drill_db).name)
+            self.assertIn("Not HA/failover/replication", report["limits"])
+
+            # Source backup is untouched; drill DB carries a hash-chained drill audit entry.
+            self.assertEqual(hashlib.sha256(Path(self.backup).read_bytes()).hexdigest(), self.backup_sha)
+            conn = connect(self.drill_db)
+            try:
+                actions = [r[0] for r in conn.execute("SELECT action FROM audit_log ORDER BY id")]
+                self.assertIn("dr_fixture", actions)
+                self.assertIn("dr_restore_drill_completed", actions)
+                self.assertTrue(verify_audit_chain(conn)["valid"])
+            finally:
+                conn.close()
+
+            post = evaluate_dr_readiness(load_config())
+            self.assertEqual(post["evidence_gap"]["status"], "evidenced")
+            self.assertTrue(all(c["ok"] for c in post["checks"]))
+            self.assertEqual(post["latest_drill"]["source_backup_sha256"], self.backup_sha)
+            self.assertEqual(cmd_dr_readiness(argparse.Namespace(report=None)), 0)
+
+    def test_drill_restore_rejects_invalid_sources_and_unsafe_target(self):
+        bad = os.path.join(self.tmpdir.name, "garbage.db")
+        Path(bad).write_bytes(b"not a sqlite database")
+        with patch.dict(os.environ, self.env, clear=False):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(cmd_drill_restore(self._drill_args(source=bad)), 1)
+                self.assertEqual(cmd_drill_restore(self._drill_args(target=self.backup)), 1)
+                self.assertEqual(cmd_drill_restore(self._drill_args(source=os.path.join(self.tmpdir.name, "missing.db"))), 1)
+        self.assertFalse(Path(self.report).exists())
+
+    def test_readiness_endpoint_exposes_dr_evidence_with_rbac_and_no_secrets(self):
+        app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": os.path.join(self.tmpdir.name, "ready.db"),
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "DR_RPO_MINUTES": 60,
+            "DR_RTO_MINUTES": 30,
+            "DR_DRILL_REPORT_PATH": self.report,
+        })
+        client = app.test_client()
+        self.assertEqual(client.get("/api/admin/readiness").status_code, 401)
+        admin_tok = client.post(
+            "/api/auth/login", json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD}
+        ).get_json()["token"]
+        admin = {"Authorization": f"Bearer {admin_tok}"}
+        r = client.get("/api/admin/readiness", headers=admin)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        ready = r.get_json()
+        check_ids = {c["id"] for c in ready["readiness_checks"]}
+        self.assertTrue({"dr_targets_configured", "dr_restore_drill_recorded", "dr_rpo_met", "dr_rto_met"} <= check_ids)
+        self.assertIn("dr_readiness", ready)
+        self.assertEqual(ready["dr_readiness"]["targets"], {"rpo_minutes": 60, "rto_minutes": 30, "configured": True})
+        gap = next(g for g in ready["evidence_gaps"] if g["id"] == "ha_dr")
+        self.assertEqual(gap["status"], "not_yet_evidenced")
+        self.assertNotIn("JWT_SECRET", json.dumps(ready))
+        self.assertNotIn("DATA_KEY", json.dumps(ready))
+
+
+class EnterpriseIdentityTests(unittest.TestCase):
+    """G-15/G-17: local auth fallback, session revocation, IGA hooks, scoped service identities."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": os.path.join(self.tmpdir.name, "identity.db"),
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "IDP_GROUP_ROLE_MAP": {"khai-admins": "admin", "khai-clinicians": "clinician"},
+            "SERVICE_IDENTITY_TTL_MINUTES": 60,
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post(
+            "/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD}
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    def _auth(self, token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def _issue(self, admin: dict[str, str], name: str = "agent-runner", scopes=None, ttl: int = 60) -> dict:
+        r = self.client.post(
+            "/api/admin/identity/service-identities",
+            headers=admin,
+            json={"name": name, "scopes": scopes if scopes is not None else ["agents:run"], "ttl_minutes": ttl},
+        )
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()
+
+    def test_service_identity_is_scoped_expiring_hashed_and_audited(self):
+        admin = self._auth(self._login())
+        issued = self._issue(admin)
+        token = issued["token"]
+        self.assertTrue(token.startswith("khai_svc_"))
+        self.assertEqual(issued["scopes"], ["agents:run"])
+
+        # Plaintext token is never stored; only its SHA-256 digest is persisted.
+        conn = connect(os.path.join(self.tmpdir.name, "identity.db"))
+        try:
+            row = conn.execute("SELECT * FROM service_identities WHERE name = ?", ("agent-runner",)).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["token_digest"], hashlib.sha256(token.encode("utf-8")).hexdigest())
+            self.assertNotIn(token, json.dumps(dict(row)))
+        finally:
+            conn.close()
+
+        listed = self.client.get("/api/admin/identity/service-identities", headers=admin).get_json()
+        self.assertEqual(listed["allowed_scopes"], ["agents:run"])
+        self.assertEqual(len(listed["service_identities"]), 1)
+        self.assertNotIn("token", json.dumps(listed))
+        self.assertNotIn("token_digest", json.dumps(listed))
+
+        # Service token can sweep (draft proposals/tasks) but cannot reach human-authoritative APIs.
+        sweep = self.client.post("/api/agents/sweep", headers=self._auth(token))
+        self.assertEqual(sweep.status_code, 200, sweep.get_data(as_text=True))
+        self.assertEqual(sweep.get_json()["actor"], "svc:agent-runner")
+        self.assertEqual(sweep.get_json()["actor_role"], "service_identity")
+        self.assertEqual(self.client.get("/api/admin/users", headers=self._auth(token)).status_code, 401)
+        proposal = self.client.get("/api/dashboard", headers=admin).get_json()["proposals"][0]["proposal_uid"]
+        self.assertEqual(
+            self.client.post(
+                f"/api/proposals/{proposal}/decision",
+                headers=self._auth(token),
+                json={"decision": "accepted", "rationale": "service attempt"},
+            ).status_code,
+            401,
+        )
+
+        audit = self.client.get("/api/audit", headers=admin).get_json()["audit"]
+        self.assertIn("service_identity_issued", [a["action"] for a in audit])
+        self.assertIn("service_identity_used", [a["action"] for a in audit])
+        self.assertIn("svc:agent-runner", [a["actor"] for a in audit])
+
+        # Revocation takes effect immediately, including for a previously valid token.
+        revoke = self.client.post(
+            f"/api/admin/identity/service-identities/{issued['id']}/revoke",
+            headers=admin,
+            json={"reason": "scheduled rotation"},
+        )
+        self.assertEqual(revoke.status_code, 200, revoke.get_data(as_text=True))
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=self._auth(token)).status_code, 401)
+        self.assertEqual(self.client.post("/api/admin/identity/service-identities/99999/revoke", headers=admin).status_code, 404)
+
+    def test_service_identity_rejects_expiry_and_unknown_scope(self):
+        admin = self._auth(self._login())
+        issued = self._issue(admin, name="expired-runner")
+        token = issued["token"]
+        conn = connect(os.path.join(self.tmpdir.name, "identity.db"))
+        try:
+            conn.execute("UPDATE service_identities SET expires_at = '2020-01-01T00:00:00Z' WHERE id = ?", (issued["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=self._auth(token)).status_code, 401)
+
+        bad_scope = self._issue(admin, name="wrong-scope")
+        conn = connect(os.path.join(self.tmpdir.name, "identity.db"))
+        try:
+            conn.execute("UPDATE service_identities SET scopes_json = '[\"read:evidence\"]' WHERE id = ?", (bad_scope["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=self._auth(bad_scope["token"])).status_code, 401)
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=self._auth("khai_svc_bogus")).status_code, 401)
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/identity/service-identities",
+                headers=admin,
+                json={"name": "bad", "scopes": ["prescribe"], "ttl_minutes": 60},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/identity/service-identities",
+                headers=admin,
+                json={"name": "too-long", "scopes": ["agents:run"], "ttl_minutes": 9999},
+            ).status_code,
+            400,
+        )
+
+    def test_staff_jwt_session_revocation_preserves_local_fallback(self):
+        admin = self._auth(self._login())
+        token1 = admin["Authorization"][7:]
+        r = self.client.post(
+            "/api/admin/identity/revoke-sessions",
+            headers=admin,
+            json={"username": "admin", "reason": "offboarding"},
+        )
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()["affected_users"], 1)
+        stale = self.client.get("/api/admin/users", headers=admin)
+        self.assertEqual(stale.status_code, 401)
+        self.assertEqual(stale.get_json()["error"], "session_revoked")
+
+        token2 = self._login()
+        self.assertEqual(self.client.get("/api/admin/users", headers=self._auth(token2)).status_code, 200)
+        self.assertEqual(
+            self.client.post("/api/admin/identity/revoke-sessions", headers=self._auth(token2), json={}).status_code,
+            400,
+        )
+
+    def test_idp_provisioning_group_mapping_and_deprovisioning(self):
+        admin = self._auth(self._login())
+        r = self.client.post(
+            "/api/admin/identity/provision",
+            headers=admin,
+            json={
+                "external_id": "idp-ext-98765",
+                "username": "idp.nurse",
+                "display_name": "IdP Nurse",
+                "groups": ["khai-clinicians"],
+                "department": "Ward 3",
+            },
+        )
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()["role"], "clinician")
+        self.assertEqual(r.get_json()["action"], "idp_user_provisioned")
+
+        conn = connect(os.path.join(self.tmpdir.name, "identity.db"))
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username = ?", ("idp.nurse",)).fetchone()
+            self.assertEqual(row["identity_provider"], "oidc")
+            self.assertNotEqual(row["external_id_hash"], "idp-ext-98765")
+            self.assertEqual(row["password_hash"], "idp_managed_no_local_password")
+            self.assertEqual(row["token_version"], 1)
+        finally:
+            conn.close()
+
+        # IdP-managed accounts cannot use local passwords; a valid mapped JWT works.
+        self.assertEqual(
+            self.client.post("/api/auth/login", json={"username": "idp.nurse", "password": DEFAULT_STAFF_PASSWORD}).status_code,
+            401,
+        )
+        from khai_hospital.security import issue_jwt
+        idp_jwt = issue_jwt(
+            {"username": "idp.nurse", "display_name": "IdP Nurse", "role": "clinician", "department": "Ward 3", "token_version": 1},
+            "test-jwt-secret-for-unit-tests-only-32bytes",
+        )
+        self.assertEqual(self.client.get("/api/dashboard", headers=self._auth(idp_jwt)).status_code, 200)
+
+        # Role conflicts with IdP group mapping are refused (no client privilege escalation).
+        conflict = self.client.post(
+            "/api/admin/identity/provision",
+            headers=admin,
+            json={"external_id": "idp-ext-98765", "username": "idp.nurse", "display_name": "IdP Nurse", "role": "admin", "groups": ["khai-clinicians"]},
+        )
+        self.assertEqual(conflict.status_code, 400)
+
+        dep = self.client.post(
+            "/api/admin/identity/deprovision",
+            headers=admin,
+            json={"username": "idp.nurse", "reason": "JML leaver"},
+        )
+        self.assertEqual(dep.status_code, 200, dep.get_data(as_text=True))
+        self.assertTrue(dep.get_json()["sessions_revoked"])
+        self.assertEqual(self.client.get("/api/dashboard", headers=self._auth(idp_jwt)).status_code, 401)
+        self.assertEqual(self.client.post("/api/admin/identity/deprovision", headers=admin, json={"username": "missing"}).status_code, 400)
+
+    def test_identity_evidence_readiness_rbac_and_iga_csv_are_honest_and_phi_free(self):
+        self.assertEqual(self.client.get("/api/admin/identity/evidence").status_code, 401)
+        coord = self._auth(self._login("coord.lin"))
+        self.assertEqual(self.client.get("/api/admin/identity/evidence", headers=coord).status_code, 403)
+        admin = self._auth(self._login())
+        ev = self.client.get("/api/admin/identity/evidence", headers=admin).get_json()
+        self.assertTrue(ev["local_auth_intact"])
+        self.assertEqual(ev["service_identities"]["allowed_scopes"], ["agents:run"])
+        self.assertIn("No OIDC/SAML federation", ev["limits"])
+
+        self._issue(admin)
+        csv_res = self.client.get("/api/admin/identity/audit.csv", headers=admin)
+        self.assertEqual(csv_res.status_code, 200)
+        self.assertIn("text/csv", csv_res.headers.get("Content-Type", ""))
+        body = csv_res.get_data(as_text=True)
+        self.assertTrue(body.startswith("at,actor,role,action,resource_type,resource_id,region_code"))
+        self.assertIn("service_identity_issued", body)
+        self.assertNotIn("khai_svc_", body)
+        self.assertNotIn("SGP01", body)
+        self.assertNotIn("pbkdf2_sha256", body)
+
+        # Even with planning flags enabled, sso_scim is never claimed as evidenced.
+        app2 = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": os.path.join(self.tmpdir.name, "identity2.db"),
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "SSO_ENABLED": True,
+            "SSO_PROVIDER": "oidc",
+            "SSO_ISSUER": "https://idp.example",
+            "SSO_CLIENT_ID": "khai-app",
+            "MFA_REQUIRED": True,
+            "SCIM_ENABLED": True,
+            "IDP_GROUP_ROLE_MAP": {"khai-admins": "admin"},
+        })
+        c2 = app2.test_client()
+        tok = c2.post("/api/auth/login", json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD}).get_json()["token"]
+        ready = c2.get("/api/admin/readiness", headers=self._auth(tok)).get_json()
+        self.assertIn("enterprise_identity", ready)
+        check_ids = {c["id"] for c in ready["readiness_checks"]}
+        self.assertTrue({
+            "identity_local_auth_available", "identity_session_revocation",
+            "identity_service_scopes", "identity_idp_config_honest",
+        } <= check_ids)
+        gap = next(g for g in ready["evidence_gaps"] if g["id"] == "sso_scim")
+        self.assertEqual(gap["status"], "not_yet_evidenced")
+        self.assertIn("No OIDC/SAML", ready["enterprise_identity"]["limits"])
+        payload = json.dumps(ready)
+        self.assertNotIn("JWT_SECRET", payload)
+        self.assertNotIn("DATA_KEY", payload)
+
+
+class SmarterAppointmentSlotTests(unittest.TestCase):
+    """Conflict-aware suggested slots + one-tap patient confirmation (no autonomous booking)."""
+
+    def setUp(self):
+        HospitalOSTestCase.setUp(self)
+
+    def tearDown(self):
+        HospitalOSTestCase.tearDown(self)
+
+    def _login(self, username: str) -> str:
+        res = self.client.post(
+            "/api/auth/login",
+            json={"username": username, "password": DEFAULT_STAFF_PASSWORD},
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    def _portal_headers(self):
+        demo = self.client.get("/api/portal/meta").get_json()["demo"]
+        res = self.client.post("/api/portal/login", json={"access_code": demo["access_code"], "pin": demo["pin"]})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return {"Authorization": f"Bearer {res.get_json()['token']}"}
+
+    @staticmethod
+    def _weekday_after(days: int) -> str:
+        day = date.today() + timedelta(days=days)
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+        return day.isoformat()
+
+    def test_suggestions_are_read_only_scoped_and_conflict_aware(self):
+        portal = self._portal_headers()
+        staff = {"Authorization": f"Bearer {self._login('admin')}"}
+        self.assertEqual(self.client.get("/api/portal/appointments/suggestions").status_code, 401)
+        self.assertEqual(self.client.get("/api/portal/appointments/suggestions", headers=staff).status_code, 401)
+        self.assertEqual(self.client.get("/api/portal/appointments/suggestions?requested_for=2020-01-01", headers=portal).status_code, 400)
+        self.assertEqual(self.client.get("/api/portal/appointments/suggestions?window=telepathy", headers=portal).status_code, 400)
+
+        target_day = self._weekday_after(6)
+        res = self.client.get(
+            f"/api/portal/appointments/suggestions?requested_for={target_day}&window=morning",
+            headers=portal,
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        self.assertGreaterEqual(len(data["suggested_slots"]), 2)
+        self.assertIn("not a live hospital EMR calendar", data["availability_basis"])
+        self.assertIn("until you explicitly confirm", data["note"].lower())
+        slots = data["suggested_slots"]
+        self.assertTrue(all(s["suggested_for"].startswith(target_day + "T") for s in slots))
+        self.assertTrue(all(s["booked"] + s["pending"] < 3 for s in slots))
+        self.assertTrue(all(s["suggested_end_hour"] for s in slots))
+        # Read-only preview never creates a request or a follow-up.
+        self.assertEqual(self.client.get("/api/portal/summary", headers=portal).get_json()["requests"], [])
+
+        saturated = slots[0]["suggested_for"]
+        conn = connect(self.db_path)
+        try:
+            for idx in range(3):
+                conn.execute(
+                    """INSERT INTO followups
+                       (followup_uid, code, channel, followup_type, scheduled_for, status, clinician, summary, messages_json, created_at)
+                       VALUES (?, 'SGP01', 'in_person', 'appointment_request', ?, 'scheduled', 'admin', 'capacity test', '[]', ?)""",
+                    (f"FUP-CAP{idx}", saturated, "2026-01-01T00:00:00Z"),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        again = self.client.get(
+            f"/api/portal/appointments/suggestions?requested_for={target_day}&window=morning",
+            headers=portal,
+        ).get_json()
+        self.assertNotIn(saturated, [s["suggested_for"] for s in again["suggested_slots"]])
+
+    def test_choose_offered_slot_and_confirm_in_one_tap(self):
+        portal = self._portal_headers()
+        staff = {"Authorization": f"Bearer {self._login('admin')}"}
+        target_day = self._weekday_after(7)
+        offered = self.client.get(
+            f"/api/portal/appointments/suggestions?requested_for={target_day}&window=afternoon",
+            headers=portal,
+        ).get_json()["suggested_slots"]
+        chosen = offered[1]["suggested_for"] if len(offered) > 1 else offered[0]["suggested_for"]
+
+        # Arbitrary/forged slots are refused; only offered, capacity-checked slots are accepted.
+        forged = self.client.post(
+            "/api/portal/appointments",
+            headers=portal,
+            json={"requested_for": target_day, "preferred_window": "afternoon", "reason": "Review", "suggested_for": "2099-01-01T09:00:00Z"},
+        )
+        self.assertEqual(forged.status_code, 409)
+        self.assertEqual(forged.get_json()["error"], "slot_unavailable")
+        self.assertTrue(forged.get_json()["available_slots"])
+
+        created = self.client.post(
+            "/api/portal/appointments",
+            headers=portal,
+            json={"requested_for": target_day, "preferred_window": "afternoon", "reason": "Review", "suggested_for": chosen},
+        )
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        appt = created.get_json()
+        self.assertEqual(appt["status"], "submitted")
+        self.assertEqual(appt["suggested_slot"]["suggested_for"], chosen)
+        self.assertIn("no appointment is booked", appt["message"].lower())
+        followups_before = self.client.get("/api/followups", headers=staff).get_json()["followups"]
+        self.assertFalse(any(f["scheduled_for"] == chosen for f in followups_before))
+
+        # One explicit patient tap books exactly the displayed slot.
+        confirmed = self.client.post(
+            f"/api/portal/appointments/{appt['request_uid']}/confirm",
+            headers=portal,
+            json={},
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.get_data(as_text=True))
+        self.assertEqual(confirmed.get_json()["status"], "scheduled")
+        self.assertEqual(confirmed.get_json()["scheduled_for"], chosen)
+        summary = self.client.get("/api/portal/summary", headers=portal).get_json()
+        req = next(r for r in summary["requests"] if r["request_uid"] == appt["request_uid"])
+        self.assertEqual(req["confirmed_by_role"], "patient")
+        self.assertTrue(req["confirmed_at"])
+        self.assertTrue(any(f["scheduled_for"] == chosen for f in self.client.get("/api/followups", headers=staff).get_json()["followups"]))
+        audit = self.client.get("/api/audit", headers=staff).get_json()["audit"]
+        self.assertTrue(any(a["action"] == "patient_appointment_confirmed" and a["resource_id"] == appt["request_uid"] for a in audit))
+
+    def test_stale_suggestion_requires_fresh_explicit_confirmation(self):
+        portal = self._portal_headers()
+        staff = {"Authorization": f"Bearer {self._login('admin')}"}
+        target_day = self._weekday_after(8)
+        created = self.client.post(
+            "/api/portal/appointments",
+            headers=portal,
+            json={"requested_for": target_day, "preferred_window": "morning", "reason": "Follow-up"},
+        )
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        appt = created.get_json()
+        original = appt["suggested_slot"]["suggested_for"]
+
+        # Simulate a suggestion that went stale before the patient tapped confirm.
+        conn = connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE patient_requests SET suggested_for = '2020-01-01T10:00:00Z' WHERE request_uid = ?",
+                (appt["request_uid"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        stale = self.client.post(
+            f"/api/portal/appointments/{appt['request_uid']}/confirm",
+            headers=portal,
+            json={},
+        )
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.get_json()["error"], "slot_unavailable")
+        fresh = stale.get_json()["suggested_slot"]
+        self.assertNotEqual(fresh["suggested_for"], "2020-01-01T10:00:00Z")
+        self.assertGreater(fresh["suggested_for"], "2020-01-01")
+        self.assertFalse(any(f["scheduled_for"] == "2020-01-01T10:00:00Z" for f in self.client.get("/api/followups", headers=staff).get_json()["followups"]))
+        audit = self.client.get("/api/audit", headers=staff).get_json()["audit"]
+        self.assertTrue(any(a["action"] == "patient_appointment_slot_resuggested" and a["resource_id"] == appt["request_uid"] for a in audit))
+
+        # Nothing was booked on the stale request; a fresh tap confirms the new slot.
+        reconfirm = self.client.post(
+            f"/api/portal/appointments/{appt['request_uid']}/confirm",
+            headers=portal,
+            json={},
+        )
+        self.assertEqual(reconfirm.status_code, 200, reconfirm.get_data(as_text=True))
+        self.assertEqual(reconfirm.get_json()["scheduled_for"], fresh["suggested_for"])
+
+    def test_conflicted_suggestion_is_not_silently_substituted(self):
+        portal = self._portal_headers()
+        staff = {"Authorization": f"Bearer {self._login('admin')}"}
+        target_day = self._weekday_after(9)
+        created = self.client.post(
+            "/api/portal/appointments",
+            headers=portal,
+            json={"requested_for": target_day, "preferred_window": "morning", "reason": "Review"},
+        )
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        appt = created.get_json()
+        slot = appt["suggested_slot"]["suggested_for"]
+
+        conn = connect(self.db_path)
+        try:
+            for idx in range(3):
+                conn.execute(
+                    """INSERT INTO followups
+                       (followup_uid, code, channel, followup_type, scheduled_for, status, clinician, summary, messages_json, created_at)
+                       VALUES (?, 'SGP01', 'in_person', 'appointment_request', ?, 'scheduled', 'admin', 'capacity test', '[]', ?)""",
+                    (f"FUP-CONF{idx}", slot, "2026-01-01T00:00:00Z"),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        blocked = self.client.post(
+            f"/api/portal/appointments/{appt['request_uid']}/confirm",
+            headers=portal,
+            json={},
+        )
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.get_json()["error"], "slot_unavailable")
+        self.assertNotEqual(blocked.get_json()["suggested_slot"]["suggested_for"], slot)
+        self.assertEqual(
+            self.client.get("/api/portal/summary", headers=portal).get_json()["requests"][0]["status"],
+            "submitted",
+        )
+        self.assertFalse(any(f["scheduled_for"] == slot and "capacity test" not in f["summary"] for f in self.client.get("/api/followups", headers=staff).get_json()["followups"]))
+
+
+class ShadowModeTests(unittest.TestCase):
+    """N-05 observe-only deployment: strict read-only clinical DB + isolated shadow queue."""
+
+    def setUp(self):
+        HospitalOSTestCase.setUp(self)
+
+    def tearDown(self):
+        HospitalOSTestCase.tearDown(self)
+
+    def _login(self, username: str) -> str:
+        res = self.client.post(
+            "/api/auth/login",
+            json={"username": username, "password": DEFAULT_STAFF_PASSWORD},
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def _shadow_app(self):
+        from khai_hospital import create_app
+
+        shadow_db = os.path.join(self.tmpdir.name, "khai_shadow.db")
+        app = create_app(
+            {
+                "DATA_DIR": self.tmpdir.name,
+                "DB_PATH": self.db_path,
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": False,
+                "SHADOW_MODE": True,
+                "SHADOW_DB_PATH": shadow_db,
+            }
+        )
+        return app, app.test_client(), shadow_db
+
+    def test_shadow_sweep_is_read_only_and_queues_non_phi_proposals(self):
+        from khai_hospital.shadow import sha256_source_db
+
+        # Seed a normal appliance first, then switch the same DB into shadow mode.
+        admin = self._auth(self._login("admin"))
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=admin).status_code, 200)
+        conn = connect(self.db_path)
+        try:
+            before_counts = {
+                t: conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()["c"]
+                for t in ("agent_proposals", "review_tasks", "followups", "med_discrepancies", "mdt_cases", "audit_log")
+            }
+        finally:
+            conn.close()
+
+        app, shadow_client, shadow_db = self._shadow_app()
+        self.assertEqual(shadow_client.get("/api/shadow/status").status_code, 401)
+        tok = self._auth(
+            shadow_client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD},
+            ).get_json()["token"]
+        )
+        status = shadow_client.get("/api/shadow/status", headers=tok).get_json()
+        self.assertTrue(status["active"])
+        self.assertEqual(status["clinical_actions_total"], 0)
+        self.assertTrue(status["queue_phi_free"])
+
+        pre_sweep_hash = sha256_source_db(self.db_path)
+        sweep = shadow_client.post("/api/shadow/sweep", headers=tok)
+        self.assertEqual(sweep.status_code, 200, sweep.get_data(as_text=True))
+        shadow = sweep.get_json()["shadow"]
+        self.assertGreaterEqual(shadow["proposals_created"], 1)
+        self.assertEqual(shadow["clinical_actions"], 0)
+        self.assertTrue(shadow["source_db_unchanged"])
+        self.assertEqual(shadow["source_db_sha256"], pre_sweep_hash)
+        self.assertEqual(sha256_source_db(self.db_path), pre_sweep_hash)
+
+        conn = connect(self.db_path)
+        try:
+            after_counts = {
+                t: conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()["c"]
+                for t in before_counts
+            }
+        finally:
+            conn.close()
+        self.assertEqual(after_counts, before_counts)
+
+        queue = shadow_client.get("/api/shadow/proposals", headers=tok).get_json()["proposals"]
+        self.assertEqual(len(queue), shadow["proposals_created"])
+        with open(shadow_db, "rb") as f:
+            raw = f.read().decode("utf-8", errors="ignore")
+        for code in ("SGP01", "CHN02", "AUS03", "IND04"):
+            self.assertNotIn(code, raw)
+        self.assertTrue(all(p["suggested_action"] == "human_review_required" for p in queue))
+        self.assertTrue(all(p["evidence"]["phi_free"] for p in queue))
+        chain = shadow_client.get("/api/shadow/audit/verify", headers=tok).get_json()
+        self.assertTrue(chain["valid"])
+        self.assertGreaterEqual(chain["checked"], 2)
+
+    def test_shadow_mode_blocks_clinical_writes_and_records_human_override_data(self):
+        _app, shadow_client, _shadow_db = self._shadow_app()
+        tok = self._auth(
+            shadow_client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD},
+            ).get_json()["token"]
+        )
+        for method, path, payload in [
+            ("post", "/api/agents/sweep", {}),
+            ("post", "/api/hl7/ingest", {"payload": "MSH|^~\\&|X|Y|Z|W|20260101||ADT^A01|1|P|2.5"}),
+            ("post", "/api/portal/appointments", {"reason": "Review"}),
+            ("post", "/api/patients", {"code": "NEW01"}),
+            ("post", "/api/medications/dispense", {}),
+            ("put", "/api/patients/SGP01/consent", {}),
+            ("delete", "/api/audit", None),
+        ]:
+            fn = getattr(shadow_client, method)
+            res = fn(path, headers=tok, json=payload) if payload is not None else fn(path, headers=tok)
+            self.assertEqual(res.status_code, 403, (path, res.get_data(as_text=True)))
+            self.assertEqual(res.get_json()["error"], "shadow_mode_read_only")
+
+        self.assertEqual(shadow_client.get("/api/dashboard", headers=tok).status_code, 200)
+        self.assertEqual(shadow_client.post("/api/shadow/sweep", headers=tok).status_code, 200)
+        prop_id = shadow_client.get("/api/shadow/proposals", headers=tok).get_json()["proposals"][0]["proposal_uid"]
+        bad = shadow_client.post(
+            f"/api/shadow/proposals/{prop_id}/review",
+            headers=tok,
+            json={"decision": "accepted", "rationale": "short"},
+        )
+        self.assertEqual(bad.status_code, 400)
+        ok = shadow_client.post(
+            f"/api/shadow/proposals/{prop_id}/review",
+            headers=tok,
+            json={"decision": "rejected", "rationale": "Human reviewer disagreed with observation."},
+        )
+        self.assertEqual(ok.status_code, 200, ok.get_data(as_text=True))
+        self.assertEqual(ok.get_json()["clinical_actions"], 0)
+        again = shadow_client.post(
+            f"/api/shadow/proposals/{prop_id}/review",
+            headers=tok,
+            json={"decision": "accepted", "rationale": "Second review attempt should fail."},
+        )
+        self.assertEqual(again.status_code, 409)
+        ev = shadow_client.get("/api/shadow/status", headers=tok).get_json()
+        self.assertEqual(ev["acceptance_and_override_data"]["rejected"], 1)
+        self.assertTrue(ev["audit_chain"]["valid"])
+        self.assertEqual(ev["clinical_actions_total"], 0)
+
+    def test_readiness_exposes_honest_shadow_mode_section(self):
+        admin = self._auth(self._login("admin"))
+        ready = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        self.assertIn("shadow_mode", ready)
+        self.assertFalse(ready["shadow_mode"]["active"])
+        self.assertEqual(ready["shadow_mode"]["clinical_actions_total"], 0)
+        self.assertTrue(ready["shadow_mode"]["queue_phi_free"])
+
+
+class MultiSiteTenancyTests(unittest.TestCase):
+    """G-16: hierarchy, explicit site scopes, PHI-free chain rollup, honest caveats."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "tenancy.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "IDP_GROUP_ROLE_MAP": {"khai-admins": "admin", "khai-clinicians": "clinician"},
+            "IDP_GROUP_SITE_MAP": {"sg-site": "SITE-SG", "cn-site": "SITE-CN"},
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post(
+            "/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD}
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str, site: str | None = None) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {token}"}
+        if site:
+            headers["X-Site-Code"] = site
+        return headers
+
+    def test_hierarchy_scopes_and_site_filtered_clinical_views(self):
+        admin = self._auth(self._login("admin"))
+        hierarchy = self.client.get("/api/admin/tenancy/hierarchy", headers=admin)
+        self.assertEqual(hierarchy.status_code, 200)
+        orgs = hierarchy.get_json()["orgs"]
+        self.assertEqual(len(orgs), 1)
+        sites = {s["site_code"]: s for s in orgs[0]["sites"]}
+        self.assertIn("SITE-SG", sites)
+        self.assertIn("SITE-CN", sites)
+        self.assertTrue(all(sites[code]["wards"] for code in ("SITE-SG", "SITE-CN", "SITE-AU", "SITE-IN")))
+
+        all_patients = self.client.get("/api/patients", headers=admin).get_json()["patients"]
+        self.assertEqual({p["code"] for p in all_patients}, {"SGP01", "CHN02", "AUS03", "IND04"})
+        self.assertTrue(all(p["site_code"] == "SITE-SG" for p in all_patients if p["code"] == "SGP01"))
+
+        # Narrow coordinator scope to a single site (SG).
+        assign = self.client.post(
+            "/api/admin/tenancy/scope",
+            headers=admin,
+            json={"username": "coord.lin", "site_codes": ["SITE-SG"]},
+        )
+        self.assertEqual(assign.status_code, 200, assign.get_data(as_text=True))
+        coord = self._auth(self._login("coord.lin"))
+        sg_patients = self.client.get("/api/patients", headers=coord).get_json()["patients"]
+        self.assertEqual([p["code"] for p in sg_patients], ["SGP01"])
+        dash = self.client.get("/api/dashboard", headers=coord).get_json()
+        self.assertEqual(dash["actor_sites"], ["SITE-SG"])
+        self.assertEqual(dash["metrics"]["patients_total"], 1)
+        self.assertEqual(dash["selected_site"], None)  # union of assigned sites unless selected
+
+        # Out-of-scope explicit selection and URL patient code fail closed.
+        forbidden_site = self.client.get("/api/patients", headers=self._auth(coord["Authorization"].split()[1], "SITE-CN"))
+        self.assertEqual(forbidden_site.status_code, 403)
+        self.assertEqual(forbidden_site.get_json()["error"], "site_forbidden")
+        self.assertEqual(self.client.get("/api/patients/CHN02", headers=coord).status_code, 404)
+        self.assertEqual(self.client.get("/fhir/Patient/CHN02/$everything", headers=coord).status_code, 404)
+
+        # Site-scoped sweep drafts proposals only for in-scope patients.
+        sweep = self.client.post("/api/agents/sweep", headers=coord)
+        self.assertEqual(sweep.status_code, 200, sweep.get_data(as_text=True))
+        self.assertEqual(sweep.get_json()["site_scope"], ["SITE-SG"])
+        props = self.client.get("/api/dashboard", headers=coord).get_json()["proposals"]
+        self.assertTrue(all(p["code"] == "SGP01" for p in props))
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=admin).status_code, 200)
+        cross_site_prop = next(
+            p["proposal_uid"] for p in self.client.get("/api/dashboard", headers=admin).get_json()["proposals"]
+            if p["code"] != "SGP01"
+        )
+        scoped_clinician = self.client.post(
+            "/api/admin/tenancy/scope", headers=admin,
+            json={"username": "dr.chen", "site_codes": ["SITE-SG"]},
+        )
+        self.assertEqual(scoped_clinician.status_code, 200)
+        clin = self._auth(self._login("dr.chen"))
+        decision = self.client.post(
+            f"/api/proposals/{cross_site_prop}/decision", headers=clin,
+            json={"decision": "accepted", "rationale": "Should be blocked by site scope"},
+        )
+        self.assertEqual(decision.status_code, 404)
+        self.assertEqual(decision.get_json()["error"], "not_found")
+
+    def test_chain_rollup_is_phi_free_and_hierarchy_admin_endpoints_audited(self):
+        admin = self._auth(self._login("admin"))
+        rollup = self.client.get("/api/admin/tenancy/rollup", headers=admin)
+        self.assertEqual(rollup.status_code, 200, rollup.get_data(as_text=True))
+        data = rollup.get_json()
+        self.assertTrue(data["phi_free"])
+        self.assertEqual(data["chain_totals"]["sites_visible"], 5)
+        self.assertEqual(data["chain_totals"]["patients_total"], 4)
+        raw = json.dumps(data)
+        for code in ("SGP01", "CHN02", "AUS03", "IND04"):
+            self.assertNotIn(code, raw)
+        self.assertIn("not cryptographic tenant isolation", data["caveats"][0])
+
+        created = self.client.post(
+            "/api/admin/tenancy/sites", headers=admin,
+            json={"site_code": "SITE-SEA-02", "org_code": "CHAIN-DEFAULT", "name": "Second SG Site", "region_code": "SG"},
+        )
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        dup = self.client.post(
+            "/api/admin/tenancy/sites", headers=admin,
+            json={"site_code": "SITE-SEA-02", "org_code": "CHAIN-DEFAULT", "name": "Duplicate", "region_code": "SG"},
+        )
+        self.assertEqual(dup.status_code, 409)
+        audit = self.client.get("/api/audit", headers=admin).get_json()["audit"]
+        self.assertIn("tenant_site_created", {a["action"] for a in audit})
+        self.assertIn("chain_rollup_viewed", {a["action"] for a in audit})
+
+        ev = self.client.get("/api/admin/tenancy/evidence", headers=admin).get_json()
+        self.assertTrue(ev["all_checks_ok"])
+        self.assertIn("not cryptographic tenant isolation", ev["caveats"][0])
+        ready = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        self.assertTrue(ready["tenancy"]["all_checks_ok"])
+        self.assertEqual(ready["evidence_summary"], {"evidenced": 1, "not_yet_evidenced": 4})
+
+    def test_service_identity_and_idp_group_site_scoping(self):
+        admin = self._auth(self._login("admin"))
+        svc = self.client.post(
+            "/api/admin/identity/service-identities", headers=admin,
+            json={
+                "name": "sg-sweep-runner", "scopes": ["agents:run"], "ttl_minutes": 30,
+                "site_codes": ["SITE-CN"],
+            },
+        )
+        self.assertEqual(svc.status_code, 201, svc.get_data(as_text=True))
+        self.assertEqual(svc.get_json()["site_codes"], ["SITE-CN"])
+        svc_auth = {"Authorization": f"Bearer {svc.get_json()['token']}"}
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=svc_auth).status_code, 200)
+        self.assertEqual(self.client.get("/api/patients/CHN02", headers=svc_auth).status_code, 401)
+        bad_site = self.client.post(
+            "/api/agents/sweep", headers=self._auth(svc.get_json()["token"], "SITE-SG")
+        )
+        self.assertEqual(bad_site.status_code, 403)
+        self.assertEqual(bad_site.get_json()["error"], "site_forbidden")
+
+        idp = self.client.post(
+            "/api/admin/identity/provision", headers=admin,
+            json={
+                "external_id": "idp-site-user-1", "username": "idp.sg",
+                "display_name": "Idp SG User", "groups": ["khai-clinicians", "sg-site"],
+            },
+        )
+        self.assertIn(idp.status_code, (200, 201), idp.get_data(as_text=True))
+        self.assertEqual(idp.get_json()["site_codes"], ["SITE-SG"])
 
 
 if __name__ == "__main__":

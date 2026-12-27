@@ -41,6 +41,26 @@ PORTAL_SESSION_SCOPE = "patient_portal"
 LOGIN_WINDOW_MINUTES = 15
 MAX_LOGIN_FAILURES = 5
 
+# Local, conservative slot-suggestion policy. This is NOT a live EMR calendar:
+# it checks scheduled follow-ups and pending suggested slots in this appliance.
+APPOINTMENT_SLOT_CAPACITY = 3
+APPOINTMENT_SLOT_HOURS = {
+    "any": (10, 11, 9, 14, 15, 16, 17, 18),
+    "morning": (9, 10, 11),
+    "afternoon": (14, 15, 16),
+    "evening": (17, 18),
+}
+APPOINTMENT_WINDOW_LABELS = {
+    "any": "any clinic window",
+    "morning": "morning (09:00-12:00)",
+    "afternoon": "afternoon (14:00-17:00)",
+    "evening": "evening (17:00-19:00)",
+}
+APPOINTMENT_AVAILABILITY_BASIS = (
+    "Local availability check against scheduled follow-ups and pending suggested slots "
+    f"(capacity {APPOINTMENT_SLOT_CAPACITY} per hour); not a live hospital EMR calendar."
+)
+
 # Seeded only when KHAI_SEED_DEMO=1. The demo access is intentionally listed in
 # the documentation so evaluators can open the portal without staff intervention.
 DEMO_PORTAL_CODE = "khai-portal-demo-SGP01-2026"
@@ -147,10 +167,11 @@ EDUCATION_LIBRARY: dict[str, dict[str, Any]] = {
 class PortalError(Exception):
     """A safe, API-ready patient-portal error."""
 
-    def __init__(self, message: str, *, status: int = 400, code: str = "bad_request"):
+    def __init__(self, message: str, *, status: int = 400, code: str = "bad_request", extra: dict[str, Any] | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.extra = extra or {}
 
 
 def _utcnow() -> datetime:
@@ -1152,30 +1173,167 @@ def create_refill_request(
     }
 
 
-def _suggest_appointment_slot(requested_for: str, window: str) -> dict[str, str]:
-    """Suggest a review slot for staff; never books automatically."""
-    window = (window or "any").strip().lower()
-    start_hour = {"morning": 9, "afternoon": 14, "evening": 17}.get(window, 10)
-    end_hour = {"morning": 12, "afternoon": 17, "evening": 19}.get(window, 16)
-    label = {"morning": "morning (09:00-12:00)", "afternoon": "afternoon (14:00-17:00)", "evening": "evening (17:00-19:00)"}.get(window, "any clinic window")
-    day = (requested_for or "").strip()
-    if day:
-        try:
-            base = date.fromisoformat(day)
-        except ValueError:
-            base = _utcnow().date() + timedelta(days=1)
-    else:
-        base = _utcnow().date() + timedelta(days=1)
-    # Keep suggestion on a weekday when possible; staff confirms final slot.
-    if base.weekday() == 6:  # Sunday
-        base = base + timedelta(days=1)
-    suggested_for = f"{base.isoformat()}T{start_hour:02d}:00:00Z"
+def _slot_load(
+    conn: sqlite3.Connection,
+    slot_iso: str,
+    *,
+    code: str = "",
+    exclude_request_uid: str = "",
+) -> dict[str, Any]:
+    """Count local booked follow-ups and pending suggestions for one hour slot."""
+    booked = int(conn.execute(
+        "SELECT COUNT(*) AS n FROM followups WHERE scheduled_for = ? AND status = 'scheduled'",
+        (slot_iso,),
+    ).fetchone()["n"])
+    pending_sql = (
+        "SELECT COUNT(*) AS n FROM patient_requests "
+        "WHERE suggested_for = ? AND status IN ('submitted', 'acknowledged')"
+    )
+    pending_params: list[Any] = [slot_iso]
+    if exclude_request_uid:
+        pending_sql += " AND request_uid != ?"
+        pending_params.append(exclude_request_uid)
+    pending = int(conn.execute(pending_sql, pending_params).fetchone()["n"])
+    patient_booked = 0
+    patient_pending = 0
+    if code:
+        patient_booked = int(conn.execute(
+            "SELECT COUNT(*) AS n FROM followups WHERE code = ? AND scheduled_for = ? AND status = 'scheduled'",
+            (code, slot_iso),
+        ).fetchone()["n"])
+        patient_pending_sql = (
+            "SELECT COUNT(*) AS n FROM patient_requests "
+            "WHERE code = ? AND suggested_for = ? AND status IN ('submitted', 'acknowledged')"
+        )
+        patient_pending_params: list[Any] = [code, slot_iso]
+        if exclude_request_uid:
+            patient_pending_sql += " AND request_uid != ?"
+            patient_pending_params.append(exclude_request_uid)
+        patient_pending = int(conn.execute(patient_pending_sql, patient_pending_params).fetchone()["n"])
+    conflict = (
+        (booked + pending) >= APPOINTMENT_SLOT_CAPACITY
+        or patient_booked > 0
+        or patient_pending > 0
+    )
     return {
-        "suggested_for": suggested_for,
-        "suggested_window": window,
-        "suggested_window_label": label,
-        "suggested_end_hour": f"{end_hour:02d}:00",
-        "suggestion_note": "Suggested slot only; coordinator/clinician must confirm before booking.",
+        "booked": booked,
+        "pending": pending,
+        "patient_booked": patient_booked,
+        "patient_pending": patient_pending,
+        "conflict": conflict,
+    }
+
+
+def _candidate_appointment_slots(
+    conn: sqlite3.Connection,
+    requested_for: str,
+    window: str,
+    *,
+    code: str = "",
+    limit: int = 3,
+    exclude_request_uid: str = "",
+) -> list[dict[str, Any]]:
+    """Return available, conflict-checked weekday slots; never books."""
+    window = (window or "any").strip().lower()
+    hours = APPOINTMENT_SLOT_HOURS.get(window, APPOINTMENT_SLOT_HOURS["any"])
+    label = APPOINTMENT_WINDOW_LABELS.get(window, APPOINTMENT_WINDOW_LABELS["any"])
+    now = _utcnow()
+    day = (requested_for or "").strip()
+    try:
+        base = date.fromisoformat(day) if day else now.date() + timedelta(days=1)
+    except ValueError:
+        base = now.date() + timedelta(days=1)
+    if base < now.date():
+        base = now.date() + timedelta(days=1)
+
+    candidates: list[dict[str, Any]] = []
+    for offset in range(21):
+        day_value = base + timedelta(days=offset)
+        if day_value.weekday() >= 5:  # weekdays only
+            continue
+        for hour in hours:
+            start = datetime.combine(day_value, datetime.min.time(), tzinfo=timezone.utc).replace(hour=hour)
+            if start <= now + timedelta(minutes=60):
+                continue
+            slot_iso = _iso(start)
+            load = _slot_load(conn, slot_iso, code=code, exclude_request_uid=exclude_request_uid)
+            if load["conflict"]:
+                continue
+            candidates.append({
+                "suggested_for": slot_iso,
+                "suggested_window": window,
+                "suggested_window_label": label,
+                "suggested_end_hour": f"{(hour + 1) % 24:02d}:00",
+                "booked": load["booked"],
+                "pending": load["pending"],
+                "available": True,
+            })
+            if len(candidates) >= max(1, limit):
+                return candidates
+    return candidates
+
+
+def suggest_appointment_slots(
+    conn: sqlite3.Connection,
+    *,
+    code: str,
+    requested_for: str = "",
+    window: str = "any",
+    limit: int = 3,
+) -> dict[str, Any]:
+    """Read-only conflict-aware slot preview for the authenticated patient."""
+    requested_for = (requested_for or "").strip()
+    if requested_for:
+        try:
+            if date.fromisoformat(requested_for) < _utcnow().date():
+                raise PortalError("requested_for cannot be in the past")
+        except ValueError:
+            raise PortalError("requested_for must use YYYY-MM-DD") from None
+    window = (window or "any").strip().lower()
+    if window not in APPOINTMENT_SLOT_HOURS:
+        raise PortalError("preferred_window must be any, morning, afternoon, or evening")
+    slots = _candidate_appointment_slots(conn, requested_for, window, code=code, limit=limit)
+    return {
+        "ok": True,
+        "suggested_slots": slots,
+        "availability_basis": APPOINTMENT_AVAILABILITY_BASIS,
+        "note": "Suggested slots only; nothing is booked until you explicitly confirm a slot or a coordinator confirms it.",
+    }
+
+
+def _suggest_appointment_slot(
+    conn: sqlite3.Connection,
+    requested_for: str,
+    window: str,
+    *,
+    code: str = "",
+    exclude_request_uid: str = "",
+) -> dict[str, Any]:
+    """Suggest a conflict-checked slot (plus alternatives); never books automatically."""
+    candidates = _candidate_appointment_slots(
+        conn,
+        requested_for,
+        window,
+        code=code,
+        limit=3,
+        exclude_request_uid=exclude_request_uid,
+    )
+    if not candidates:
+        raise PortalError(
+            "No appointment slots are currently available for that date and window; please choose another date or window.",
+            status=409,
+            code="no_slot_available",
+        )
+    primary = candidates[0]
+    return {
+        **primary,
+        "alternatives": [c["suggested_for"] for c in candidates[1:]],
+        "available_slots": candidates,
+        "availability_basis": APPOINTMENT_AVAILABILITY_BASIS,
+        "suggestion_note": (
+            "Suggested slot only; no appointment is booked until you confirm this exact slot "
+            "or a coordinator confirms it."
+        ),
     }
 
 
@@ -1208,7 +1366,29 @@ def create_appointment_request(
     if not requested_for and not reason:
         raise PortalError("Choose a preferred date or describe what you need")
 
-    suggestion = _suggest_appointment_slot(requested_for, window)
+    chosen_slot = str(body.get("suggested_for") or "").strip()
+    if chosen_slot:
+        offered = _candidate_appointment_slots(conn, requested_for, window, code=code, limit=8)
+        chosen = next((c for c in offered if c["suggested_for"] == chosen_slot), None)
+        if chosen is None:
+            raise PortalError(
+                "That suggested slot is no longer available; choose one of the currently offered slots.",
+                status=409,
+                code="slot_unavailable",
+                extra={"available_slots": offered, "availability_basis": APPOINTMENT_AVAILABILITY_BASIS},
+            )
+        suggestion = {
+            **chosen,
+            "alternatives": [c["suggested_for"] for c in offered if c["suggested_for"] != chosen_slot][:3],
+            "available_slots": offered[:3],
+            "availability_basis": APPOINTMENT_AVAILABILITY_BASIS,
+            "suggestion_note": (
+                "Suggested slot only; no appointment is booked until you confirm this exact slot "
+                "or a coordinator confirms it."
+            ),
+        }
+    else:
+        suggestion = _suggest_appointment_slot(conn, requested_for, window, code=code)
     request_uid = f"REQ-{uuid.uuid4().hex[:10].upper()}"
     task_uid = _create_task(
         conn,
@@ -1486,13 +1666,14 @@ def confirm_appointment_request_by_patient(
     if not suggested_for:
         requested = str(row["requested_for"] or "").strip()
         window = str(row["preferred_window"] or "any").strip().lower()
-        suggestion = _suggest_appointment_slot(requested, window)
+        suggestion = _suggest_appointment_slot(conn, requested, window, code=code, exclude_request_uid=request_uid)
         suggested_for = suggestion["suggested_for"]
         suggested_window = suggestion["suggested_window"]
         conn.execute(
             "UPDATE patient_requests SET suggested_for = ?, suggested_window = ?, updated_at = ? WHERE request_uid = ? AND status IN ('submitted','acknowledged')",
             (suggested_for, suggested_window, now_iso(), request_uid),
         )
+        conn.commit()
         row = conn.execute("SELECT * FROM patient_requests WHERE request_uid = ? AND code = ?", (request_uid, code)).fetchone()
         if not row:
             raise PortalError("Request not found", status=404, code="not_found")
@@ -1507,6 +1688,42 @@ def confirm_appointment_request_by_patient(
             }
         if row["status"] not in ("submitted", "acknowledged"):
             raise PortalError("This appointment request cannot be confirmed in its current state", status=409, code="invalid_state")
+    else:
+        # Never silently substitute a different slot: if the displayed slot went
+        # stale or conflicted, re-suggest and require a fresh explicit confirmation.
+        parsed_slot = _parse_dt(suggested_for)
+        if parsed_slot is not None and parsed_slot.tzinfo is None:
+            parsed_slot = parsed_slot.replace(tzinfo=timezone.utc)
+        if (
+            parsed_slot is None
+            or parsed_slot < _utcnow() - timedelta(minutes=5)
+            or _slot_load(conn, suggested_for, code=code, exclude_request_uid=request_uid)["conflict"]
+        ):
+            requested = str(row["requested_for"] or "").strip()
+            window = str(row["preferred_window"] or suggested_window).strip().lower()
+            fresh = _suggest_appointment_slot(conn, requested, window, code=code, exclude_request_uid=request_uid)
+            now_ts = now_iso()
+            conn.execute(
+                "UPDATE patient_requests SET suggested_for = ?, suggested_window = ?, updated_at = ? WHERE request_uid = ? AND status IN ('submitted','acknowledged')",
+                (fresh["suggested_for"], fresh["suggested_window"], now_ts, request_uid),
+            )
+            _audit(
+                conn,
+                actor=actor,
+                role=role,
+                action="patient_appointment_slot_resuggested",
+                resource_type="patient_request",
+                resource_id=request_uid,
+                region_code=region_code,
+                detail={"previous_slot": suggested_for, "suggested_slot": fresh["suggested_for"]},
+            )
+            conn.commit()
+            raise PortalError(
+                "That suggested slot is no longer available. Review the newly suggested slot and confirm it explicitly.",
+                status=409,
+                code="slot_unavailable",
+                extra={"suggested_slot": fresh},
+            )
 
     scheduling = _schedule_appointment_request(
         conn,

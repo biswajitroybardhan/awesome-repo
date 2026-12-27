@@ -95,6 +95,7 @@ body {
   border-radius: 16px; padding: 5px 10px; font-size: 12px; cursor: pointer;
 }
 .chip:hover { border-color: var(--accent); color: var(--accent); }
+.chip.selected { border-color: var(--accent); background: var(--accent); color: #fff; }
 
 .tabbar {
   background: var(--surface);

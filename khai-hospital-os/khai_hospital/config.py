@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 from pathlib import Path
@@ -9,9 +10,44 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 
+def _int_setting(overrides: dict, key: str, env_key: str) -> int:
+    """Parse a non-negative integer setting without crashing on operator typos."""
+    raw = overrides.get(key)
+    if raw is None:
+        raw = os.environ.get(env_key, "")
+    try:
+        return max(0, int(str(raw).strip() or "0"))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _bool_setting(overrides: dict, key: str, env_key: str) -> bool:
+    raw = overrides.get(key)
+    if raw is None:
+        raw = os.environ.get(env_key, "0")
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_group_mapping(overrides: dict, key: str, env_key: str) -> dict[str, str]:
+    raw = overrides.get(key)
+    if raw is None:
+        raw = os.environ.get(env_key, "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {str(k).strip(): str(v).strip() for k, v in parsed.items() if str(k).strip() and str(v).strip()}
+
+
 def load_config(overrides: dict | None = None) -> dict:
     """Resolve runtime configuration from environment variables and optional overrides."""
     overrides = overrides or {}
+    group_role_map = _parse_group_mapping(overrides, "IDP_GROUP_ROLE_MAP", "KHAI_IDP_GROUP_ROLE_MAP")
+    group_site_map = _parse_group_mapping(overrides, "IDP_GROUP_SITE_MAP", "KHAI_IDP_GROUP_SITE_MAP")
     env_mode = (overrides.get("ENV") or os.environ.get("KHAI_ENV", "development")).strip().lower()
     is_prod = env_mode == "production"
 
@@ -217,6 +253,32 @@ def load_config(overrides: dict | None = None) -> dict:
         "NUTRITION_MAX_IMAGE_BYTES": nutrition_max_bytes,
         # Retained by default (no auto-delete in this MVP); set 0/unset to keep.
         "NUTRITION_PROVIDER": "none",
+        # DR / BCP evidence (G-20). Targets are operator-declared; drill evidence is
+        # a recorded restore-drill report produced by `python -m khai_hospital.cli drill-restore`.
+        "DR_RPO_MINUTES": _int_setting(overrides, "DR_RPO_MINUTES", "KHAI_DR_RPO_MINUTES"),
+        "DR_RTO_MINUTES": _int_setting(overrides, "DR_RTO_MINUTES", "KHAI_DR_RTO_MINUTES"),
+        "DR_DRILL_REPORT_PATH": str(overrides.get("DR_DRILL_REPORT_PATH") or os.environ.get("KHAI_DR_DRILL_REPORT_PATH", "")).strip(),
+        # Enterprise identity / IGA baseline (G-15/G-17). Flags are planning/config
+        # surfaces only; no OIDC/SAML/MFA/SCIM 2.0 federation is implemented here.
+        "SSO_ENABLED": _bool_setting(overrides, "SSO_ENABLED", "KHAI_SSO_ENABLED"),
+        "SSO_PROVIDER": str(overrides.get("SSO_PROVIDER") or os.environ.get("KHAI_SSO_PROVIDER", "")).strip().lower(),
+        "SSO_ISSUER": str(overrides.get("SSO_ISSUER") or os.environ.get("KHAI_SSO_ISSUER", "")).strip(),
+        "SSO_CLIENT_ID": str(overrides.get("SSO_CLIENT_ID") or os.environ.get("KHAI_SSO_CLIENT_ID", "")).strip(),
+        "SSO_METADATA_URL": str(overrides.get("SSO_METADATA_URL") or os.environ.get("KHAI_SSO_METADATA_URL", "")).strip(),
+        "MFA_REQUIRED": _bool_setting(overrides, "MFA_REQUIRED", "KHAI_MFA_REQUIRED"),
+        "SCIM_ENABLED": _bool_setting(overrides, "SCIM_ENABLED", "KHAI_SCIM_ENABLED"),
+        "SERVICE_IDENTITY_TTL_MINUTES": min(
+            1440, max(1, _int_setting(overrides, "SERVICE_IDENTITY_TTL_MINUTES", "KHAI_SERVICE_IDENTITY_TTL_MINUTES") or 60)
+        ),
+        "IDP_GROUP_ROLE_MAP": group_role_map,
+        "IDP_GROUP_SITE_MAP": group_site_map,
+        # N-05 observe-only shadow deployment. Strictly read-only against the
+        # clinical database; proposals are queued in a separate sandbox DB.
+        "SHADOW_MODE": _bool_setting(overrides, "SHADOW_MODE", "KHAI_SHADOW_MODE"),
+        "SHADOW_DB_PATH": str(overrides.get("SHADOW_DB_PATH") or os.environ.get("KHAI_SHADOW_DB_PATH", "")).strip()
+        or str(data_dir / "khai_shadow.db"),
     }
     cfg.update(overrides)
+    cfg["IDP_GROUP_ROLE_MAP"] = group_role_map
+    cfg["IDP_GROUP_SITE_MAP"] = group_site_map
     return cfg

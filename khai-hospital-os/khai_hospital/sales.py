@@ -17,7 +17,12 @@ from typing import Any
 
 from .billing import PLANS
 from .db import now_iso
+from .dr_readiness import evaluate_dr_readiness
+from .governance import compute_governance_evidence
+from .identity import compute_identity_evidence
 from .security import append_audit, verify_audit_chain
+from .shadow import compute_shadow_evidence
+from .tenancy import compute_tenancy_evidence
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _ALLOWED_STATUS = {"new", "contacted", "qualified", "pilot_scheduled", "won", "lost", "spam"}
@@ -179,6 +184,8 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
     jwt_source = str(cfg.get("JWT_SOURCE") or "")
     data_key_source = str(cfg.get("DATA_KEY_SOURCE") or "")
     webhook_secret = str(cfg.get("PAYMENT_WEBHOOK_SECRET") or "")
+    dr = evaluate_dr_readiness(cfg)
+    identity_ev = compute_identity_evidence(cfg, conn)
     checks = [
         {
             "id": "https_hsts",
@@ -243,6 +250,8 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
             ),
             "detail": "Set KHAI_PUBLIC_BASE_URL to the public HTTPS origin (localhost default is not published as Canonical).",
         },
+        *dr["checks"],
+        *identity_ev["checks"],
     ]
     passed = sum(1 for c in checks if c["ok"])
     # Capabilities a buyer will ask about that this release cannot evidence yet.
@@ -253,13 +262,24 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
             "id": "sso_scim",
             "label": "Enterprise SSO / SCIM",
             "status": "not_yet_evidenced",
-            "detail": "Local PBKDF2 passwords and self-issued JWT only; OIDC/SAML, MFA and SCIM 2.0 are roadmap items.",
+            "detail": (
+                "Local PBKDF2 passwords and self-issued JWT remain the authentication path. In-app IGA lifecycle hooks "
+                "(group→role mapping, provision/deprovision, session revocation, identity audit CSV) and scoped, expiring "
+                "service identities are implemented, but OIDC/SAML federation, MFA enforcement, SCIM 2.0 endpoints, and a "
+                "live IdP integration test are not. See /api/admin/identity/evidence and docs/ENTERPRISE_IDENTITY_AND_SERVICE_IDENTITIES.md."
+            ),
         },
         {
             "id": "site_tenancy",
-            "label": "Multi-site tenancy",
-            "status": "not_yet_evidenced",
-            "detail": "Single-site SQLite appliance; org/site hierarchy and row-level scoping are roadmap items.",
+            "label": "Multi-site tenancy (in-app baseline)",
+            "status": "evidenced" if compute_tenancy_evidence(conn)["all_checks_ok"] else "not_yet_evidenced",
+            "detail": (
+                "Org/chain→site→ward hierarchy, explicit user/service site scopes, row-level site scoping on "
+                "clinical APIs, IdP-group→site mapping hooks, and a PHI-free cross-site KPI rollup are implemented "
+                "and tested (docs/MULTI_SITE_TENANCY_AND_SHADOW_MODE.md). This is one SQLite appliance: not "
+                "cryptographic tenant isolation, per-tenant encryption keys, physical separation, replication, "
+                "or independent assurance."
+            ),
         },
         {
             "id": "third_party_assurance",
@@ -267,12 +287,7 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
             "status": "not_yet_evidenced",
             "detail": "Controls are implemented and mapped, but no independent audit report or certificate is held in this repo.",
         },
-        {
-            "id": "ha_dr",
-            "label": "HA / DR evidence (RPO / RTO)",
-            "status": "not_yet_evidenced",
-            "detail": "WAL-consistent backup-db and restore-db exist; no documented RPO/RTO, failover or completed restore drill is bundled.",
-        },
+        dr["evidence_gap"],
         {
             "id": "terminology_conformance",
             "label": "Terminology & profile conformance",
@@ -307,8 +322,16 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
         "readiness_checks": checks,
         "readiness_score": {"passed": passed, "total": len(checks), "percent": round((passed / len(checks)) * 100)},
         "evidence_gaps": evidence_gaps,
-        "evidence_summary": {"evidenced": 0, "not_yet_evidenced": len(evidence_gaps)},
+        "evidence_summary": {
+            "evidenced": sum(1 for g in evidence_gaps if g["status"] == "evidenced"),
+            "not_yet_evidenced": sum(1 for g in evidence_gaps if g["status"] != "evidenced"),
+        },
         "audit_chain": {"ok": audit_ok, "entries": audit.get("checked", audit.get("entries", 0))},
+        "dr_readiness": {"targets": dr["targets"], "latest_drill": dr["latest_drill"]},
+        "enterprise_identity": identity_ev,
+        "clinical_governance": compute_governance_evidence(conn),
+        "shadow_mode": compute_shadow_evidence(cfg["SHADOW_DB_PATH"], cfg),
+        "tenancy": compute_tenancy_evidence(conn),
         "commercial_model": "B2B hospital/clinic SaaS + implementation/support; no PHI resale; no ads.",
         "clinical_safety": "Decision support only; human review/sign-off required for clinical actions.",
     }

@@ -61,24 +61,31 @@ Configure via environment variables or your secret manager (Kubernetes Secrets, 
 
 ### Quarterly restore drill (recommended evidence)
 
-Run this in staging first; never restore over a live database while the app is running.
+Run this in staging first; never restore over a live database while the app is running. Declare your site's RPO/RTO targets in the environment (`KHAI_DR_RPO_MINUTES`, `KHAI_DR_RTO_MINUTES`, `KHAI_DR_DRILL_REPORT_PATH`) — the software does not invent or commit recovery objectives for you.
 
 ```bash
 # 1. Take a WAL-consistent backup
 python -m khai_hospital.cli backup-db --output /secure/backups/khai-YYYYMMDD.db
 
-# 2. Restore into a separate verification target (no --force needed when absent)
+# 2. Run a staged, verified restore drill into an isolated target and write the report
+python -m khai_hospital.cli drill-restore \
+  --source /secure/backups/khai-YYYYMMDD.db \
+  --target /secure/drill/khai_drill.db \
+  --report /secure/backups/dr_drill_report.json \
+  --backup-created-at 2026-12-23T09:00:00Z
+
+# 3. Check the recorded evidence against your declared targets (exit 0 = evidenced, 2 = not yet)
+python -m khai_hospital.cli dr-readiness
+
+# 4. For a real production restore: stop the app first, then restore explicitly
 python -m khai_hospital.cli restore-db \
   --source /secure/backups/khai-YYYYMMDD.db \
-  --target /tmp/restore-drill/khai_hospital.db
+  --target /var/lib/khai-hospital-os/khai_hospital.db --force
 
-# 3. Verify the restored audit chain and record the result
-python -m khai_hospital.cli verify-audit   # with KHAI_DB_PATH pointed at the restored file
-
-# 4. Restart the app against the restored copy and run the smoke checklist below
+# 5. Restart the app and run verify-audit plus the smoke checklist below
 ```
 
-Record the drill date, source backup, target, integrity result, audit-chain result, RPO achieved, and RTO achieved. For a real production restore, stop the app first, then pass `--force` to replace the configured database. A `database_restored` audit entry is written into the restored database automatically.
+The drill report records the source SHA-256, `integrity_check`, audit-chain validity, measured RPO (basis labelled), and measured staged-restore time, and appends `dr_restore_drill_completed` to the drill DB's hash chain. `/api/admin/readiness` (admin-only) reports `ha_dr` as `evidenced` only when targets are configured, the drill passes, and both measured values meet the targets. This is local drill evidence only — not HA/failover/replication, an end-to-end service-RTO measurement, or independent assurance. See `docs/DR_DRILL_EVIDENCE.md` for exact fields and remaining gaps.
 
 - **Retention:** align with your legal basis and retention policy. Use in-app/admin retention tools only as designed and with audit trails. Do not delete data required for legal hold.
 - **Minimization:** only collect/store fields needed for the documented workflows.
@@ -92,6 +99,9 @@ Record the drill date, source backup, target, integrity result, audit-chain resu
 - Admin surfaces: restrict to trusted networks/VPN where feasible; enforce strong auth and MFA at the IdP/VPN layer if used.
 - Rate limiting / abuse: app-level `Flask-Limiter` limits staff/portal login, password change and exports by default (`KHAI_RATE_LIMIT_DEFAULT`). With multiple workers/instances set `KHAI_RATE_LIMIT_STORAGE_URI` to a shared Redis store, and still consider WAF/reverse-proxy limits for login and public endpoints.
 - Monitoring: alert on spikes in 401/403, 5xx, webhook signature failures, and unusual PDF/export volume.
+- Identity hygiene: local PBKDF2 staff accounts remain the fallback; use `/api/admin/identity/revoke-sessions` on offboarding or suspected compromise. If running scheduled agent sweeps, issue a short-TTL `agents:run`-only service identity via `/api/admin/identity/service-identities`, store the token in your secret manager, and revoke on rotation (`docs/ENTERPRISE_IDENTITY_AND_SERVICE_IDENTITIES.md`). Setting `KHAI_SSO_ENABLED=1` or `KHAI_SCIM_ENABLED=1` does **not** enable OIDC/SAML/MFA/SCIM 2.0; `sso_scim` stays `not_yet_evidenced`.
+- Multi-site scoping (G-16): assign explicit per-user site scopes via `/api/admin/tenancy/scope` and optional `KHAI_IDP_GROUP_SITE_MAP`. Existing staff receive all active sites on upgrade—narrow them before multi-site rollout. `X-Site-Code` selects one in-scope site. The PHI-free `/api/admin/tenancy/rollup` is aggregate only. This is one SQLite appliance with in-app row-level scoping: **not cryptographic tenant isolation**, per-tenant encryption keys, or physical separation (`docs/MULTI_SITE_TENANCY_AND_SHADOW_MODE.md`).
+- Observe-only evaluation (N-05): set `KHAI_SHADOW_MODE=1` with a separate `KHAI_SHADOW_DB_PATH` on an existing replica/staging copy. All clinical writes are blocked (`403 shadow_mode_read_only`); `/api/shadow/sweep` opens the source DB read-only (`mode=ro`, `query_only=ON`), verifies its SHA-256 before/after, and queues PHI-free proposals in an isolated hash-chained DB. Collect 30–60 days of human acceptance/override data before enabling any human-signed actions. Shadow mode is not a substitute for production access control.
 - After upgrades: re-run `compileall` + full `unittest discover -s tests -v` in `khai-hospital-os` before promoting to production.
 
 ## Patient Portal & consumer flows (detailed)

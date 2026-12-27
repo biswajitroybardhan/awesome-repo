@@ -585,9 +585,19 @@ def run_hospital_wide_sweep(
     actor: str,
     role: str,
     region_code: str,
+    site_codes: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Run all clinical agents across every active patient in the hospital cohort."""
-    codes = [r["code"] for r in conn.execute("SELECT code FROM patients ORDER BY code").fetchall()]
+    """Run all clinical agents across active patients (optionally restricted to sites)."""
+    if site_codes:
+        placeholders = ",".join("?" for _ in site_codes)
+        codes = [
+            r["code"]
+            for r in conn.execute(
+                f"SELECT code FROM patients WHERE site_code IN ({placeholders}) ORDER BY code", site_codes
+            ).fetchall()
+        ]
+    else:
+        codes = [r["code"] for r in conn.execute("SELECT code FROM patients ORDER BY code").fetchall()]
     totals = {
         "patients_processed": len(codes),
         "proposals_created": 0,
@@ -614,36 +624,63 @@ def run_hospital_wide_sweep(
     return totals
 
 
-def compute_ops_qc_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Hospital Operations & Quality Control Agent KPIs."""
+def _site_code_filter(site_scope: tuple[str, list[str]] | None, alias: str = "") -> tuple[str, list[str]]:
+    """Build an `AND EXISTS (...patients...)` SQL fragment for patient-derived tables."""
+    if not site_scope:
+        return "", []
+    from .tenancy import qualify_site_clause
+
+    site_sql, site_params = site_scope
+    prefix = f"{alias}." if alias else ""
+    return (
+        f" AND EXISTS (SELECT 1 FROM patients p WHERE p.code = {prefix}code AND {qualify_site_clause(site_sql)})",
+        list(site_params),
+    )
+
+
+def compute_ops_qc_metrics(
+    conn: sqlite3.Connection,
+    site_scope: tuple[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Hospital Operations & Quality Control Agent KPIs (optionally site-scoped)."""
+    from .tenancy import qualify_site_clause
+
     now = now_iso()
-    patients_total = conn.execute("SELECT COUNT(*) AS c FROM patients").fetchone()["c"]
-    days_total = conn.execute("SELECT COUNT(*) AS c FROM day_records").fetchone()["c"]
-    days_complete = conn.execute("SELECT COUNT(*) AS c FROM day_records WHERE completeness = 'complete'").fetchone()["c"]
+    patients_sql = (
+        f"SELECT COUNT(*) AS c FROM patients p WHERE {qualify_site_clause(site_scope[0])}"
+        if site_scope
+        else "SELECT COUNT(*) AS c FROM patients"
+    )
+    patients_total = conn.execute(patients_sql, site_scope[1] if site_scope else []).fetchone()["c"]
+    code_f, p = _site_code_filter(site_scope)
+    days_total = conn.execute(f"SELECT COUNT(*) AS c FROM day_records WHERE 1=1{code_f}", p).fetchone()["c"]
+    days_complete = conn.execute(
+        f"SELECT COUNT(*) AS c FROM day_records WHERE completeness = 'complete'{code_f}", p
+    ).fetchone()["c"]
     completeness_pct = round((days_complete / days_total) * 100, 1) if days_total else 0.0
 
-    open_tasks = conn.execute("SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open'").fetchone()["c"]
+    open_tasks = conn.execute(f"SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open'{code_f}", p).fetchone()["c"]
     critical_tasks = conn.execute(
-        "SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open' AND priority = 'critical'"
+        f"SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open' AND priority = 'critical'{code_f}", p
     ).fetchone()["c"]
     overdue_tasks = conn.execute(
-        "SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open' AND sla_due_at < ?",
-        (now,),
+        f"SELECT COUNT(*) AS c FROM review_tasks WHERE status = 'open' AND sla_due_at < ?{code_f}",
+        [now, *p],
     ).fetchone()["c"]
 
-    open_disc = conn.execute("SELECT COUNT(*) AS c FROM med_discrepancies WHERE status = 'open'").fetchone()["c"]
-    resolved_disc = conn.execute("SELECT COUNT(*) AS c FROM med_discrepancies WHERE status = 'resolved'").fetchone()["c"]
+    open_disc = conn.execute(f"SELECT COUNT(*) AS c FROM med_discrepancies WHERE status = 'open'{code_f}", p).fetchone()["c"]
+    resolved_disc = conn.execute(f"SELECT COUNT(*) AS c FROM med_discrepancies WHERE status = 'resolved'{code_f}", p).fetchone()["c"]
 
     pending_studies = conn.execute(
-        "SELECT COUNT(*) AS c FROM diagnostic_studies WHERE status != 'signed_off'"
+        f"SELECT COUNT(*) AS c FROM diagnostic_studies WHERE status != 'signed_off'{code_f}", p
     ).fetchone()["c"]
-    open_mdt = conn.execute("SELECT COUNT(*) AS c FROM mdt_cases WHERE status != 'closed'").fetchone()["c"]
+    open_mdt = conn.execute(f"SELECT COUNT(*) AS c FROM mdt_cases WHERE status != 'closed'{code_f}", p).fetchone()["c"]
     scheduled_followups = conn.execute(
-        "SELECT COUNT(*) AS c FROM followups WHERE status = 'scheduled'"
+        f"SELECT COUNT(*) AS c FROM followups WHERE status = 'scheduled'{code_f}", p
     ).fetchone()["c"]
 
     decided_props = conn.execute(
-        "SELECT decision, COUNT(*) AS c FROM agent_proposals GROUP BY decision"
+        f"SELECT decision, COUNT(*) AS c FROM agent_proposals WHERE 1=1{code_f} GROUP BY decision", p
     ).fetchall()
     dec_map = {r["decision"]: r["c"] for r in decided_props}
     total_decided = dec_map.get("accepted", 0) + dec_map.get("edited", 0) + dec_map.get("rejected", 0)
@@ -655,7 +692,7 @@ def compute_ops_qc_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
 
     from .early_warning import cohort_ews_summary
 
-    ews = cohort_ews_summary(conn)
+    ews = cohort_ews_summary(conn, site_scope=site_scope)
 
     return {
         "patients_total": patients_total,

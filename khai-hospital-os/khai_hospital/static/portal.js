@@ -4,7 +4,7 @@
 
   const TOKEN_KEY = "khai_portal_token";
   const LANG_KEY = "khai_portal_lang";
-  const state = { token: sessionStorage.getItem(TOKEN_KEY) || "", meta: null, summary: null, lang: "en" };
+  const state = { token: sessionStorage.getItem(TOKEN_KEY) || "", meta: null, summary: null, lang: "en", chosenSlot: "" };
   try {
     state.lang = localStorage.getItem(LANG_KEY) || "en";
   } catch (_error) {
@@ -446,18 +446,72 @@
     });
   }
 
-    async function confirmSuggestedAppointment(requestUid, button) {
+  function slotLabel(value) {
+    return String(value || "").replace("T", " ").replace(":00:00Z", " UTC");
+  }
+
+  // One tap on the labelled button IS the patient's explicit confirmation.
+  async function confirmSuggestedAppointment(requestUid, button) {
     if (!requestUid) return;
-    const ok = window.confirm(tr("ui_confirm_suggested_slot_confirm", "Confirm this suggested appointment slot? It will only be booked after this confirmation."));
-    if (!ok) return;
     if (button) button.disabled = true;
     try {
       const result = await api(`/api/portal/appointments/${encodeURIComponent(requestUid)}/confirm`, { method: "POST", body: JSON.stringify({}) });
       toast(result.message || tr("ui_appointment_confirmed", "Appointment confirmed."));
       await loadSummary();
+      await renderSlotSuggestions();
     } catch (error) {
       toast(error.message, true);
+      if (error.status === 409 && error.payload && error.payload.suggested_slot) {
+        await loadSummary();
+        await renderSlotSuggestions();
+      }
       if (button) button.disabled = false;
+    }
+  }
+
+  async function renderSlotSuggestions() {
+    const box = $("portal-appt-suggestions");
+    if (!box || !state.token) return;
+    const dateVal = $("portal-appt-date") ? $("portal-appt-date").value : "";
+    const windowVal = $("portal-appt-window") ? $("portal-appt-window").value : "any";
+    const wrap = clear(box);
+    wrap.appendChild(el("div", "small-txt muted", tr("ui_slot_loading", "Checking suggested appointment slots…")));
+    try {
+      const q = new URLSearchParams({ window: windowVal });
+      if (dateVal) q.set("requested_for", dateVal);
+      const result = await api("/api/portal/appointments/suggestions?" + q.toString());
+      const slots = Array.isArray(result.suggested_slots) ? result.suggested_slots : [];
+      const out = clear(box);
+      if (!slots.length) {
+        state.chosenSlot = "";
+        out.appendChild(el("div", "small-txt muted", tr("ui_no_slots_available", "No suggested slots right now. Try another date or time window.")));
+        return;
+      }
+      if (state.chosenSlot && !slots.some((s) => s.suggested_for === state.chosenSlot)) state.chosenSlot = "";
+      out.appendChild(el("div", "small-txt muted", tr("ui_slots_not_booked", "Suggested slots (not booked until you confirm):")));
+      const row = el("div", "chip-row");
+      slots.forEach((slot) => {
+        const chip = el("button", "chip" + (slot.suggested_for === state.chosenSlot ? " selected" : ""), slotLabel(slot.suggested_for));
+        chip.type = "button";
+        chip.setAttribute("data-slot", slot.suggested_for);
+        chip.addEventListener("click", () => {
+          state.chosenSlot = slot.suggested_for;
+          row.querySelectorAll(".chip").forEach((node) => {
+            node.classList.toggle("selected", node.getAttribute("data-slot") === state.chosenSlot);
+          });
+          const hint = $("portal-appt-slot-hint");
+          if (hint) hint.textContent = trf("ui_chosen_slot_hint", "Selected suggestion: {value} (not booked yet).", { value: slotLabel(state.chosenSlot) });
+        });
+        row.appendChild(chip);
+      });
+      out.appendChild(row);
+      const hint = el("div", "small-txt muted mt-6", state.chosenSlot
+        ? trf("ui_chosen_slot_hint", "Selected suggestion: {value} (not booked yet).", { value: slotLabel(state.chosenSlot) })
+        : tr("ui_slot_availability_basis", result.availability_basis || "Availability checked against local scheduled slots; not a live EMR calendar."));
+      hint.id = "portal-appt-slot-hint";
+      out.appendChild(hint);
+    } catch (error) {
+      clear(box).appendChild(el("div", "small-txt muted", error.message || tr("ui_slots_unavailable", "Suggested slots are unavailable right now.")));
     }
   }
 
@@ -484,16 +538,22 @@
       if (req.created_at) bits.push(trf("ui_sent_prefix", "Sent {value}", { value: req.created_at }));
       if (bits.length) box.appendChild(el("div", "small-txt muted mt-6", bits.join(" · ")));
       if (req.suggested_for) {
-        box.appendChild(el("div", "small-txt mt-6", trf("ui_suggested_slot", "Suggested slot (not booked until you confirm): {value}", { value: req.suggested_for })));
+        const windowPart = req.suggested_window && req.suggested_window !== "any" ? " · " + statusText(req.suggested_window) : "";
+        box.appendChild(el("div", "small-txt mt-6", trf("ui_suggested_slot", "Suggested slot (not booked until you confirm): {value}", { value: slotLabel(req.suggested_for) + windowPart })));
+      }
+      if (req.confirmed_by_role && req.confirmed_at) {
+        box.appendChild(el("div", "small-txt muted mt-6", trf("ui_slot_confirmed_by", "Confirmed by {role} at {value}", { role: statusText(req.confirmed_by_role), value: req.confirmed_at })));
       }
       if (req.reason) box.appendChild(el("div", "small-txt mt-6", req.reason));
       if (req.resolution_note) box.appendChild(el("div", "small-txt mt-6", trf("ui_care_team_prefix", "Care team: {value}", { value: req.resolution_note })));
       if (req.request_type === "appointment" && ["submitted", "acknowledged"].includes(req.status) && req.suggested_for) {
         const actions = el("div", "actions-row mt-6");
-        const confirmBtn = el("button", "btn primary small", tr("ui_confirm_suggested_slot_btn", "Confirm suggested slot"));
+        const confirmBtn = el("button", "btn primary small", trf("ui_confirm_suggested_slot_btn", "Confirm {value}", { value: slotLabel(req.suggested_for) }));
         confirmBtn.type = "button";
+        confirmBtn.setAttribute("data-confirm-slot", req.suggested_for);
         confirmBtn.addEventListener("click", () => confirmSuggestedAppointment(req.request_uid, confirmBtn));
         actions.appendChild(confirmBtn);
+        actions.appendChild(el("span", "small-txt muted", tr("ui_one_tap_confirm_note", "One tap books this exact slot.")));
         box.appendChild(actions);
       }
       wrap.appendChild(box);
@@ -745,6 +805,7 @@
       sessionStorage.setItem(TOKEN_KEY, result.token);
       $("portal-pin").value = "";
       await loadSummary();
+      await renderSlotSuggestions();
     } catch (error) {
       $("portal-login-error").textContent = error.message;
       show($("portal-login-error"), true);
@@ -843,13 +904,16 @@
           preferred_window: $("portal-appt-window").value,
           mode: $("portal-appt-mode").value,
           reason,
+          suggested_for: state.chosenSlot || undefined,
           use_credit: Boolean($("portal-appt-use-credit") && $("portal-appt-use-credit").checked),
         }),
       });
       resultNode.textContent = result.message || tr("ui_appt_default_response", "Your appointment request was sent.");
       show(resultNode, true);
       $("portal-appt-reason").value = "";
+      state.chosenSlot = "";
       await loadSummary();
+      await renderSlotSuggestions();
     } catch (error) {
       toast(error.message, true);
     }
@@ -920,6 +984,10 @@
     $("portal-checkin-form").addEventListener("submit", handleCheckin);
     $("portal-refill-form").addEventListener("submit", handleRefill);
     $("portal-appointment-form").addEventListener("submit", handleAppointment);
+    ["portal-appt-date", "portal-appt-window"].forEach((id) => {
+      const input = $(id);
+      if (input) input.addEventListener("change", () => { state.chosenSlot = ""; renderSlotSuggestions(); });
+    });
 
     const vitalsForm = $("portal-vitals-form");
     if (vitalsForm) {
@@ -1082,6 +1150,7 @@
 
     if (state.token) {
       await loadSummary();
+      await renderSlotSuggestions();
     } else {
       signInView("");
     }

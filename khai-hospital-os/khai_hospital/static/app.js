@@ -336,9 +336,24 @@
         <div class="small-txt muted">${p.confidence_note}</div>
         <div class="small-txt">${p.rationale}</div>
         ${isDxDraft ? '<div class="small-txt muted mt-6">Not a diagnosis. Clinician review/sign-off required before any action.</div>' : ''}
-        <div class="small-txt muted">Evidence: <code>${p.evidence_json}</code></div>
+        <div class="small-txt muted">Evidence: <code>${escapeHtml(p.evidence_json || '')}</code></div>
+        ${p.review_rationale ? `<div class="small-txt mt-6"><strong>Reviewed:</strong> ${escapeHtml(p.review_rationale)}${p.reviewer_qualification ? ' · ' + escapeHtml(p.reviewer_qualification) : ''}${p.review_basis ? ' · basis: ' + escapeHtml(p.review_basis) : ''}</div>` : ''}
       `;
       if (p.decision === 'pending') {
+        const rationale = document.createElement('input');
+        rationale.type = 'text';
+        rationale.maxLength = 1000;
+        rationale.className = 'mt-6';
+        rationale.placeholder = 'Review rationale (required for auditable human decision)';
+        rationale.setAttribute('aria-label', 'Review rationale');
+        const basis = document.createElement('input');
+        basis.type = 'text';
+        basis.maxLength = 500;
+        basis.className = 'mt-6';
+        basis.placeholder = 'Review basis / cited source (optional)';
+        basis.setAttribute('aria-label', 'Review basis');
+        box.appendChild(rationale);
+        box.appendChild(basis);
         const row = document.createElement('div');
         row.className = 'actions-row';
         row.classList.add('mt-6');
@@ -347,13 +362,25 @@
           b.className = dec === 'accepted' ? 'btn primary small' : 'btn ghost small';
           b.textContent = dec[0].toUpperCase() + dec.slice(1);
           b.addEventListener('click', async () => {
+            const reviewRationale = rationale.value.trim();
+            if (!reviewRationale) {
+              showToast('Enter a review rationale before deciding');
+              rationale.focus();
+              return;
+            }
             try {
               await api(`/api/proposals/${p.proposal_uid}/decision`, {
                 method: 'POST',
-                body: JSON.stringify({ decision: dec, note: `Clinician marked ${dec}` }),
+                body: JSON.stringify({
+                  decision: dec,
+                  note: reviewRationale,
+                  rationale: reviewRationale,
+                  review_basis: basis.value.trim(),
+                }),
               });
               showToast(`Proposal ${dec}`);
               await refreshDashboard();
+              await refreshGovernanceEvidence();
             } catch (e) { showToast(e.message); }
           });
           row.appendChild(b);
@@ -731,7 +758,11 @@
     $('plan-high-alert').checked = plan ? !!plan.high_alert : false;
     $('plan-instruction').value = plan ? (plan.instruction_text || '') : '';
     const card = $('instruction-card');
-    if (card) card.classList.add('hidden');
+    // A background refresh of the same order must not hide a card the user just opened.
+    if (card && card.dataset.orderUid && card.dataset.orderUid !== orderUid) {
+      card.classList.add('hidden');
+      delete card.dataset.orderUid;
+    }
     const status = $('plan-status');
     if (!status) return;
     if (!plan) {
@@ -1106,6 +1137,39 @@
       <div class="small-txt">Offline sync: ${h.active_sync_devices} active device(s) · ${h.stale_sync_devices} stale · ${h.sync_coverage_pct}% patient coverage</div>
       <ul class="plan-features mt-6">${data.recommendations.map((r) => `<li>${r}</li>`).join('')}</ul>
     `;
+  }
+
+  async function refreshGovernanceEvidence() {
+    const useBox = $('intended-use-box');
+    const oversightBox = $('oversight-evidence-box');
+    if (!useBox || !oversightBox) return;
+    if (!state.user) {
+      useBox.textContent = 'Sign in to view the versioned intended-use register.';
+      oversightBox.textContent = 'Sign in to view recorded human-review evidence.';
+      return;
+    }
+    try {
+      const [use, evidence] = await Promise.all([
+        api('/api/governance/intended-use'),
+        api('/api/governance/oversight-evidence'),
+      ]);
+      useBox.innerHTML = `
+        <div class="item-head"><strong>Intended-use register v${escapeHtml(use.version)}</strong><span class="badge muted">${escapeHtml(use.status)}</span></div>
+        <p class="small-txt muted mt-6 mb-0">${escapeHtml(use.notice)}</p>
+        <div class="list-stack mt-8">${(use.functions || []).map((f) => `
+          <div class="item-box">
+            <div class="item-head"><strong>${escapeHtml(f.name)}</strong><span class="badge muted">${escapeHtml(f.function_id)}</span></div>
+            <div class="small-txt"><strong>Intended:</strong> ${escapeHtml(f.intended_use)}</div>
+            <div class="small-txt"><strong>Not intended:</strong> ${escapeHtml(f.not_intended_for)}</div>
+            <div class="small-txt muted">Oversight: ${escapeHtml(f.human_oversight)}</div>
+          </div>`).join('')}</div>`;
+      const o = evidence.oversight || {};
+      oversightBox.innerHTML = `
+        <div class="item-head"><strong>Recorded human-review evidence</strong><span class="badge muted">${escapeHtml(evidence.intended_use_version)}</span></div>
+        <div class="small-txt mt-6">Decisions recorded: ${escapeHtml(String(o.decisions_recorded || 0))} · with rationale: ${escapeHtml(String(o.decisions_with_rationale || 0))} · with review basis: ${escapeHtml(String(o.decisions_with_review_basis || 0))} · with reviewer qualification: ${escapeHtml(String(o.decisions_with_reviewer_qualification || 0))}</div>
+        <div class="small-txt">Overrides (edited/rejected): ${escapeHtml(String(o.overrides_recorded || 0))} · with override reason: ${escapeHtml(String(o.overrides_with_reason || 0))} · distinct deciding accounts: ${escapeHtml(String(o.distinct_decided_by || 0))} · audit verification: ${escapeHtml(o.audit_verification || '')}</div>
+        <p class="small-txt muted mb-0">${escapeHtml(evidence.limits || '')}</p>`;
+    } catch (e) { useBox.textContent = e.message; oversightBox.textContent = e.message; }
   }
 
   function portalStatusClass(status) {
@@ -1831,6 +1895,7 @@
     await refreshToolkit();
     await refreshFollowupsAndAudit();
     await refreshSustainability();
+    await refreshGovernanceEvidence();
     await refreshPortal();
     await refreshBilling();
   }
@@ -1946,6 +2011,11 @@
       await refreshSustainability();
       showToast('Sustainability snapshot refreshed');
     } catch (e) { showToast(e.message); }
+  });
+
+  $('btn-gov-refresh').addEventListener('click', async () => {
+    await refreshGovernanceEvidence();
+    showToast('Governance evidence refreshed');
   });
 
   $('btn-retention-preview').addEventListener('click', async () => {
@@ -2205,6 +2275,7 @@
         <div class="small-txt muted mt-6">Next doses: ${next}</div>
         <div class="small-txt muted mt-6">${esc(card.safety_note)}</div>
       `;
+      el.dataset.orderUid = orderUid;
       el.classList.remove('hidden');
     } catch (e) { showToast(e.message); }
   });
@@ -2697,6 +2768,7 @@
       box.innerHTML = `<div class="small-txt muted">${escapeHtml(data.commercial_model)} ${escapeHtml(data.clinical_safety)}</div>
         <div class="small-txt mt-6"><strong>Security:</strong> ${escapeHtml(data.security_controls.csp)} A\u00b7 ${escapeHtml(data.security_controls.field_encryption)} A\u00b7 ${escapeHtml(data.security_controls.audit_log)}</div>
         <div class="small-txt muted mt-6">Evidence checks A\u00b7 audit chain ${data.audit_chain.ok ? 'verified (' + data.audit_chain.entries + ' entries)' : 'requires review'}. Config secrets are never shown.</div>
+        <div class="small-txt muted mt-6"><strong>Clinical governance:</strong> intended use ${escapeHtml((data.clinical_governance || {}).intended_use_version || 'unversioned')} A\u00b7 ${escapeHtml(String(((data.clinical_governance || {}).oversight || {}).decisions_with_rationale || 0))} human decision(s) with recorded rationale; in-product evidence only, not certification.</div>
         <div class="small-txt muted mt-6"><strong>Sales pipeline:</strong> ${escapeHtml(String(pipeline.total_leads || 0))} total (${byStatus}).</div>
         <div class="small-txt mt-6"><strong>Not yet evidenced:</strong> ${escapeHtml(String((data.evidence_summary || {}).not_yet_evidenced || 0))} item(s). Config checks passing does not mean independent assurance or shipped multi-site capability.</div>
         <div class="list-stack mt-8">${checks}</div>

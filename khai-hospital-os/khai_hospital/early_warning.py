@@ -297,9 +297,23 @@ def assess_patient(conn: sqlite3.Connection, code: str) -> dict[str, Any]:
     return assess_rows(code, rows)
 
 
-def cohort_ews_summary(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Compact cohort-level deterioration summary for dashboards and metrics."""
-    codes = [r["code"] for r in conn.execute("SELECT code FROM patients ORDER BY code").fetchall()]
+def cohort_ews_summary(
+    conn: sqlite3.Connection,
+    site_scope: tuple[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Compact cohort-level deterioration summary (optionally site-scoped)."""
+    if site_scope:
+        from .tenancy import qualify_site_clause
+
+        codes = [
+            r["code"]
+            for r in conn.execute(
+                f"SELECT code FROM patients p WHERE {qualify_site_clause(site_scope[0])} ORDER BY code",
+                site_scope[1],
+            ).fetchall()
+        ]
+    else:
+        codes = [r["code"] for r in conn.execute("SELECT code FROM patients ORDER BY code").fetchall()]
     counts = {"low": 0, "low_medium": 0, "medium": 0, "high": 0}
     sepsis_concerns = 0
     incomplete = 0

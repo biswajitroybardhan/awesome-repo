@@ -109,18 +109,29 @@ is created automatically.
 
 ### Appointment request
 
-`POST /api/portal/appointments` creates a coordinator-owned task with optional preferred
-date, window (`any/morning/afternoon/evening`), and mode (`in_person/video/phone`). Past
-dates are rejected. The request stores a **suggested slot** for review. No slot is booked
-automatically.
+`GET /api/portal/appointments/suggestions?requested_for=&window=` returns up to three
+conflict-checked weekday hour slots (read-only). Availability is computed conservatively from
+local `followups` (`status='scheduled'`) and pending `patient_requests` suggestions, with a
+per-hour capacity of 3 and a check against double-booking the same patient. It is **not** a
+live hospital EMR calendar; the response states this `availability_basis` explicitly.
 
-The patient sees the suggested slot in **Your requests** and can accept it only by pressing
-**Confirm suggested slot** and acknowledging the browser confirmation dialog. That action calls
+`POST /api/portal/appointments` creates a coordinator-owned task with optional preferred
+date, window (`any/morning/afternoon/evening`), mode (`in_person/video/phone`), and an
+optional `suggested_for` chosen from the currently offered slots. Past dates, arbitrary/forged
+slots, and slots at or over capacity are rejected. The request stores a **suggested slot** for
+review. No slot is booked automatically.
+
+The patient sees the exact suggested slot in **Your requests** and books it only by pressing
+the labelled one-tap **Confirm \<slot\>** button (the button click itself is the explicit
+confirmation; there is no second browser dialog). That action calls
 `POST /api/portal/appointments/<request_uid>/confirm`, which is entitlement-checked,
 consent-scoped, and audited (`patient_appointment_confirmed`); it creates a follow-up and
-resolves the linked coordinator task. Repeated confirms are idempotent for an already
-scheduled request. Staff can independently confirm/schedule the same request through the
-staff resolve endpoint; both paths are explicit human actions.
+resolves the linked coordinator task. If the displayed slot went stale or conflicted before
+the tap, confirm returns `409 slot_unavailable` with a freshly suggested slot, logs
+`patient_appointment_slot_resuggested`, and books **nothing** until the patient explicitly
+confirms the new slot. Repeated confirms are idempotent for an already scheduled request.
+Staff can independently confirm/schedule the same request through the staff resolve endpoint;
+both paths are explicit human actions.
 
 ### Staff resolution
 
@@ -145,8 +156,9 @@ Completing or declining a request also resolves the linked review task.
 | `GET` | `/api/portal/summary` | Consent-scoped record summary, including rule-based result explanations. |
 | `POST` | `/api/portal/checkins` | Submit a symptom check-in. |
 | `POST` | `/api/portal/refills` | Submit a refill request. |
-| `POST` | `/api/portal/appointments` | Submit an appointment request (suggested slot only). |
-| `POST` | `/api/portal/appointments/<uid>/confirm` | Explicitly confirm the suggested slot; books a follow-up. |
+| `GET` | `/api/portal/appointments/suggestions` | Read-only, conflict-aware suggested slots (no booking). |
+| `POST` | `/api/portal/appointments` | Submit an appointment request (suggested slot only; optional offered `suggested_for`). |
+| `POST` | `/api/portal/appointments/<uid>/confirm` | One-tap explicit confirmation of the displayed slot; books a follow-up or re-suggests on `409 slot_unavailable`. |
 | `POST` | `/api/portal/doses/<id>/record` | Record a patient-reported dose. |
 
 ### Staff (staff JWT)

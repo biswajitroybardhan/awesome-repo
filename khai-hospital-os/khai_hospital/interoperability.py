@@ -69,12 +69,17 @@ def _ensure_patient(
     sex: str = "unknown",
     ward_or_clinic: str = "Outpatient Chronic Care",
 ) -> None:
+    from .tenancy import site_for_region
+
     ts = now_iso()
+    site_code = site_for_region(conn, region_code) or ""
     conn.execute(
-        """INSERT INTO patients (code, age_band, sex, ward_or_clinic, region_code, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(code) DO UPDATE SET updated_at = excluded.updated_at""",
-        (code, age_band, sex, ward_or_clinic, region_code, ts, ts),
+        """INSERT INTO patients (code, age_band, sex, ward_or_clinic, region_code, site_code, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(code) DO UPDATE SET
+               site_code = CASE WHEN patients.site_code = '' THEN excluded.site_code ELSE patients.site_code END,
+               updated_at = excluded.updated_at""",
+        (code, age_band, sex, ward_or_clinic, region_code, site_code, ts, ts),
     )
 
 

@@ -34,7 +34,58 @@ CREATE TABLE IF NOT EXISTS users (
     department TEXT NOT NULL DEFAULT 'General Medicine',
     password_hash TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    identity_provider TEXT NOT NULL DEFAULT 'local',
+    external_id_hash TEXT NOT NULL DEFAULT '',
+    idp_groups_json TEXT NOT NULL DEFAULT '[]',
+    token_version INTEGER NOT NULL DEFAULT 1,
+    idp_deprovisioned_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS service_identities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    token_digest TEXT NOT NULL UNIQUE,
+    scopes_json TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    last_used_at TEXT,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    revoked_at TEXT,
+    site_codes_json TEXT NOT NULL DEFAULT '[]'
+);
+
+-- G-16 org/chain -> site -> ward hierarchy and explicit site scopes
+CREATE TABLE IF NOT EXISTS tenant_orgs (
+    org_code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    org_type TEXT NOT NULL DEFAULT 'hospital_chain',
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tenant_sites (
+    site_code TEXT PRIMARY KEY,
+    org_code TEXT NOT NULL REFERENCES tenant_orgs(org_code),
+    name TEXT NOT NULL,
+    region_code TEXT NOT NULL DEFAULT 'SG',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tenant_site_wards (
+    site_code TEXT NOT NULL REFERENCES tenant_sites(site_code),
+    ward TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (site_code, ward)
+);
+
+CREATE TABLE IF NOT EXISTS user_site_scopes (
+    username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+    site_code TEXT NOT NULL REFERENCES tenant_sites(site_code),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (username, site_code)
 );
 
 CREATE TABLE IF NOT EXISTS patients (
@@ -933,4 +984,28 @@ def init_db(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "patient_requests", "confirmed_by_role", "confirmed_by_role TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "patient_requests", "confirmed_at", "confirmed_at TEXT")
     _ensure_column(conn, "patient_requests", "followup_uid", "followup_uid TEXT NOT NULL DEFAULT ''")
+    # Clinical governance / independent human-review evidence on agent proposals
+    _ensure_column(conn, "agent_proposals", "review_rationale", "review_rationale TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "agent_proposals", "review_basis", "review_basis TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "agent_proposals", "reviewer_name", "reviewer_name TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "agent_proposals", "reviewer_qualification", "reviewer_qualification TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "agent_proposals", "override_reason", "override_reason TEXT NOT NULL DEFAULT ''")
+    # Enterprise identity / IGA baseline (G-15/G-17): additive local columns.
+    _ensure_column(conn, "users", "identity_provider", "identity_provider TEXT NOT NULL DEFAULT 'local'")
+    _ensure_column(conn, "users", "external_id_hash", "external_id_hash TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "users", "idp_groups_json", "idp_groups_json TEXT NOT NULL DEFAULT '[]'")
+    _ensure_column(conn, "users", "token_version", "token_version INTEGER NOT NULL DEFAULT 1")
+    _ensure_column(conn, "users", "idp_deprovisioned_at", "idp_deprovisioned_at TEXT")
+    conn.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS ux_users_idp_external
+           ON users(identity_provider, external_id_hash) WHERE external_id_hash != ''"""
+    )
+    # Multi-site tenancy (G-16): additive patient site assignment + service scope.
+    _ensure_column(conn, "patients", "site_code", "site_code TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "service_identities", "site_codes_json", "site_codes_json TEXT NOT NULL DEFAULT '[]'")
+    conn.commit()
+    # Idempotent default hierarchy; imports are deferred to avoid module cycles.
+    from .tenancy import ensure_default_tenancy
+
+    ensure_default_tenancy(conn, "SG")
     conn.commit()
