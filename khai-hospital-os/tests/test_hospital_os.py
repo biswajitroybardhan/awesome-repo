@@ -3609,6 +3609,137 @@ class MultiSiteTenancyTests(unittest.TestCase):
         self.assertEqual(idp.get_json()["site_codes"], ["SITE-SG"])
 
 
+class AssuranceAndHumanFactorsTests(unittest.TestCase):
+    """G-19 control-to-evidence map and N-06 k-anonymised human-factors telemetry."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "assurance.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_control_evidence_map_is_rbac_protected_honest_and_secret_free(self):
+        self.assertEqual(self.client.get("/api/admin/control-evidence-map").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        self.assertEqual(self.client.get("/api/admin/control-evidence-map", headers=clin).status_code, 403)
+        admin = self._auth(self._login("admin"))
+        res = self.client.get("/api/admin/control-evidence-map", headers=admin)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        self.assertEqual(data["control_count"], len(data["controls"]))
+        self.assertGreaterEqual(data["control_count"], 15)
+        by_id = {c["id"]: c for c in data["controls"]}
+        self.assertEqual(by_id["C-02"]["status"], "implemented_in_app")
+        self.assertEqual(by_id["C-12"]["status"], "not_yet_evidenced")
+        self.assertEqual(by_id["C-13"]["status"], "not_yet_evidenced")
+        self.assertEqual(by_id["C-14"]["status"], "not_yet_evidenced")
+        self.assertEqual(by_id["C-10"]["related_evidence_gap"]["status"], "evidenced")
+        self.assertEqual(by_id["C-09"]["related_evidence_gap"]["status"], "not_yet_evidenced")
+        self.assertIn("not independent assurance", data["notice"].lower())
+        self.assertTrue(all(c.get("limitations") and c.get("evidence") for c in data["controls"]))
+        body = json.dumps(data)
+        self.assertNotIn("JWT_SECRET", body)
+        self.assertNotIn("test-webhook-secret", body)
+        ready = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        self.assertEqual(ready["control_evidence_map"]["control_count"], data["control_count"])
+
+    def test_human_factors_telemetry_suppresses_small_cells_and_never_leaks_phi(self):
+        self.assertEqual(self.client.get("/api/governance/human-factors").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        admin = self._auth(self._login("admin"))
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=admin).status_code, 200)
+        pending = [
+            p["proposal_uid"]
+            for p in self.client.get("/api/dashboard", headers=admin).get_json()["proposals"]
+            if p["decision"] == "pending"
+        ]
+        self.assertGreaterEqual(len(pending), 2)
+        first = self.client.post(
+            f"/api/proposals/{pending[0]}/decision", headers=clin,
+            json={"decision": "accepted", "rationale": "Bedside review agrees with suggestion."},
+        )
+        self.assertEqual(first.status_code, 200, first.get_data(as_text=True))
+        second = self.client.post(
+            f"/api/proposals/{pending[1]}/decision", headers=clin,
+            json={"decision": "rejected", "rationale": "Repeat readings normal after review."},
+        )
+        self.assertEqual(second.status_code, 200, second.get_data(as_text=True))
+
+        small = self.client.get("/api/governance/human-factors", headers=clin)
+        self.assertEqual(small.status_code, 200, small.get_data(as_text=True))
+        s = small.get_json()
+        self.assertTrue(s["phi_free"])
+        self.assertEqual(s["decisions_total"], 2)
+        self.assertEqual(s["acceptance_without_edit"], 1)
+        self.assertEqual(s["override_count"], 1)
+        self.assertIsNone(s["override_rate_pct"])  # cell < k=5 suppressed
+        self.assertEqual(s["override_distribution_by_role"], {})
+        self.assertGreaterEqual(s["suppressed_role_cells"], 1)
+        self.assertEqual(s["individual_clinician_rows"], 0)
+        self.assertFalse(s["used_for_performance_ranking"])
+        raw = json.dumps(s)
+        for token in ("SGP01", "CHN02", "dr.chen", "Bedside review", "Repeat readings"):
+            self.assertNotIn(token, raw)
+
+        # Add 6 more synthetic decisions to cross the k>=5 reporting threshold.
+        conn = connect(self.db_path)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        for idx in range(6):
+            uid = f"PROP-HF-{idx:02d}"
+            created = (now - timedelta(minutes=30 + idx)).isoformat().replace("+00:00", "Z")
+            decided = (now - timedelta(minutes=10 + idx)).isoformat().replace("+00:00", "Z")
+            decision = "accepted" if idx < 4 else "edited"
+            conn.execute(
+                """INSERT INTO agent_proposals
+                   (proposal_uid, code, agent_name, rule_version, category, priority, title,
+                    rationale, evidence_json, confidence_note, decision, decided_by, decided_at, created_at)
+                   VALUES (?, 'SGP01', 'hf-test-agent', 'v1', 'early_warning', 'high', 'Synthetic',
+                           'Synthetic rationale', '[]', 'test', ?, ?, ?, ?)""",
+                (uid, decision, f"individual-reviewer-{idx}", decided, created),
+            )
+            append_audit(
+                conn, actor=f"individual-reviewer-{idx}", role="clinician",
+                action=f"proposal_{decision}", resource_type="agent_proposal",
+                resource_id=uid, region_code="SG", detail={"synthetic": True},
+            )
+        conn.commit()
+        conn.close()
+
+        full = self.client.get("/api/governance/human-factors", headers=admin).get_json()
+        self.assertEqual(full["decisions_total"], 8)
+        self.assertEqual(full["acceptance_without_edit"], 5)
+        self.assertEqual(full["override_count"], 3)
+        self.assertEqual(full["override_rate_pct"], 37.5)
+        self.assertEqual(full["acceptance_without_edit_pct"], 62.5)
+        self.assertEqual(full["override_distribution_by_role"], {"clinician": 8})
+        self.assertIsNotNone(full["median_time_to_decision_minutes"])
+        raw = json.dumps(full)
+        for token in ("SGP01", "individual-reviewer-0", "dr.chen", "admin"):
+            self.assertNotIn(token, raw)
+        ready_gov = self.client.get("/api/admin/readiness", headers=admin).get_json()["clinical_governance"]
+        self.assertEqual(ready_gov["human_factors"]["decisions_total"], 8)
+
+
 if __name__ == "__main__":
     unittest.main()
 

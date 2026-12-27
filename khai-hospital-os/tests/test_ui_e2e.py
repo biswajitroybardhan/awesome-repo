@@ -331,10 +331,15 @@ class HospitalUIE2ETest(unittest.TestCase):
             chosen_chip = portal.locator("#portal-appt-suggestions .chip").first
             chosen_slot = chosen_chip.get_attribute("data-slot")
             self.assertTrue(chosen_slot)
-            chosen_chip.click()
+            # Keyboard-only slot selection (partial N-03 accessibility evidence).
+            chosen_chip.focus()
+            portal.keyboard.press("Enter")
             self.assertIn("selected", chosen_chip.get_attribute("class"))
+            self.assertEqual(chosen_chip.get_attribute("aria-pressed"), "true")
+            self.assertEqual(portal.locator("#portal-appt-suggestions .chip[aria-pressed='true']").count(), 1)
             portal.fill("#portal-appt-reason", "Blood pressure review")
-            portal.click("#portal-appointment-form button[type='submit']")
+            portal.locator("#portal-appointment-form button[type='submit']").focus()
+            portal.keyboard.press("Enter")
             portal.wait_for_selector("#portal-appt-result:not(.hidden)")
             self.assertIn("coordinator", portal.inner_text("#portal-appt-result"))
             self.assertIn("No appointment is booked", portal.inner_text("#portal-appt-result"))
@@ -343,7 +348,9 @@ class HospitalUIE2ETest(unittest.TestCase):
             portal.wait_for_selector("#portal-requests button[data-confirm-slot]")
             confirm_btn = portal.locator("#portal-requests button[data-confirm-slot]").first
             self.assertEqual(confirm_btn.get_attribute("data-confirm-slot"), chosen_slot)
-            confirm_btn.click()
+            self.assertIn(chosen_slot.split("T")[0], confirm_btn.get_attribute("aria-label"))
+            confirm_btn.focus()
+            portal.keyboard.press("Enter")
             portal.wait_for_function(
                 "() => document.getElementById('portal-requests').textContent.includes('Confirmed by patient from suggested slot.')"
             )

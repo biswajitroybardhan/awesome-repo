@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import statistics
+from datetime import datetime
 from typing import Any
 
 from .db import now_iso
 from .intended_use import INTENDED_USE_VERSION
 from .security import append_audit
+
+# N-06: suppress any role/time cell smaller than this so telemetry can never
+# identify or rank an individual clinician.
+HUMAN_FACTORS_MIN_CELL = 5
 
 REVIEWER_QUALIFICATIONS = {
     "clinician": "licensed_clinician_or_clinical_officer",
@@ -116,6 +122,109 @@ def record_proposal_decision(
     return detail
 
 
+def _iso_delta_minutes(start: str | None, end: str | None) -> float | None:
+    if not start or not end:
+        return None
+    try:
+        a = datetime.fromisoformat(str(start).replace("Z", "+00:00"))
+        b = datetime.fromisoformat(str(end).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    minutes = (b - a).total_seconds() / 60.0
+    return minutes if minutes >= 0 else None
+
+
+def compute_human_factors_telemetry(
+    conn: sqlite3.Connection, *, min_cell: int = HUMAN_FACTORS_MIN_CELL
+) -> dict[str, Any]:
+    """N-06: de-identified, k-anonymised automation-bias / human-factors telemetry.
+
+    Answers oversight questions (acceptance without edit, override distribution
+    by role, time-to-decision, alert burden) without exposing patient codes,
+    individual clinician identities, rationale text, or performance rankings.
+    Small cells are suppressed so a single reviewer cannot be reconstructed.
+    """
+    min_cell = max(2, int(min_cell))
+    rows = conn.execute(
+        """SELECT proposal_uid, code, category, agent_name, created_at, decided_at,
+                  decision, decided_by
+           FROM agent_proposals"""
+    ).fetchall()
+    audit_rows = conn.execute(
+        """SELECT resource_id, role, at
+           FROM audit_log
+           WHERE action IN ('proposal_accepted', 'proposal_edited', 'proposal_rejected')"""
+    ).fetchall()
+    decision_role = {r["resource_id"]: r["role"] for r in audit_rows}
+    decision_audit_at = {r["resource_id"]: r["at"] for r in audit_rows}
+
+    decided = [r for r in rows if r["decision"] != "pending"]
+    pending = [r for r in rows if r["decision"] == "pending"]
+    n_decided = len(decided)
+    accepted = sum(1 for r in decided if r["decision"] == "accepted")
+    edited = sum(1 for r in decided if r["decision"] == "edited")
+    rejected = sum(1 for r in decided if r["decision"] == "rejected")
+    overrides = edited + rejected
+
+    role_counts: dict[str, int] = {}
+    for r in decided:
+        role = decision_role.get(r["proposal_uid"]) or "unknown"
+        role_counts[role] = role_counts.get(role, 0) + 1
+    role_breakdown = {role: count for role, count in sorted(role_counts.items()) if count >= min_cell}
+    suppressed_role_cells = sum(1 for count in role_counts.values() if count < min_cell)
+
+    durations = [
+        d
+        for r in decided
+        if (d := _iso_delta_minutes(r["created_at"], decision_audit_at.get(r["proposal_uid"]) or r["decided_at"]))
+        is not None
+    ]
+    median_minutes = round(statistics.median(durations), 1) if len(durations) >= min_cell else None
+
+    by_category: dict[str, int] = {}
+    patient_counts: dict[str, int] = {}
+    for r in rows:
+        by_category[r["category"]] = by_category.get(r["category"], 0) + 1
+        patient_counts[r["code"]] = patient_counts.get(r["code"], 0) + 1
+    visible_categories = {k: v for k, v in sorted(by_category.items()) if v >= min_cell}
+    suppressed_category_cells = sum(1 for v in by_category.values() if v < min_cell)
+    distinct_patients = len(patient_counts)
+    alert_burden = {
+        "proposals_total": len(rows),
+        "distinct_patients_with_proposals": distinct_patients,
+        "mean_proposals_per_patient": round(len(rows) / distinct_patients, 2) if distinct_patients >= min_cell else None,
+        "pending_backlog_pct": round(100.0 * len(pending) / len(rows), 1) if len(rows) >= min_cell else None,
+        "by_category": visible_categories,
+        "suppressed_category_cells": suppressed_category_cells,
+    }
+
+    return {
+        "generated_at": now_iso(),
+        "min_cell_size": min_cell,
+        "phi_free": True,
+        "individual_clinician_rows": 0,
+        "used_for_performance_ranking": False,
+        "decisions_total": n_decided,
+        "pending_total": len(pending),
+        "acceptance_without_edit": accepted,
+        "acceptance_without_edit_pct": round(100.0 * accepted / n_decided, 1) if n_decided >= min_cell else None,
+        "edit_count": edited,
+        "reject_count": rejected,
+        "override_count": overrides,
+        "override_rate_pct": round(100.0 * overrides / n_decided, 1) if n_decided >= min_cell else None,
+        "override_distribution_by_role": role_breakdown,
+        "suppressed_role_cells": suppressed_role_cells,
+        "timed_decisions": len(durations),
+        "median_time_to_decision_minutes": median_minutes,
+        "alert_burden": alert_burden,
+        "limits": (
+            "De-identified aggregate product telemetry only. Cells below the k-anonymity "
+            "minimum are suppressed; no per-clinician rows, patient codes, rationale text, "
+            "productivity ranking, disciplinary use, clinical validation, or regulatory clearance."
+        ),
+    }
+
+
 def compute_governance_evidence(conn: sqlite3.Connection) -> dict[str, Any]:
     """Server-derived oversight evidence from recorded human decisions.
 
@@ -144,6 +253,7 @@ def compute_governance_evidence(conn: sqlite3.Connection) -> dict[str, Any]:
             "distinct_decided_by": len({(r["decided_by"] or "").strip() for r in rows if (r["decided_by"] or "").strip()}),
             "audit_verification": "GET /api/audit/verify",
         },
+        "human_factors": compute_human_factors_telemetry(conn),
         "limits": (
             "In-product human-review evidence only. Not an independent clinical governance "
             "committee, VAPT, certification, or regulatory clearance. The local hospital must "

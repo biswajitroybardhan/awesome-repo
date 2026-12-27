@@ -60,11 +60,13 @@ from .sales import (
     sales_leads_csv,
     update_sales_lead_status,
 )
+from .assurance import compute_control_evidence_map
 from .config import load_config
 from .db import connect, init_db, now_iso
 from .early_warning import assess_patient, cohort_ews_summary, run_early_warning_agent
 from .governance import (
     compute_governance_evidence,
+    compute_human_factors_telemetry,
     normalize_proposal_decision,
     record_proposal_decision,
 )
@@ -2852,6 +2854,12 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     def admin_readiness():
         return jsonify(compute_buyer_readiness(g.db, cfg))
 
+    @app.get("/api/admin/control-evidence-map")
+    @require_roles("admin")
+    def admin_control_evidence_map():
+        readiness = compute_buyer_readiness(g.db, cfg)
+        return jsonify(readiness["control_evidence_map"])
+
     @app.post("/api/sales/demo-request")
     @limiter.limit("8 per hour")
     def sales_demo_request():
@@ -3178,6 +3186,11 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles("admin", "coordinator", "clinician")
     def governance_oversight_evidence():
         return jsonify(compute_governance_evidence(g.db))
+
+    @app.get("/api/governance/human-factors")
+    @require_roles("admin", "coordinator", "clinician")
+    def governance_human_factors():
+        return jsonify(compute_human_factors_telemetry(g.db))
 
     # ── N-05 Shadow mode / observe-only sandbox ───────────────────────────────
 

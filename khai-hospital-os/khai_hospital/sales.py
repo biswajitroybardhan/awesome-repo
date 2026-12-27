@@ -15,6 +15,7 @@ import sqlite3
 import uuid
 from typing import Any
 
+from .assurance import compute_control_evidence_map
 from .billing import PLANS
 from .db import now_iso
 from .dr_readiness import evaluate_dr_readiness
@@ -297,6 +298,7 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
     ]
     return {
         "generated_at": now_iso(),
+        "control_evidence_map": compute_control_evidence_map(checks, evidence_gaps),
         "app": {"name": cfg.get("APP_NAME"), "version": cfg.get("VERSION"), "env": cfg.get("ENV")},
         "deployment_posture": {
             "demo_seed_enabled": bool(cfg.get("SEED_DEMO")),

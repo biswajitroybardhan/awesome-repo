@@ -491,13 +491,17 @@
       out.appendChild(el("div", "small-txt muted", tr("ui_slots_not_booked", "Suggested slots (not booked until you confirm):")));
       const row = el("div", "chip-row");
       slots.forEach((slot) => {
-        const chip = el("button", "chip" + (slot.suggested_for === state.chosenSlot ? " selected" : ""), slotLabel(slot.suggested_for));
+        const selected = slot.suggested_for === state.chosenSlot;
+        const chip = el("button", "chip" + (selected ? " selected" : ""), slotLabel(slot.suggested_for));
         chip.type = "button";
         chip.setAttribute("data-slot", slot.suggested_for);
+        chip.setAttribute("aria-pressed", String(selected));
         chip.addEventListener("click", () => {
           state.chosenSlot = slot.suggested_for;
           row.querySelectorAll(".chip").forEach((node) => {
-            node.classList.toggle("selected", node.getAttribute("data-slot") === state.chosenSlot);
+            const isSelected = node.getAttribute("data-slot") === state.chosenSlot;
+            node.classList.toggle("selected", isSelected);
+            node.setAttribute("aria-pressed", String(isSelected));
           });
           const hint = $("portal-appt-slot-hint");
           if (hint) hint.textContent = trf("ui_chosen_slot_hint", "Selected suggestion: {value} (not booked yet).", { value: slotLabel(state.chosenSlot) });
@@ -509,6 +513,7 @@
         ? trf("ui_chosen_slot_hint", "Selected suggestion: {value} (not booked yet).", { value: slotLabel(state.chosenSlot) })
         : tr("ui_slot_availability_basis", result.availability_basis || "Availability checked against local scheduled slots; not a live EMR calendar."));
       hint.id = "portal-appt-slot-hint";
+      hint.setAttribute("aria-live", "polite");
       out.appendChild(hint);
     } catch (error) {
       clear(box).appendChild(el("div", "small-txt muted", error.message || tr("ui_slots_unavailable", "Suggested slots are unavailable right now.")));
@@ -551,6 +556,10 @@
         const confirmBtn = el("button", "btn primary small", trf("ui_confirm_suggested_slot_btn", "Confirm {value}", { value: slotLabel(req.suggested_for) }));
         confirmBtn.type = "button";
         confirmBtn.setAttribute("data-confirm-slot", req.suggested_for);
+        confirmBtn.setAttribute(
+          "aria-label",
+          trf("ui_confirm_suggested_slot_aria", "Confirm {value}: books this exact slot immediately", { value: slotLabel(req.suggested_for) })
+        );
         confirmBtn.addEventListener("click", () => confirmSuggestedAppointment(req.request_uid, confirmBtn));
         actions.appendChild(confirmBtn);
         actions.appendChild(el("span", "small-txt muted", tr("ui_one_tap_confirm_note", "One tap books this exact slot.")));
