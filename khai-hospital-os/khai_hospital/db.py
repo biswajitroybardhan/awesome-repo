@@ -1039,6 +1039,180 @@ def _m_0009_hot_query_indexes(conn: sqlite3.Connection) -> None:
     )
 
 
+def _m_0010_pilot_baseline_snapshots(conn: sqlite3.Connection) -> None:
+    """G-12: PHI-free, hash-digested baseline/endline pilot KPI snapshots."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS pilot_snapshots (
+            snapshot_uid TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            phase TEXT NOT NULL, -- baseline|endline|checkpoint
+            scope TEXT NOT NULL DEFAULT 'appliance_wide',
+            kpis_json TEXT NOT NULL,
+            kpi_digest TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            recorded_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pilot_snapshots_phase ON pilot_snapshots(phase, created_at);
+        """
+    )
+
+
+def _m_0011_continuity_outages(conn: sqlite3.Connection) -> None:
+    """N-08: operator-declared outages and PHI-free paper-fallback markers."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS continuity_outages (
+            outage_uid TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'active', -- active|resolved
+            reason TEXT NOT NULL,
+            site_code TEXT NOT NULL DEFAULT '',
+            declared_by TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            resolved_at TEXT,
+            resolved_by TEXT,
+            resolution_note TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_continuity_outages_status ON continuity_outages(status, started_at);
+        CREATE TABLE IF NOT EXISTS continuity_paper_markers (
+            marker_uid TEXT PRIMARY KEY,
+            outage_uid TEXT NOT NULL REFERENCES continuity_outages(outage_uid),
+            category TEXT NOT NULL,
+            site_code TEXT NOT NULL DEFAULT '',
+            count INTEGER NOT NULL DEFAULT 1,
+            note TEXT NOT NULL DEFAULT '',
+            recorded_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            reconciliation_status TEXT NOT NULL DEFAULT 'pending',
+            reconciled_by TEXT,
+            reconciliation_note TEXT,
+            reconciled_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_continuity_markers_outage ON continuity_paper_markers(outage_uid, reconciliation_status);
+        """
+    )
+
+
+def _m_0012_legacy_import_batches(conn: sqlite3.Connection) -> None:
+    """G-09: versioned, PHI-free audit ledger for legacy-EMR CSV backfills."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS legacy_import_batches (
+            batch_uid TEXT PRIMARY KEY,
+            mapping_version TEXT NOT NULL,
+            source_label TEXT NOT NULL DEFAULT '',
+            source_sha256 TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            row_count INTEGER NOT NULL DEFAULT 0,
+            inserted_patients INTEGER NOT NULL DEFAULT 0,
+            inserted_observations INTEGER NOT NULL DEFAULT 0,
+            skipped INTEGER NOT NULL DEFAULT 0,
+            errors_json TEXT NOT NULL DEFAULT '[]',
+            report_json TEXT NOT NULL DEFAULT '{}',
+            operator TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_legacy_import_batches_version ON legacy_import_batches(mapping_version, created_at);
+        """
+    )
+
+
+def _m_0013_tco_scenarios(conn: sqlite3.Connection) -> None:
+    """G-13/G-22: PHI-free assumption-driven TCO/ROI scenario ledger."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS tco_scenarios (
+            scenario_uid TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            model_version TEXT NOT NULL,
+            assumptions_json TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tco_scenarios_created ON tco_scenarios(created_at DESC);
+        """
+    )
+
+
+def _m_0014_institutional_crm(conn: sqlite3.Connection) -> None:
+    """G-22: business-contact-only institutional account hierarchy and programme stages."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS institutional_accounts (
+            account_uid TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            account_type TEXT NOT NULL,
+            parent_uid TEXT,
+            country_code TEXT NOT NULL DEFAULT '',
+            owner_team TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (parent_uid) REFERENCES institutional_accounts(account_uid)
+        );
+        CREATE INDEX IF NOT EXISTS idx_institutional_accounts_parent ON institutional_accounts(parent_uid);
+        CREATE INDEX IF NOT EXISTS idx_institutional_accounts_type ON institutional_accounts(account_type);
+
+        CREATE TABLE IF NOT EXISTS institutional_programmes (
+            programme_uid TEXT PRIMARY KEY,
+            account_uid TEXT NOT NULL,
+            name TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            owner TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (account_uid) REFERENCES institutional_accounts(account_uid)
+        );
+        CREATE INDEX IF NOT EXISTS idx_institutional_programmes_account ON institutional_programmes(account_uid, stage);
+
+        CREATE TABLE IF NOT EXISTS institutional_lead_links (
+            account_uid TEXT NOT NULL,
+            lead_uid TEXT NOT NULL,
+            linked_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (account_uid, lead_uid),
+            FOREIGN KEY (account_uid) REFERENCES institutional_accounts(account_uid)
+        );
+        """
+    )
+
+
+def _m_0015_onboarding_training(conn: sqlite3.Connection) -> None:
+    """G-14/G-23: manual onboarding sign-offs and PHI-free competency/training records."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS onboarding_step_confirmations (
+            step_id TEXT PRIMARY KEY,
+            confirmed_by TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            confirmed_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS training_records (
+            record_uid TEXT PRIMARY KEY,
+            certificate_uid TEXT NOT NULL UNIQUE,
+            username TEXT NOT NULL,
+            role TEXT NOT NULL,
+            curriculum_code TEXT NOT NULL,
+            score_pct REAL NOT NULL,
+            competent INTEGER NOT NULL,
+            evidence_ref TEXT NOT NULL,
+            recorded_by TEXT NOT NULL,
+            assessed_at TEXT NOT NULL,
+            refresher_due_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_training_records_user ON training_records(username, assessed_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_training_records_due ON training_records(refresher_due_at);
+        """
+    )
+
+
 MIGRATIONS: list[tuple[str, str, object]] = [
     ("0001_initial_schema", "Baseline SQLite WAL tables and indexes", _m_0001_initial_schema),
     ("0002_med_orders_drug_ref", "Link medication orders to reference catalog", _m_0002_med_orders_drug_ref),
@@ -1049,6 +1223,12 @@ MIGRATIONS: list[tuple[str, str, object]] = [
     ("0007_enterprise_identity_iga", "IdP provisioning hooks and token revocation version", _m_0007_enterprise_identity_iga),
     ("0008_multi_site_tenancy", "Org/chain/site row scoping columns", _m_0008_multi_site_tenancy),
     ("0009_hot_query_indexes", "Composite indexes for dashboard, EWS, and queue hot paths", _m_0009_hot_query_indexes),
+    ("0010_pilot_baseline_snapshots", "PHI-free baseline/endline pilot KPI snapshots", _m_0010_pilot_baseline_snapshots),
+    ("0011_continuity_outages", "Operator-declared outages and paper-fallback reconciliation markers", _m_0011_continuity_outages),
+    ("0012_legacy_import_batches", "Versioned PHI-free legacy-EMR backfill batch ledger", _m_0012_legacy_import_batches),
+    ("0013_tco_scenarios", "PHI-free assumption-driven TCO/ROI scenarios", _m_0013_tco_scenarios),
+    ("0014_institutional_crm", "Business-contact-only institutional account hierarchy and programmes", _m_0014_institutional_crm),
+    ("0015_onboarding_training", "Manual onboarding sign-offs and PHI-free competency/training records", _m_0015_onboarding_training),
 ]
 
 

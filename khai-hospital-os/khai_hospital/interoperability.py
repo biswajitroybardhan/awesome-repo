@@ -797,6 +797,77 @@ def ingest_dicomweb_study(
     return {"ok": True, "code": code, "study_uid": study_uid, "modality": modality, "study_type": study_type}
 
 
+def build_capability_statement() -> dict[str, Any]:
+    """Honest FHIR R4 CapabilityStatement listing implemented surfaces only.
+
+    Public, PHI-free metadata. Not a US Core/SMART/ABDM conformance assertion,
+    not terminology-server validation, and not certification.
+    """
+    return {
+        "resourceType": "CapabilityStatement",
+        "id": "khai-hospital-os",
+        "url": "https://khai.hospital/fhir/CapabilityStatement/khai-hospital-os",
+        "version": "0.1-draft",
+        "name": "KHAIHospitalOSImplementedSurfaces",
+        "title": "KHAI Hospital OS — implemented surfaces (draft, not certified)",
+        "status": "draft",
+        "experimental": True,
+        "date": "2026-12-27",
+        "publisher": "Biswajit Roy Bardhan / KHAI",
+        "kind": "instance",
+        "software": {"name": "KHAI Hospital OS", "version": "0.1"},
+        "implementation": {
+            "description": (
+                "Brownfield decision-support layer over existing HIS/EMR/LIS/PACS. "
+                "Lists implemented in-product surfaces only; not US Core STU 6.1, "
+                "SMART App Launch, NHCX, UHI or ABDM conformance certification."
+            )
+        },
+        "fhirVersion": "4.0.1",
+        "format": ["json"],
+        "rest": [
+            {
+                "mode": "server",
+                "security": {
+                    "cors": False,
+                    "description": (
+                        "Staff JWT RBAC and site scoping required for clinical endpoints; "
+                        "self-only CSP, consent checks and append-only hash-chained audit."
+                    ),
+                },
+                "resource": [
+                    {
+                        "type": "Patient",
+                        "interaction": [],
+                        "documentation": "Returned inside the $everything Bundle; no standalone Patient/read or search-type endpoint.",
+                        "operation": [{"name": "everything", "definition": "GET /fhir/Patient/<code>/$everything"}],
+                    },
+                    {
+                        "type": "Bundle",
+                        "interaction": [{"code": "create"}],
+                        "documentation": "POST /fhir/Bundle (ingest); updateCreate=false.",
+                        "updateCreate": False,
+                    },
+                    {
+                        "type": "Observation",
+                        "documentation": "Returned in $everything; LOINC coding and UCUM units used where mapped.",
+                    },
+                    {"type": "Consent", "documentation": "Returned in $everything; consent-gated access."},
+                    {"type": "Provenance", "documentation": "Returned in $everything."},
+                    {
+                        "type": "MedicationRequest",
+                        "documentation": "Draft/sign-off only inside KHAI workflows; no standalone REST endpoint and no autonomous prescribe or dispense.",
+                    },
+                ],
+            }
+        ],
+        "documentation": (
+            "HL7 v2 MLLP ORU^R01 ingestion and DICOMweb QIDO-RS study ingest are "
+            "implemented via /api/interop/*; see docs/INTEROPERABILITY_CONFORMANCE_MATRIX.md."
+        ),
+    }
+
+
 def validate_fhir_rail(bundle: dict[str, Any], region_code: str) -> dict[str, Any]:
     """Run structural conformance checks on a FHIR R4 Bundle for target national rails."""
     reg = get_region(region_code)

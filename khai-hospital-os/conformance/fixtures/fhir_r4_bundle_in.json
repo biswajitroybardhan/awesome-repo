@@ -1,0 +1,53 @@
+{
+  "resourceType": "Bundle",
+  "type": "collection",
+  "meta": {"profile": ["https://khai.hospital/fhir/StructureDefinition/IN-Patient"]},
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:Patient-SYNTH-IN-001",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "SYNTH-IN-001",
+        "identifier": [{"system": "https://khai.hospital/synthetic-test-id", "value": "SYNTH-IN-001"}],
+        "gender": "unknown",
+        "extension": [
+          {"url": "https://khai.hospital/fhir/age-band", "valueString": "50_59"},
+          {"url": "https://khai.hospital/fhir/region-code", "valueString": "IN"}
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Consent-SYNTH-IN-001",
+      "resource": {
+        "resourceType": "Consent",
+        "id": "consent-synth-in-001",
+        "status": "active",
+        "scope": {"text": "synthetic_abdm_demo"},
+        "patient": {"reference": "Patient/SYNTH-IN-001"},
+        "dateTime": "2026-01-01T00:00:00Z"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Observation-SYNTH-IN-001",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-synth-in-001",
+        "status": "final",
+        "code": {"coding": [{"system": "http://loinc.org", "code": "8867-4", "display": "Heart rate"}]},
+        "subject": {"reference": "Patient/SYNTH-IN-001"},
+        "effectiveDateTime": "2026-01-01T08:00:00Z",
+        "valueQuantity": {"value": 76, "unit": "/min", "system": "http://unitsofmeasure.org", "code": "/min"}
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Provenance-SYNTH-IN-001",
+      "resource": {
+        "resourceType": "Provenance",
+        "id": "prov-synth-in-001",
+        "target": [{"reference": "Observation/obs-synth-in-001"}],
+        "recorded": "2026-01-01T08:01:00Z",
+        "agent": [{"who": {"display": "synthetic-fixture-generator"}}]
+      }
+    }
+  ]
+}

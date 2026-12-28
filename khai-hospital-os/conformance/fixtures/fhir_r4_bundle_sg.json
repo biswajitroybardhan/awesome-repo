@@ -1,0 +1,53 @@
+{
+  "resourceType": "Bundle",
+  "type": "collection",
+  "meta": {"profile": ["https://khai.hospital/fhir/StructureDefinition/SG-Patient"]},
+  "entry": [
+    {
+      "fullUrl": "urn:uuid:Patient-SYNTH-SG-001",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "SYNTH-SG-001",
+        "identifier": [{"system": "https://khai.hospital/synthetic-test-id", "value": "SYNTH-SG-001"}],
+        "gender": "unknown",
+        "extension": [
+          {"url": "https://khai.hospital/fhir/age-band", "valueString": "40_49"},
+          {"url": "https://khai.hospital/fhir/region-code", "valueString": "SG"}
+        ]
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Consent-SYNTH-SG-001",
+      "resource": {
+        "resourceType": "Consent",
+        "id": "consent-synth-sg-001",
+        "status": "active",
+        "scope": {"text": "synthetic_pilot_decision_support"},
+        "patient": {"reference": "Patient/SYNTH-SG-001"},
+        "dateTime": "2026-01-01T00:00:00Z"
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Observation-SYNTH-SG-001",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-synth-sg-001",
+        "status": "final",
+        "code": {"coding": [{"system": "http://loinc.org", "code": "8480-6", "display": "Systolic blood pressure"}]},
+        "subject": {"reference": "Patient/SYNTH-SG-001"},
+        "effectiveDateTime": "2026-01-01T08:00:00Z",
+        "valueQuantity": {"value": 120, "unit": "mm[Hg]", "system": "http://unitsofmeasure.org", "code": "mm[Hg]"}
+      }
+    },
+    {
+      "fullUrl": "urn:uuid:Provenance-SYNTH-SG-001",
+      "resource": {
+        "resourceType": "Provenance",
+        "id": "prov-synth-sg-001",
+        "target": [{"reference": "Observation/obs-synth-sg-001"}],
+        "recorded": "2026-01-01T08:01:00Z",
+        "agent": [{"who": {"display": "synthetic-fixture-generator"}}]
+      }
+    }
+  ]
+}

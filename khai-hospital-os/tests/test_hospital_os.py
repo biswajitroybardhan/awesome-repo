@@ -3810,6 +3810,1057 @@ class AssuranceAndHumanFactorsTests(unittest.TestCase):
         for forbidden in ("SGP01", "CHN02", "JWT_SECRET", "246810"):
             self.assertNotIn(forbidden, raw)
 
+    def test_g12_pilot_baseline_endline_snapshots_and_comparator_are_phi_free(self):
+        self.assertEqual(self.client.get("/api/pilot/snapshots").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        admin = self._auth(self._login("admin"))
+        self.assertEqual(self.client.get("/api/pilot/snapshots", headers=clin).status_code, 403)
+        self.assertEqual(
+            self.client.post("/api/pilot/snapshots", headers=admin, json={"label": "", "phase": "baseline"}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post("/api/pilot/snapshots", headers=admin, json={"label": "x", "phase": "bogus"}).status_code,
+            400,
+        )
+
+        base = self.client.post(
+            "/api/pilot/snapshots",
+            headers=admin,
+            json={"label": "Week 1 baseline", "phase": "baseline", "note": "Pre-pilot"},
+        )
+        self.assertEqual(base.status_code, 201, base.get_data(as_text=True))
+        b = base.get_json()["snapshot"]
+        self.assertEqual(len(b["kpi_digest"]), 64)
+        self.assertEqual(b["scope"], "appliance_wide")
+
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=admin).status_code, 200)
+        end = self.client.post(
+            "/api/pilot/snapshots", headers=admin, json={"label": "Week 4 endline", "phase": "endline"}
+        )
+        self.assertEqual(end.status_code, 201)
+        e = end.get_json()["snapshot"]
+
+        listed = self.client.get("/api/pilot/snapshots?phase=endline", headers=admin).get_json()["snapshots"]
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["snapshot_uid"], e["snapshot_uid"])
+        self.assertEqual(
+            self.client.get(f"/api/pilot/snapshots/{b['snapshot_uid']}", headers=admin).get_json()["kpi_digest"],
+            b["kpi_digest"],
+        )
+        self.assertEqual(self.client.get("/api/pilot/snapshots/PSNAP-MISSING", headers=admin).status_code, 404)
+
+        cmp_res = self.client.get(
+            f"/api/pilot/snapshot-compare?baseline={b['snapshot_uid']}&endline={e['snapshot_uid']}",
+            headers=admin,
+        )
+        self.assertEqual(cmp_res.status_code, 200, cmp_res.get_data(as_text=True))
+        cmp_body = cmp_res.get_json()
+        self.assertTrue(cmp_body["phi_free"])
+        self.assertIn("Not a controlled study", cmp_body["notice"])
+        for key, delta in cmp_body["deltas"].items():
+            self.assertEqual(delta["delta"], round(float(delta["endline"]) - float(delta["baseline"]), 2))
+        self.assertEqual(self.client.get("/api/pilot/snapshot-compare", headers=admin).status_code, 400)
+        self.assertEqual(
+            self.client.get("/api/pilot/snapshot-compare?baseline=PSNAP-MISSING&endline=" + e["snapshot_uid"], headers=admin).status_code,
+            404,
+        )
+
+        csv_res = self.client.get(
+            f"/api/pilot/baseline-endline.csv?baseline={b['snapshot_uid']}&endline={e['snapshot_uid']}",
+            headers=admin,
+        )
+        self.assertEqual(csv_res.status_code, 200)
+        self.assertIn("comparison_notice", csv_res.get_data(as_text=True))
+        raw = json.dumps(cmp_body) + csv_res.get_data(as_text=True)
+        for forbidden in ("SGP01", "CHN02", "dr.chen", "Pre-pilot"):
+            self.assertNotIn(forbidden, raw)
+
+        conn = connect(self.db_path)
+        chain = verify_audit_chain(conn)
+        conn.close()
+        self.assertTrue(chain["valid"])
+
+    def test_fhir_capability_statement_and_synthetic_conformance_fixtures_are_honest(self):
+        from tools.validate_conformance_fixtures import run_fixture_validation
+
+        res = self.client.get("/fhir/metadata")
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        cap = res.get_json()
+        self.assertEqual(cap["resourceType"], "CapabilityStatement")
+        self.assertEqual(cap["status"], "draft")
+        self.assertTrue(cap["experimental"])
+        self.assertEqual(cap["fhirVersion"], "4.0.1")
+        self.assertIn("not certified", cap["title"])
+        self.assertIn("not US Core STU 6.1", cap["implementation"]["description"])
+        self.assertNotIn({"code": "search-type"}, cap["rest"][0]["resource"][0].get("interaction", []))
+
+        report = run_fixture_validation()
+        self.assertEqual(report["status"], "pass", json.dumps(report))
+        self.assertEqual(report["passed"], 4)
+        self.assertTrue(report["phi_free"])
+        self.assertIn("Not US Core STU 6.1", report["notice"])
+        raw = json.dumps(report)
+        for forbidden in ("SYNTH-SG-001", "SYNTH-HL7-0001", "SYNTHETIC^PATIENT"):
+            self.assertNotIn(forbidden, raw)
+
+
+class ContinuityModeTests(unittest.TestCase):
+    """N-08: operator-declared outage pause, PHI-free paper markers and human reconciliation."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "continuity.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_outage_pauses_writes_and_reconnect_requires_human_reconciliation(self):
+        self.assertEqual(self.client.get("/api/continuity/status").status_code, 401)
+        admin = self._auth(self._login("admin"))
+        clin = self._auth(self._login("dr.chen"))
+        coord = self._auth(self._login("coord.lin"))
+
+        status = self.client.get("/api/continuity/status", headers=admin).get_json()
+        self.assertFalse(status["outage_active"])
+        self.assertEqual(status["clinical_actions_during_outage"], 0)
+
+        self.assertEqual(
+            self.client.post("/api/continuity/outage", headers=clin, json={"reason": "EMR link down"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/api/continuity/outage", headers=admin, json={"reason": "short"}).status_code,
+            400,
+        )
+        declared = self.client.post(
+            "/api/continuity/outage",
+            headers=admin,
+            json={"reason": "Gateway link to EMR down", "site_code": "SITE-SG-01"},
+        )
+        self.assertEqual(declared.status_code, 201, declared.get_data(as_text=True))
+        outage_uid = declared.get_json()["outage"]["outage_uid"]
+        self.assertTrue(outage_uid.startswith("OUT-"))
+        self.assertEqual(
+            self.client.post("/api/continuity/outage", headers=admin, json={"reason": "Another outage"}).status_code,
+            409,
+        )
+
+        active = self.client.get("/api/continuity/status", headers=clin).get_json()
+        self.assertTrue(active["outage_active"])
+        self.assertEqual(active["outage"]["outage_uid"], outage_uid)
+        self.assertEqual(active["clinical_actions_during_outage"], 0)
+
+        # All mutating clinical endpoints are paused; reads and continuity bookkeeping work.
+        blocked = self.client.post("/api/agents/sweep", headers=admin)
+        self.assertEqual(blocked.status_code, 503, blocked.get_data(as_text=True))
+        self.assertEqual(blocked.get_json()["error"], "continuity_outage_active")
+        self.assertEqual(blocked.get_json()["clinical_actions"], 0)
+        self.assertEqual(
+            self.client.post("/api/pilot/snapshots", headers=admin, json={"label": "Blocked", "phase": "checkpoint"}).status_code,
+            503,
+        )
+        self.assertEqual(self.client.get("/api/pilot/snapshots", headers=admin).status_code, 200)
+
+        # Paper-fallback marker validation: RBAC, category, count and PHI guard.
+        pharm = self._auth(self._login("pharm.tan"))
+        self.assertEqual(
+            self.client.post("/api/continuity/markers", headers=pharm, json={"outage_uid": outage_uid, "category": "paper_vitals_charting"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/api/continuity/markers", headers=clin, json={"outage_uid": outage_uid, "category": "bogus"}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post("/api/continuity/markers", headers=clin, json={"outage_uid": outage_uid, "category": "paper_vitals_charting", "count": 0}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/continuity/markers",
+                headers=clin,
+                json={"outage_uid": outage_uid, "category": "paper_vitals_charting", "note": "Patient SGP01 seen"},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/continuity/markers",
+                headers=clin,
+                json={"outage_uid": outage_uid, "category": "paper_vitals_charting", "note": "Ref 24681012"},
+            ).status_code,
+            400,
+        )
+
+        marker = self.client.post(
+            "/api/continuity/markers",
+            headers=clin,
+            json={
+                "outage_uid": outage_uid,
+                "category": "paper_medication_administration",
+                "count": 3,
+                "note": "Ward round charted on paper",
+            },
+        )
+        self.assertEqual(marker.status_code, 201, marker.get_data(as_text=True))
+        marker_uid = marker.get_json()["marker"]["marker_uid"]
+        self.assertEqual(marker.get_json()["marker"]["site_code"], "SITE-SG-01")
+        self.assertEqual(marker.get_json()["marker"]["clinical_actions"], 0)
+
+        second = self.client.post(
+            "/api/continuity/markers",
+            headers=coord,
+            json={"outage_uid": outage_uid, "category": "paper_appointment_request", "count": 1},
+        )
+        self.assertEqual(second.status_code, 201)
+        second_uid = second.get_json()["marker"]["marker_uid"]
+
+        # Resolve is refused until every marker has an explicit human decision.
+        self.assertEqual(
+            self.client.post("/api/continuity/outage/" + outage_uid + "/resolve", headers=admin, json={"resolution_note": "Link restored"}).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/continuity/markers/{marker_uid}/reconcile",
+                headers=coord,
+                json={"outage_uid": outage_uid, "decision": "reconciled_human_review", "note": "ok"},
+            ).status_code,
+            400,
+        )
+        rec = self.client.post(
+            f"/api/continuity/markers/{marker_uid}/reconcile",
+            headers=coord,
+            json={
+                "outage_uid": outage_uid,
+                "decision": "reconciled_human_review",
+                "note": "Three paper doses checked against chart by nurse",
+            },
+        )
+        self.assertEqual(rec.status_code, 200, rec.get_data(as_text=True))
+        self.assertEqual(rec.get_json()["reconciliation"]["clinical_actions"], 0)
+        self.assertEqual(
+            self.client.post(
+                f"/api/continuity/markers/{marker_uid}/reconcile",
+                headers=coord,
+                json={"outage_uid": outage_uid, "decision": "discarded_by_human", "note": "Duplicate entry removed"},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/continuity/markers/{second_uid}/reconcile",
+                headers=admin,
+                json={"outage_uid": outage_uid, "decision": "discarded_by_human", "note": "Duplicate paper request"},
+            ).status_code,
+            200,
+        )
+
+        report = self.client.get(f"/api/continuity/reconciliation/{outage_uid}", headers=coord).get_json()
+        self.assertTrue(report["phi_free"])
+        self.assertEqual(report["marker_counts"]["pending"], 0)
+        self.assertEqual(report["marker_counts"]["reconciled_human_review"], 1)
+        self.assertEqual(report["marker_counts"]["discarded_by_human"], 1)
+        self.assertEqual(report["clinical_actions_auto_replayed"], 0)
+        raw_report = json.dumps(report)
+        self.assertNotIn("Ward round charted on paper", raw_report)
+        self.assertNotIn("SGP01", raw_report)
+        self.assertEqual(self.client.get("/api/continuity/reconciliation/OUT-MISSING", headers=coord).status_code, 404)
+        self.assertEqual(self.client.get("/api/continuity/reconciliation/" + outage_uid, headers=clin).status_code, 403)
+
+        resolved = self.client.post(
+            "/api/continuity/outage/" + outage_uid + "/resolve",
+            headers=admin,
+            json={"resolution_note": "Gateway link restored and checked"},
+        )
+        self.assertEqual(resolved.status_code, 200, resolved.get_data(as_text=True))
+        self.assertEqual(resolved.get_json()["outage"]["status"], "resolved")
+        self.assertFalse(self.client.get("/api/continuity/status", headers=admin).get_json()["outage_active"])
+        self.assertEqual(self.client.post("/api/agents/sweep", headers=admin).status_code, 200)
+
+        # Readiness truth is unchanged: continuity bookkeeping is not HA/DR evidence.
+        readiness = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        gaps = {g["id"]: g for g in readiness["evidence_gaps"]}
+        self.assertEqual(gaps["ha_dr"]["status"], "not_yet_evidenced")
+
+        conn = connect(self.db_path)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_shadow_mode_takes_precedence_over_continuity_writes(self):
+        admin = self._auth(self._login("admin"))
+        declared = self.client.post(
+            "/api/continuity/outage", headers=admin, json={"reason": "Gateway link to EMR down"}
+        )
+        self.assertEqual(declared.status_code, 201)
+
+        shadow_app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "SHADOW_MODE": True,
+        })
+        s_client = shadow_app.test_client()
+        token = s_client.post("/api/auth/login", json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD}).get_json()["token"]
+        s_headers = {"Authorization": f"Bearer {token}"}
+        self.assertEqual(s_client.get("/api/continuity/status", headers=s_headers).status_code, 200)
+        blocked = s_client.post(
+            "/api/continuity/markers",
+            headers=s_headers,
+            json={"outage_uid": declared.get_json()["outage"]["outage_uid"], "category": "paper_vitals_charting"},
+        )
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.get_json()["error"], "shadow_mode_read_only")
+
+
+class LegacyEmrBackfillTests(unittest.TestCase):
+    """G-09: versioned, PHI-header-rejecting, idempotent legacy-EMR backfill."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "legacy.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        self.client = self.app.test_client()
+        self._conns = []
+
+    def tearDown(self):
+        for conn in self._conns:
+            conn.close()
+        self.tmpdir.cleanup()
+
+    def _open_conn(self):
+        conn = connect(self.db_path)
+        self._conns.append(conn)
+        return conn
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def _write_csv(self, name: str, content: str) -> str:
+        path = os.path.join(self.tmpdir.name, name)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+        return path
+
+    def _counts(self):
+        conn = connect(self.db_path)
+        try:
+            return {
+                "patients": conn.execute("SELECT COUNT(*) FROM patients").fetchone()[0],
+                "observations": conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0],
+                "ews": conn.execute("SELECT COUNT(*) FROM ews_assessments").fetchone()[0],
+                "proposals": conn.execute("SELECT COUNT(*) FROM agent_proposals").fetchone()[0],
+                "tasks": conn.execute("SELECT COUNT(*) FROM review_tasks").fetchone()[0],
+                "batches": conn.execute("SELECT COUNT(*) FROM legacy_import_batches").fetchone()[0],
+            }
+        finally:
+            conn.close()
+
+    def test_mapping_preview_phi_header_rejection_and_idempotent_backfill(self):
+        from khai_hospital.legacy_import import LegacyImportError, import_legacy_csv, preview_mapping
+
+        preview = preview_mapping("legacy-emr-v1")
+        self.assertEqual(preview["mapping_version"], "legacy-emr-v1")
+        self.assertIn("participant_code", preview["required_columns"])
+        self.assertIn("name", preview["forbidden_header_tokens"])
+        with self.assertRaises(LegacyImportError) as ctx:
+            preview_mapping("unknown-profile")
+        self.assertEqual(ctx.exception.code, "unknown_mapping_version")
+
+        conn = self._open_conn()
+        before = self._counts()
+        phi_csv = self._write_csv(
+            "phi.csv",
+            "participant_code,patient_name,observed_at,loinc_code,value_num,unit\n"
+            "LGX01,Real Patient,2026-01-01,8480-6,120,mm[Hg]\n",
+        )
+        with self.assertRaises(LegacyImportError) as ctx:
+            import_legacy_csv(conn, file_path=phi_csv, mapping_version="legacy-emr-v1")
+        self.assertEqual(ctx.exception.code, "phi_columns_not_allowed")
+
+        missing_csv = self._write_csv(
+            "missing.csv",
+            "participant_code,observed_at,loinc_code,value_num\n"
+            "LGX01,2026-01-01,8480-6,120\n",
+        )
+        with self.assertRaises(LegacyImportError) as ctx:
+            import_legacy_csv(conn, file_path=missing_csv, mapping_version="legacy-emr-v1")
+        self.assertEqual(ctx.exception.code, "missing_required_columns")
+
+        good_csv = self._write_csv(
+            "good.csv",
+            "participant_code,observed_at,loinc_code,value_num,unit,age_band,sex,ward_or_clinic,region_code\n"
+            "LGX01,2026-01-01,8480-6,120,mm[Hg],50_59,female,Legacy Ward,SG\n"
+            "LGX01,2026-01-02,8867-4,76,/min,50_59,female,Legacy Ward,SG\n"
+            "SGP01,2026-01-03,8480-6,128,mm[Hg],60_69,male,Legacy Ward,SG\n",
+        )
+        dry = import_legacy_csv(conn, file_path=good_csv, mapping_version="legacy-emr-v1", source_label="HIS_EXPORT")
+        self.assertEqual(dry["phase"], "dry_run")
+        self.assertEqual(dry["would_insert_patients"], 1)
+        self.assertEqual(dry["would_insert_observations"], 3)
+        self.assertEqual(dry["clinical_actions"], 0)
+        self.assertTrue(dry["phi_free"])
+        self.assertTrue(dry["execute_required"])
+        self.assertNotIn("LGX01", json.dumps(dry))
+        self.assertEqual(self._counts(), before)
+
+        applied = import_legacy_csv(
+            conn,
+            file_path=good_csv,
+            mapping_version="legacy-emr-v1",
+            source_label="HIS_EXPORT",
+            operator="ops.alice",
+            execute=True,
+        )
+        self.assertEqual(applied["phase"], "applied")
+        self.assertEqual(applied["inserted_patients"], 1)
+        self.assertEqual(applied["inserted_observations"], 3)
+        self.assertEqual(applied["clinical_actions"], 0)
+        self.assertTrue(applied["phi_free"])
+        self.assertNotIn("LGX01", json.dumps(applied))
+        after = self._counts()
+        self.assertEqual(after["patients"], before["patients"] + 1)
+        self.assertEqual(after["observations"], before["observations"] + 3)
+        self.assertEqual(after["ews"], before["ews"])
+        self.assertEqual(after["proposals"], before["proposals"])
+        self.assertEqual(after["tasks"], before["tasks"])
+        self.assertEqual(after["batches"], before["batches"] + 1)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+        # Re-running the same file is idempotent: zero new rows, all observations skipped.
+        conn2 = self._open_conn()
+        repeat = import_legacy_csv(
+            conn2, file_path=good_csv, mapping_version="legacy-emr-v1", operator="ops.alice", execute=True
+        )
+        self.assertEqual(repeat["inserted_patients"], 0)
+        self.assertEqual(repeat["inserted_observations"], 0)
+        self.assertEqual(repeat["skipped"], 3)
+        expected_after_repeat = dict(after, batches=after["batches"] + 1)
+        self.assertEqual(self._counts(), expected_after_repeat)
+
+        # Validation errors are reported in dry-run and block --execute entirely.
+        bad_csv = self._write_csv(
+            "bad.csv",
+            "participant_code,observed_at,loinc_code,value_num,unit\n"
+            "LGX02,2026-01-01,8480-6,120,mm[Hg]\n"
+            "LGX03,not-a-date,8480-6,120,mm[Hg]\n",
+        )
+        conn3 = self._open_conn()
+        bad_dry = import_legacy_csv(conn3, file_path=bad_csv, mapping_version="legacy-emr-v1")
+        self.assertEqual(bad_dry["error_count"], 1)
+        self.assertEqual(bad_dry["error_codes"], ["invalid_observed_at"])
+        with self.assertRaises(LegacyImportError) as ctx:
+            import_legacy_csv(conn3, file_path=bad_csv, mapping_version="legacy-emr-v1", execute=True)
+        self.assertEqual(ctx.exception.code, "validation_errors")
+        self.assertEqual(self._counts(), expected_after_repeat)
+
+        # Outage and shadow mode guards refuse execute.
+        from khai_hospital.continuity import declare_outage
+
+        declare_outage(conn3, reason="Gateway link to EMR down", declared_by="admin")
+        with self.assertRaises(LegacyImportError) as ctx:
+            import_legacy_csv(conn3, file_path=good_csv, mapping_version="legacy-emr-v1", execute=True)
+        self.assertEqual(ctx.exception.code, "continuity_outage_active")
+        with self.assertRaises(LegacyImportError) as ctx:
+            import_legacy_csv(
+                conn3, file_path=good_csv, mapping_version="legacy-emr-v1", execute=True, shadow_mode=True
+            )
+        self.assertEqual(ctx.exception.code, "shadow_mode_read_only")
+        conn3.close()
+
+    def test_admin_legacy_endpoints_are_rbac_protected_and_phi_free(self):
+        self.assertEqual(self.client.get("/api/admin/legacy-import/batches").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        self.assertEqual(self.client.get("/api/admin/legacy-import/mapping", headers=clin).status_code, 403)
+        admin = self._auth(self._login("admin"))
+        mapping = self.client.get("/api/admin/legacy-import/mapping", headers=admin)
+        self.assertEqual(mapping.status_code, 200)
+        self.assertEqual(mapping.get_json()["mapping_version"], "legacy-emr-v1")
+        batches = self.client.get("/api/admin/legacy-import/batches", headers=admin)
+        self.assertEqual(batches.status_code, 200)
+        self.assertEqual(batches.get_json()["batches"], [])
+
+
+class FinanceAndBoardDashboardTests(unittest.TestCase):
+    """G-13: transparent PHI-free TCO/ROI scenarios and aggregate board dashboard."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "finance.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_tco_model_is_assumption_driven_phi_free_and_auditable(self):
+        self.assertEqual(self.client.get("/api/admin/finance/assumptions").status_code, 401)
+        admin = self._auth(self._login("admin"))
+        clin = self._auth(self._login("dr.chen"))
+        for path in (
+            "/api/admin/finance/assumptions",
+            "/api/admin/finance/tco-scenarios",
+            "/api/admin/finance/tco-scenarios.csv",
+            "/api/admin/board/dashboard",
+        ):
+            self.assertEqual(self.client.get(path, headers=clin).status_code, 403)
+        self.assertEqual(self.client.post("/api/admin/finance/tco-preview", headers=clin, json={}).status_code, 403)
+
+        catalog = self.client.get("/api/admin/finance/assumptions", headers=admin).get_json()
+        self.assertEqual(catalog["model_version"], "tco-model-v1")
+        self.assertGreaterEqual(len(catalog["assumptions"]), 12)
+        self.assertTrue(catalog["phi_free"])
+        self.assertEqual(catalog["scenario_multipliers_on_savings"]["conservative"], 0.5)
+
+        self.assertEqual(self.client.post("/api/admin/finance/tco-preview", headers=admin, json={"assumptions": {"bogus": 1}}).status_code, 400)
+        self.assertEqual(self.client.post("/api/admin/finance/tco-preview", headers=admin, json={"assumptions": {"beds": 999999}}).status_code, 400)
+        self.assertEqual(self.client.post("/api/admin/finance/tco-preview", headers=admin, json={"assumptions": {"plan_code": "NOPE"}}).status_code, 400)
+
+        preview = self.client.post(
+            "/api/admin/finance/tco-preview",
+            headers=admin,
+            json={"assumptions": {"affected_staff_fte": 20, "horizon_years": 3, "annual_licence_usd": 60000, "annual_support_usd": 12000, "one_time_implementation_usd": 30000}},
+        )
+        self.assertEqual(preview.status_code, 200, preview.get_data(as_text=True))
+        body = preview.get_json()
+        self.assertTrue(body["phi_free"])
+        self.assertIn("operator-entered", body["disclaimer"])
+        sc = body["scenarios"]
+        self.assertEqual(sc["conservative"]["total_discounted_cost_usd"], sc["base"]["total_discounted_cost_usd"])
+        self.assertEqual(sc["base"]["total_discounted_cost_usd"], sc["optimistic"]["total_discounted_cost_usd"])
+        self.assertLessEqual(sc["conservative"]["total_discounted_benefit_usd"], sc["base"]["total_discounted_benefit_usd"])
+        self.assertLessEqual(sc["base"]["total_discounted_benefit_usd"], sc["optimistic"]["total_discounted_benefit_usd"])
+        self.assertEqual(len(sc["base"]["yearly"]), 3)
+        self.assertEqual(sc["base"]["yearly"][0]["assumed_cost_usd"], 102000)
+        self.assertEqual(sc["base"]["yearly"][1]["assumed_cost_usd"], 72000)
+
+        self.assertEqual(
+            self.client.post("/api/admin/finance/tco-scenarios", headers=admin, json={"label": "x"}).status_code,
+            400,
+        )
+        saved = self.client.post(
+            "/api/admin/finance/tco-scenarios",
+            headers=admin,
+            json={"label": "Board FY27 planning case", "assumptions": {"beds": 300, "horizon_years": 3}},
+        )
+        self.assertEqual(saved.status_code, 201, saved.get_data(as_text=True))
+        scenario_uid = saved.get_json()["scenario"]["scenario_uid"]
+        self.assertTrue(scenario_uid.startswith("TCO-"))
+
+        listed = self.client.get("/api/admin/finance/tco-scenarios", headers=admin)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.get_json()["scenarios"]), 1)
+        got = self.client.get(f"/api/admin/finance/tco-scenarios/{scenario_uid}", headers=admin)
+        self.assertEqual(got.status_code, 200)
+        self.assertEqual(got.get_json()["label"], "Board FY27 planning case")
+        self.assertEqual(self.client.get("/api/admin/finance/tco-scenarios/TCO-MISSING", headers=admin).status_code, 404)
+        csv_res = self.client.get("/api/admin/finance/tco-scenarios.csv", headers=admin)
+        self.assertEqual(csv_res.status_code, 200)
+        self.assertIn("disclaimer", csv_res.get_data(as_text=True))
+        raw = json.dumps(listed.get_json()) + csv_res.get_data(as_text=True)
+        for forbidden in ("SGP01", "CHN02", "aarav@example.com", "Avery Admin"):
+            self.assertNotIn(forbidden, raw)
+
+        conn = connect(self.db_path)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_board_dashboard_is_aggregate_phi_free_and_keeps_gaps_honest(self):
+        admin = self._auth(self._login("admin"))
+        res = self.client.get("/api/admin/board/dashboard", headers=admin)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        data = res.get_json()
+        self.assertTrue(data["phi_free"])
+        self.assertIn("Not a clinical validation", data["notice"])
+        self.assertEqual(data["financial_model"]["saved_scenario_count"], 0)
+        self.assertIsNone(data["financial_model"]["latest_scenario"])
+        self.assertIn("weekly_record_completeness_pct", data["operational_pilot_kpis"]["kpis"])
+        self.assertIn("clinical_actions_auto_replayed", data["operational_posture"])
+        self.assertEqual(data["commercial"]["pipeline_by_status"], {})
+        self.assertEqual(data["commercial"]["institutional_crm"]["accounts_total"], 0)
+        self.assertEqual(data["commercial"]["institutional_crm"]["programmes_total"], 0)
+        gaps = {g["id"]: g["status"] for g in data["readiness"]["evidence_gaps"]}
+        for gap_id in ("sso_scim", "ha_dr", "third_party_assurance", "terminology_conformance"):
+            self.assertEqual(gaps[gap_id], "not_yet_evidenced", gap_id)
+        raw = json.dumps(data)
+        for forbidden in ("SGP01", "CHN02", "aarav@example.com", "Avery Admin", "avery@e2e-hospital.example"):
+            self.assertNotIn(forbidden, raw)
+
+        saved = self.client.post(
+            "/api/admin/finance/tco-scenarios",
+            headers=admin,
+            json={"label": "FY27 base case", "assumptions": {"horizon_years": 3}},
+        )
+        self.assertEqual(saved.status_code, 201)
+        refreshed = self.client.get("/api/admin/board/dashboard", headers=admin).get_json()
+        self.assertEqual(refreshed["financial_model"]["saved_scenario_count"], 1)
+        self.assertEqual(
+            refreshed["financial_model"]["latest_scenario"]["scenario_uid"],
+            saved.get_json()["scenario"]["scenario_uid"],
+        )
+        self.assertNotIn("SGP01", json.dumps(refreshed))
+
+
+class InstitutionalCrmTests(unittest.TestCase):
+    """G-22: business-contact-only institutional hierarchy, programmes and stages."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "crm.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_rbac_hierarchy_programmes_lead_link_and_phi_free_exports(self):
+        self.assertEqual(self.client.get("/api/admin/crm/hierarchy").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        for path in ("/api/admin/crm/catalog", "/api/admin/crm/accounts", "/api/admin/crm/hierarchy", "/api/admin/crm/accounts.csv"):
+            self.assertEqual(self.client.get(path, headers=clin).status_code, 403)
+        self.assertEqual(self.client.post("/api/admin/crm/accounts", headers=clin, json={}).status_code, 403)
+
+        admin = self._auth(self._login("admin"))
+        catalog = self.client.get("/api/admin/crm/catalog", headers=admin)
+        self.assertEqual(catalog.status_code, 200)
+        self.assertIn("ministry", catalog.get_json()["account_types"])
+        self.assertIn("pilot_governance", catalog.get_json()["programme_stages"])
+        self.assertTrue(catalog.get_json()["phi_free"])
+
+        self.assertEqual(
+            self.client.post("/api/admin/crm/accounts", headers=admin, json={"name": "X", "account_type": "ministry"}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post("/api/admin/crm/accounts", headers=admin, json={"name": "Test Ministry", "account_type": "unknown"}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/crm/accounts",
+                headers=admin,
+                json={"name": "Test Ministry", "account_type": "ministry", "notes": "Request from SGP01"},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/crm/accounts",
+                headers=admin,
+                json={"name": "Test Ministry", "account_type": "ministry", "notes": "Ref 12345678"},
+            ).status_code,
+            400,
+        )
+
+        m = self.client.post(
+            "/api/admin/crm/accounts",
+            headers=admin,
+            json={"name": "National Health Ministry", "account_type": "ministry", "country_code": "SG", "owner_team": "APAC"},
+        )
+        self.assertEqual(m.status_code, 201, m.get_data(as_text=True))
+        ministry_uid = m.get_json()["account"]["account_uid"]
+        self.assertTrue(ministry_uid.startswith("ACCT-"))
+
+        g = self.client.post(
+            "/api/admin/crm/accounts",
+            headers=admin,
+            json={"name": "Public Hospitals Group", "account_type": "hospital_group", "parent_uid": ministry_uid, "country_code": "SG"},
+        )
+        self.assertEqual(g.status_code, 201, g.get_data(as_text=True))
+        group_uid = g.get_json()["account"]["account_uid"]
+
+        h = self.client.post(
+            "/api/admin/crm/accounts",
+            headers=admin,
+            json={"name": "Central General Hospital", "account_type": "hospital", "parent_uid": group_uid, "country_code": "SG"},
+        )
+        self.assertEqual(h.status_code, 201, h.get_data(as_text=True))
+        hospital_uid = h.get_json()["account"]["account_uid"]
+
+        # Cycle and self-parent checks.
+        self.assertEqual(
+            self.client.patch(f"/api/admin/crm/accounts/{ministry_uid}", headers=admin, json={"parent_uid": hospital_uid}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/admin/crm/accounts/{ministry_uid}", headers=admin, json={"parent_uid": ministry_uid}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/admin/crm/accounts/{ministry_uid}", headers=admin, json={"owner_team": "APAC-Lead"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/admin/crm/accounts/{hospital_uid}", headers=admin).get_json()["parent_uid"],
+            group_uid,
+        )
+
+        p = self.client.post(
+            "/api/admin/crm/programmes",
+            headers=admin,
+            json={"account_uid": hospital_uid, "name": "Chronic Care Shadow Diagnostic", "stage": "discovery", "owner": "solutions"},
+        )
+        self.assertEqual(p.status_code, 201, p.get_data(as_text=True))
+        prog_uid = p.get_json()["programme"]["programme_uid"]
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/crm/programmes",
+                headers=admin,
+                json={"account_uid": hospital_uid, "name": "Bad Stage", "stage": "auto_contracted"},
+            ).status_code,
+            400,
+        )
+        stage_res = self.client.patch(
+            f"/api/admin/crm/programmes/{prog_uid}/stage",
+            headers=admin,
+            json={"stage": "shadow_diagnostic", "note": "Named owner signed scope"},
+        )
+        self.assertEqual(stage_res.status_code, 200, stage_res.get_data(as_text=True))
+        self.assertEqual(stage_res.get_json()["programme"]["from_stage"], "discovery")
+        self.assertEqual(stage_res.get_json()["programme"]["stage"], "shadow_diagnostic")
+        self.assertEqual(len(self.client.get("/api/admin/crm/programmes", headers=admin).get_json()["programmes"]), 1)
+
+        lead_res = self.client.post(
+            "/api/sales/demo-request",
+            json={
+                "organization": "Central General Hospital",
+                "contact_name": "Ms. Procurement Lead",
+                "contact_email": "procurement.lead@example.org",
+                "country": "SG",
+            },
+        )
+        self.assertEqual(lead_res.status_code, 201, lead_res.get_data(as_text=True))
+        lead_uid = lead_res.get_json()["lead"]["lead_uid"]
+        link = self.client.post(
+            f"/api/admin/crm/accounts/{hospital_uid}/links", headers=admin, json={"lead_uid": lead_uid}
+        )
+        self.assertEqual(link.status_code, 200, link.get_data(as_text=True))
+        self.assertTrue(link.get_json()["link"]["linked"])
+        # Idempotent re-link.
+        self.assertFalse(
+            self.client.post(
+                f"/api/admin/crm/accounts/{hospital_uid}/links", headers=admin, json={"lead_uid": lead_uid}
+            ).get_json()["link"]["linked"]
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/admin/crm/accounts/{hospital_uid}/links", headers=admin, json={"lead_uid": "LEAD-MISSING"}
+            ).status_code,
+            404,
+        )
+
+        hierarchy = self.client.get("/api/admin/crm/hierarchy", headers=admin)
+        self.assertEqual(hierarchy.status_code, 200)
+        data = hierarchy.get_json()
+        self.assertEqual(data["accounts_total"], 3)
+        self.assertEqual(data["programmes_total"], 1)
+        self.assertEqual(data["linked_leads_total"], 1)
+        self.assertEqual(data["programmes_by_stage"], {"shadow_diagnostic": 1})
+        self.assertEqual(data["tree"][0]["name"], "National Health Ministry")
+        self.assertEqual(data["tree"][0]["children"][0]["children"][0]["account_uid"], hospital_uid)
+        csv_res = self.client.get("/api/admin/crm/accounts.csv", headers=admin)
+        self.assertEqual(csv_res.status_code, 200)
+        raw = json.dumps(data) + csv_res.get_data(as_text=True) + json.dumps(
+            self.client.get("/api/admin/crm/accounts", headers=admin).get_json()
+        )
+        for forbidden in ("SGP01", "CHN02", "procurement.lead@example.org", "Ms. Procurement Lead"):
+            self.assertNotIn(forbidden, raw)
+        self.assertIn("phi_free", csv_res.get_data(as_text=True))
+
+        conn = connect(self.db_path)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+
+class OnboardingAndTrainingTests(unittest.TestCase):
+    """G-14/G-23: manual onboarding sign-off, air-gap manifest and competency records."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "onboarding.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_onboarding_checklist_confirmations_are_manual_and_do_not_promote_gaps(self):
+        from khai_hospital.onboarding import build_installer_manifest, verify_installer_bundle
+
+        self.assertEqual(self.client.get("/api/admin/onboarding/checklist").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        self.assertEqual(self.client.get("/api/admin/onboarding/checklist", headers=clin).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/installer/manifest", headers=clin).status_code, 403)
+        admin = self._auth(self._login("admin"))
+
+        initial = self.client.get("/api/admin/onboarding/checklist", headers=admin)
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.get_json()["total_steps"], 8)
+        self.assertEqual(initial.get_json()["confirmed_count"], 0)
+        self.assertFalse(initial.get_json()["complete"])
+        self.assertIn("no buyer-readiness evidence gap is promoted", initial.get_json()["notice"].lower())
+
+        readiness_before = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        self.assertEqual(self.client.post(
+            "/api/admin/onboarding/steps/unknown_step/confirm", headers=admin, json={"evidence_ref": "DOC-1"}
+        ).status_code, 404)
+        self.assertEqual(self.client.post(
+            "/api/admin/onboarding/steps/site_owner_named/confirm", headers=admin, json={"evidence_ref": "SGP01"}
+        ).status_code, 400)
+        self.assertEqual(self.client.post(
+            "/api/admin/onboarding/steps/site_owner_named/confirm", headers=admin, json={"evidence_ref": ""}
+        ).status_code, 400)
+
+        confirmed = self.client.post(
+            "/api/admin/onboarding/steps/backup_restore_drill/confirm",
+            headers=admin,
+            json={"evidence_ref": "DRILL-REPORT-001", "note": "Operator drill reviewed"},
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.get_data(as_text=True))
+        self.assertFalse(confirmed.get_json()["step"]["already_confirmed"])
+        repeat = self.client.post(
+            "/api/admin/onboarding/steps/backup_restore_drill/confirm",
+            headers=admin,
+            json={"evidence_ref": "DRILL-REPORT-001"},
+        )
+        self.assertTrue(repeat.get_json()["step"]["already_confirmed"])
+
+        after = self.client.get("/api/admin/onboarding/checklist", headers=admin).get_json()
+        self.assertEqual(after["confirmed_count"], 1)
+        summary = self.client.get("/api/admin/onboarding/summary", headers=admin).get_json()
+        self.assertEqual(summary["checklist_confirmed"], 1)
+        self.assertEqual(summary["checklist_total"], 8)
+
+        readiness_after = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        self.assertEqual(readiness_before["evidence_summary"], readiness_after["evidence_summary"])
+        self.assertEqual(
+            {g["id"]: g["status"] for g in readiness_after["evidence_gaps"]},
+            {g["id"]: g["status"] for g in readiness_before["evidence_gaps"]},
+        )
+        self.assertNotIn("SGP01", json.dumps(after))
+
+        # Air-gap manifest over the real in-repo bundle: PHI-free, verifiable, no secrets.
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        manifest = build_installer_manifest(root)
+        self.assertEqual(manifest["kind"], "khai_airgap_manifest_v1")
+        self.assertGreater(manifest["file_count"], 30)
+        self.assertEqual(len(manifest["schema_versions"]), 15)
+        self.assertIn("khai_hospital/app.py", {f["path"] for f in manifest["files"]})
+        self.assertEqual(manifest["external_browser_fetches"], 0)
+        self.assertIn("placeholders only", manifest["config_template"])
+        self.assertTrue(manifest["phi_free"])
+        self.assertEqual(verify_installer_bundle(root, manifest)["ok"], True)
+
+        # A tampered copy fails verification.
+        import shutil
+
+        copy_root = Path(self.tmpdir.name) / "bundle"
+        shutil.copytree(root / "khai_hospital", copy_root / "khai_hospital", ignore=shutil.ignore_patterns("__pycache__"))
+        for rel in ("run.py", "wsgi.py", "requirements.txt", ".env.example"):
+            shutil.copy2(root / rel, copy_root / rel)
+        (copy_root / "khai_hospital" / "onboarding.py").write_text(
+            (copy_root / "khai_hospital" / "onboarding.py").read_text(encoding="utf-8") + "\n# tampered\n",
+            encoding="utf-8",
+        )
+        result = verify_installer_bundle(copy_root, manifest)
+        self.assertFalse(result["ok"])
+        self.assertIn("khai_hospital/onboarding.py", result["sha256_mismatches"])
+
+        conn = connect(self.db_path)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+        self.assertEqual(self.client.get("/api/admin/installer/manifest", headers=admin).status_code, 200)
+
+    def test_role_curricula_competency_assessments_records_and_refreshers(self):
+        self.assertEqual(self.client.get("/api/training/curriculum").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        own = self.client.get("/api/training/curriculum", headers=clin)
+        self.assertEqual(own.status_code, 200)
+        cur = own.get_json()
+        self.assertEqual(cur["role"], "clinician")
+        self.assertEqual(cur["passing_score_pct"], 80.0)
+        self.assertEqual(len(cur["questions"]), 3)
+        for q in cur["questions"]:
+            self.assertNotIn("correct", q)
+            self.assertNotIn("rationale", q)
+
+        admin = self._auth(self._login("admin"))
+        self.assertEqual(self.client.get("/api/admin/training/curricula", headers=clin).status_code, 403)
+        self.assertEqual(self.client.post("/api/admin/training/assessments", headers=clin, json={}).status_code, 403)
+        catalog = self.client.get("/api/admin/training/curricula", headers=admin).get_json()
+        self.assertEqual({c["role"] for c in catalog["curricula"]}, {
+            "admin", "clinician", "pharmacist", "coordinator", "radiologist_mdt"
+        })
+
+        # Wrong answers -> not competent; role mismatch and identifier in evidence_ref rejected.
+        bad = self.client.post(
+            "/api/admin/training/assessments",
+            headers=admin,
+            json={"username": "dr.chen", "role": "clinician", "answers": {"C1": 0, "C2": 0, "C3": 0}, "evidence_ref": "SIGNIN-SHEET-1"},
+        )
+        self.assertEqual(bad.status_code, 201, bad.get_data(as_text=True))
+        self.assertAlmostEqual(bad.get_json()["record"]["score_pct"], 33.3)
+        self.assertFalse(bad.get_json()["record"]["competent"])
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/training/assessments",
+                headers=admin,
+                json={"username": "dr.chen", "role": "admin", "answers": {}, "evidence_ref": "SIGNIN-1"},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/training/assessments",
+                headers=admin,
+                json={"username": "dr.chen", "role": "clinician", "answers": {}, "evidence_ref": "SGP01"},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/training/assessments",
+                headers=admin,
+                json={"username": "nobody", "role": "clinician", "answers": {}, "evidence_ref": "SIGNIN-1"},
+            ).status_code,
+            404,
+        )
+
+        # Correct answers -> internal certificate record + refresher tracking.
+        good = self.client.post(
+            "/api/admin/training/assessments",
+            headers=admin,
+            json={"username": "dr.chen", "role": "clinician", "answers": {"C1": 1, "C2": 2, "C3": 0}, "evidence_ref": "SIGNIN-SHEET-2"},
+        )
+        self.assertEqual(good.status_code, 201, good.get_data(as_text=True))
+        rec = good.get_json()["record"]
+        self.assertEqual(rec["score_pct"], 100.0)
+        self.assertTrue(rec["competent"])
+        self.assertTrue(rec["certificate_uid"].startswith("CRT-"))
+        self.assertTrue(rec["refresher_due_at"] > rec["assessed_at"])
+        self.assertIn("Not a clinical licence", rec["notice"])
+
+        got = self.client.get(f"/api/admin/training/records/{rec['record_uid']}", headers=admin)
+        self.assertEqual(got.status_code, 200)
+        self.assertEqual(got.get_json()["certificate_uid"], rec["certificate_uid"])
+        self.assertEqual(self.client.get("/api/admin/training/records/TRN-MISSING", headers=admin).status_code, 404)
+        listed = self.client.get("/api/admin/training/records?username=dr.chen", headers=admin).get_json()
+        self.assertEqual(len(listed["records"]), 2)
+        csv_res = self.client.get("/api/admin/training/records.csv", headers=admin)
+        self.assertEqual(csv_res.status_code, 200)
+        self.assertIn("Not a clinical licence", csv_res.get_data(as_text=True))
+        refreshers = self.client.get("/api/admin/training/refreshers", headers=admin).get_json()
+        self.assertEqual(refreshers["tracked_staff"], 1)
+        self.assertEqual(refreshers["overdue_count"], 0)
+        self.assertEqual(refreshers["items"][0]["username"], "dr.chen")
+
+        board = self.client.get("/api/admin/board/dashboard", headers=admin).get_json()
+        self.assertEqual(board["operational_posture"]["onboarding_and_training"]["training_records_total"], 2)
+        self.assertEqual(board["operational_posture"]["onboarding_and_training"]["competent_staff"], 1)
+        self.assertEqual(
+            {g["id"]: g["status"] for g in board["readiness"]["evidence_gaps"]}["sso_scim"],
+            "not_yet_evidenced",
+        )
+        raw = json.dumps(listed) + csv_res.get_data(as_text=True) + json.dumps(refreshers)
+        for forbidden in ("SGP01", "CHN02", "Dr. A. Chen"):
+            self.assertNotIn(forbidden, raw)
+
+        conn = connect(self.db_path)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
 
 class SchemaMigrationAndScaleTests(unittest.TestCase):
     def test_versioned_schema_migrations_and_i18n_safety_boundary(self):

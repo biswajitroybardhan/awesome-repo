@@ -338,7 +338,12 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
             "id": "terminology_conformance",
             "label": "Terminology & profile conformance",
             "status": "not_yet_evidenced",
-            "detail": "LOINC/UCUM/RxNorm coding and an ABDM fixture suite exist; no terminology server, US Core/SMART conformance or published CapabilityStatement is bundled.",
+            "detail": (
+                "LOINC/UCUM/RxNorm coding, synthetic conformance fixtures and an honestly labelled draft "
+                "GET /fhir/metadata CapabilityStatement listing implemented surfaces are bundled; no "
+                "terminology server, external US Core/SMART/ABDM validator reports, or conformance-certified "
+                "CapabilityStatement exists."
+            ),
         },
     ]
     return {

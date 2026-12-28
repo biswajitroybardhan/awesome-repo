@@ -144,6 +144,7 @@ def _case_poc_04(client: Any, admin: dict[str, str], clin: dict[str, str]) -> di
 def _case_poc_05(client: Any, admin: dict[str, str], clin: dict[str, str]) -> dict[str, Any]:
     res = client.get("/")
     csp = res.headers.get("Content-Security-Policy", "")
+    res.close()
     for directive in ("style-src 'self'", "connect-src 'self'", "script-src 'self'"):
         assert directive in csp, f"missing CSP directive {directive}"
     assert "unsafe-inline" not in csp, "inline scripts/styles allowed by CSP"

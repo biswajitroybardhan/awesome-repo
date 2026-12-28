@@ -64,8 +64,57 @@ from .sales import (
 )
 from .assurance import compute_control_evidence_map
 from .config import load_config
+from .continuity import (
+    CONTINUITY_NOTICE,
+    ContinuityError,
+    continuity_status,
+    declare_outage,
+    get_active_outage,
+    get_outage,
+    log_paper_marker,
+    outage_reconciliation_report,
+    reconcile_marker,
+    resolve_outage,
+)
 from .db import connect, init_db, now_iso
 from .early_warning import assess_patient, cohort_ews_summary, run_early_warning_agent
+from .finance import (
+    FinanceError,
+    assumption_catalog,
+    compute_board_dashboard,
+    compute_tco_roi,
+    get_tco_scenario,
+    list_tco_scenarios,
+    save_tco_scenario,
+    tco_scenarios_csv,
+)
+from .onboarding import (
+    OnboardingError,
+    build_installer_manifest,
+    confirm_onboarding_step,
+    curriculum_catalog,
+    get_onboarding_checklist,
+    get_role_curriculum,
+    get_training_record,
+    list_training_records,
+    onboarding_summary,
+    refresher_report,
+    record_competency_assessment,
+    training_records_csv,
+)
+from .institutional_crm import (
+    CRMError,
+    crm_accounts_csv,
+    crm_hierarchy_report,
+    create_account,
+    create_programme,
+    get_account,
+    link_lead,
+    list_accounts,
+    list_programmes,
+    update_account,
+    update_programme_stage,
+)
 from .governance import (
     compute_decision_conflict_context,
     compute_governance_evidence,
@@ -75,7 +124,9 @@ from .governance import (
 )
 from .i18n import get_i18n_bundle
 from .intended_use import get_intended_use_register
+from .legacy_import import list_import_batches, preview_mapping
 from .interoperability import (
+    build_capability_statement,
     build_fhir_everything,
     decode_hl7_bytes,
     ingest_dicomweb_study,
@@ -105,6 +156,13 @@ from .medication_adherence import (
     resume_plan,
     run_adherence_sweep,
     update_plan,
+)
+from .pilot_evidence import (
+    compare_pilot_snapshots,
+    get_pilot_snapshot,
+    list_pilot_snapshots,
+    pilot_snapshots_csv,
+    record_pilot_snapshot,
 )
 from .regions import get_region, list_regions
 from .reports import (
@@ -290,7 +348,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         g.cfg = cfg
         g.crypto = crypto
         # Shadow endpoints never open the clinical database read-write.
-        if cfg.get("SHADOW_MODE") and request.path.startswith("/api/shadow/"):
+        if cfg.get("SHADOW_MODE") and (
+            request.path.startswith("/api/shadow/") or request.path.startswith("/api/continuity/")
+        ):
             g.db = open_readonly(cfg["DB_PATH"])
         else:
             g.db = connect(cfg["DB_PATH"])
@@ -320,6 +380,40 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 }
             ),
             403,
+        )
+
+    @app.before_request
+    def _continuity_outage_write_guard():
+        """N-08: operator-declared outage pauses mutating clinical endpoints.
+
+        Allows login and explicit continuity bookkeeping (paper markers/reconciliation)
+        so staff can record and reconcile paper fallback without touching clinical tables.
+        """
+        if cfg.get("SHADOW_MODE"):
+            return None
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return None
+        path = request.path
+        if path == "/api/auth/login" or path.startswith("/api/continuity/"):
+            return None
+        outage = get_active_outage(g.db)
+        if not outage:
+            return None
+        return (
+            jsonify(
+                {
+                    "error": "continuity_outage_active",
+                    "message": (
+                        "Operator-declared outage is active: clinical writes are paused. "
+                        "Use paper fallback and record PHI-free markers via /api/continuity; "
+                        "no action is auto-replayed on reconnect."
+                    ),
+                    "outage_uid": outage["outage_uid"],
+                    "started_at": outage["started_at"],
+                    "clinical_actions": 0,
+                }
+            ),
+            503,
         )
 
     @app.teardown_request
@@ -2901,6 +2995,473 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             headers={"Content-Disposition": "attachment; filename=khai-pilot-metrics.csv"},
         )
 
+    # ── G-12: PHI-free baseline/endline snapshots and observational deltas ────
+
+    @app.get("/api/pilot/snapshots")
+    @require_roles("admin", "coordinator")
+    def pilot_list_snapshots():
+        return jsonify({"snapshots": list_pilot_snapshots(g.db, phase=request.args.get("phase") or "")})
+
+    @app.post("/api/pilot/snapshots")
+    @require_roles("admin", "coordinator")
+    def pilot_record_snapshot():
+        body = request.get_json(silent=True) or {}
+        try:
+            snap = record_pilot_snapshot(
+                g.db,
+                label=str(body.get("label") or ""),
+                phase=str(body.get("phase") or "baseline"),
+                note=str(body.get("note") or ""),
+                recorded_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except ValueError as exc:
+            return jsonify({"error": "invalid_snapshot", "message": str(exc)}), 400
+        g.db.commit()
+        return jsonify({"ok": True, "snapshot": snap}), 201
+
+    @app.get("/api/pilot/snapshots/<snapshot_uid>")
+    @require_roles("admin", "coordinator")
+    def pilot_get_snapshot(snapshot_uid: str):
+        snap = get_pilot_snapshot(g.db, snapshot_uid)
+        if not snap:
+            return jsonify({"error": "not_found"}), 404
+        return jsonify(snap)
+
+    @app.get("/api/pilot/snapshot-compare")
+    @require_roles("admin", "coordinator")
+    def pilot_compare_snapshots():
+        base, end = request.args.get("baseline") or "", request.args.get("endline") or ""
+        if not base or not end:
+            return jsonify({"error": "invalid_request", "message": "baseline and endline are required"}), 400
+        try:
+            return jsonify(compare_pilot_snapshots(g.db, baseline_uid=base, endline_uid=end))
+        except KeyError:
+            return jsonify({"error": "not_found"}), 404
+
+    @app.get("/api/pilot/baseline-endline.csv")
+    @require_roles("admin", "coordinator")
+    def pilot_baseline_endline_csv():
+        base, end = request.args.get("baseline") or "", request.args.get("endline") or ""
+        if base and end:
+            try:
+                comparison = compare_pilot_snapshots(g.db, baseline_uid=base, endline_uid=end)
+            except KeyError:
+                return jsonify({"error": "not_found"}), 404
+            body = pilot_snapshots_csv(comparison=comparison)
+        else:
+            body = pilot_snapshots_csv(snapshots=list_pilot_snapshots(g.db))
+        return Response(
+            body,
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=khai-pilot-baseline-endline.csv"},
+        )
+
+    # ── N-08: explicit outage / continuity mode and reconnect reconciliation ────
+
+    @app.get("/api/continuity/status")
+    @require_roles()
+    def continuity_get_status():
+        return jsonify(continuity_status(g.db))
+
+    @app.get("/api/continuity/outages")
+    @require_roles("admin", "coordinator")
+    def continuity_list_outages():
+        rows = g.db.execute(
+            "SELECT * FROM continuity_outages ORDER BY started_at DESC"
+        ).fetchall()
+        return jsonify({"outages": [dict(r) for r in rows], "notice": CONTINUITY_NOTICE})
+
+    @app.post("/api/continuity/outage")
+    @require_roles("admin")
+    def continuity_declare_outage():
+        body = request.get_json(silent=True) or {}
+        try:
+            outage = declare_outage(
+                g.db,
+                reason=str(body.get("reason") or ""),
+                site_code=str(body.get("site_code") or ""),
+                declared_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except ContinuityError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "outage": outage}), 201
+
+    @app.post("/api/continuity/markers")
+    @require_roles("admin", "coordinator", "clinician")
+    def continuity_log_marker():
+        body = request.get_json(silent=True) or {}
+        try:
+            marker = log_paper_marker(
+                g.db,
+                outage_uid=str(body.get("outage_uid") or ""),
+                category=str(body.get("category") or ""),
+                site_code=str(body.get("site_code") or ""),
+                count=body.get("count", 1),
+                note=str(body.get("note") or ""),
+                recorded_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except ContinuityError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "marker": marker}), 201
+
+    @app.post("/api/continuity/markers/<marker_uid>/reconcile")
+    @require_roles("admin", "coordinator")
+    def continuity_reconcile_marker(marker_uid: str):
+        body = request.get_json(silent=True) or {}
+        outage_uid = str(body.get("outage_uid") or "")
+        try:
+            result = reconcile_marker(
+                g.db,
+                outage_uid=outage_uid,
+                marker_uid=marker_uid,
+                decision=str(body.get("decision") or ""),
+                note=str(body.get("note") or ""),
+                reviewer=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except ContinuityError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "reconciliation": result})
+
+    @app.post("/api/continuity/outage/<outage_uid>/resolve")
+    @require_roles("admin")
+    def continuity_resolve_outage(outage_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            outage = resolve_outage(
+                g.db,
+                outage_uid=outage_uid,
+                resolution_note=str(body.get("resolution_note") or ""),
+                resolved_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except ContinuityError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "outage": outage})
+
+    @app.get("/api/continuity/reconciliation/<outage_uid>")
+    @require_roles("admin", "coordinator")
+    def continuity_reconciliation(outage_uid: str):
+        try:
+            return jsonify(outage_reconciliation_report(g.db, outage_uid))
+        except ContinuityError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+
+    @app.get("/api/admin/legacy-import/mapping")
+    @require_roles("admin")
+    def admin_legacy_mapping():
+        """Return the frozen, PHI-free legacy-EMR mapping profile."""
+        return jsonify(preview_mapping("legacy-emr-v1"))
+
+    @app.get("/api/admin/legacy-import/batches")
+    @require_roles("admin")
+    def admin_legacy_batches():
+        """PHI-free batch ledger for operator-run legacy backfills (CLI)."""
+        return jsonify({"batches": list_import_batches(g.db)})
+
+    # ── G-13 / G-22: PHI-free TCO/ROI model and board dashboard ────────────────
+
+    @app.get("/api/admin/finance/assumptions")
+    @require_roles("admin")
+    def admin_finance_assumptions():
+        return jsonify(assumption_catalog())
+
+    @app.post("/api/admin/finance/tco-preview")
+    @require_roles("admin")
+    def admin_finance_tco_preview():
+        body = request.get_json(silent=True) or {}
+        try:
+            return jsonify(compute_tco_roi(body.get("assumptions") or body))
+        except FinanceError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+
+    @app.post("/api/admin/finance/tco-scenarios")
+    @require_roles("admin")
+    def admin_finance_save_scenario():
+        body = request.get_json(silent=True) or {}
+        try:
+            saved = save_tco_scenario(
+                g.db,
+                label=str(body.get("label") or ""),
+                assumptions=body.get("assumptions"),
+                created_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except FinanceError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "scenario": saved}), 201
+
+    @app.get("/api/admin/finance/tco-scenarios")
+    @require_roles("admin")
+    def admin_finance_list_scenarios():
+        return jsonify({"scenarios": list_tco_scenarios(g.db), "phi_free": True})
+
+    @app.get("/api/admin/finance/tco-scenarios/<scenario_uid>")
+    @require_roles("admin")
+    def admin_finance_get_scenario(scenario_uid: str):
+        scenario = get_tco_scenario(g.db, scenario_uid)
+        if not scenario:
+            return jsonify({"error": "not_found"}), 404
+        return jsonify(scenario)
+
+    @app.get("/api/admin/finance/tco-scenarios.csv")
+    @require_roles("admin")
+    def admin_finance_scenarios_csv():
+        body = tco_scenarios_csv(list_tco_scenarios(g.db))
+        return Response(
+            body,
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=khai-tco-scenarios.csv"},
+        )
+
+    @app.get("/api/admin/board/dashboard")
+    @require_roles("admin")
+    def admin_board_dashboard():
+        return jsonify(compute_board_dashboard(g.db, cfg))
+
+    # ── G-22: business-contact-only institutional relationship CRM ─────────────
+
+    @app.get("/api/admin/crm/catalog")
+    @require_roles("admin")
+    def admin_crm_catalog():
+        from .institutional_crm import ACCOUNT_TYPES, CRM_NOTICE, PROGRAMME_STAGES
+
+        return jsonify({
+            "account_types": sorted(ACCOUNT_TYPES),
+            "programme_stages": sorted(PROGRAMME_STAGES),
+            "phi_free": True,
+            "notice": CRM_NOTICE,
+        })
+
+    @app.get("/api/admin/crm/accounts")
+    @require_roles("admin")
+    def admin_crm_accounts():
+        return jsonify({"accounts": list_accounts(g.db), "phi_free": True})
+
+    @app.post("/api/admin/crm/accounts")
+    @require_roles("admin")
+    def admin_crm_create_account():
+        body = request.get_json(silent=True) or {}
+        try:
+            account = create_account(
+                g.db,
+                name=str(body.get("name") or ""),
+                account_type=str(body.get("account_type") or ""),
+                parent_uid=str(body.get("parent_uid") or ""),
+                country_code=str(body.get("country_code") or ""),
+                owner_team=str(body.get("owner_team") or ""),
+                notes=str(body.get("notes") or ""),
+                created_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except CRMError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "account": account}), 201
+
+    @app.get("/api/admin/crm/accounts/<account_uid>")
+    @require_roles("admin")
+    def admin_crm_get_account(account_uid: str):
+        account = get_account(g.db, account_uid)
+        if not account:
+            return jsonify({"error": "not_found"}), 404
+        from .institutional_crm import _account_summary
+
+        return jsonify(_account_summary(g.db, account))
+
+    @app.patch("/api/admin/crm/accounts/<account_uid>")
+    @require_roles("admin")
+    def admin_crm_update_account(account_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = update_account(
+                g.db,
+                account_uid=account_uid,
+                owner_team=body.get("owner_team"),
+                notes=body.get("notes"),
+                parent_uid=body.get("parent_uid"),
+                updated_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except CRMError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "account": result})
+
+    @app.get("/api/admin/crm/programmes")
+    @require_roles("admin")
+    def admin_crm_programmes():
+        return jsonify({"programmes": list_programmes(g.db, account_uid=request.args.get("account_uid", ""))})
+
+    @app.post("/api/admin/crm/programmes")
+    @require_roles("admin")
+    def admin_crm_create_programme():
+        body = request.get_json(silent=True) or {}
+        try:
+            prog = create_programme(
+                g.db,
+                account_uid=str(body.get("account_uid") or ""),
+                name=str(body.get("name") or ""),
+                stage=str(body.get("stage") or ""),
+                owner=str(body.get("owner") or ""),
+                notes=str(body.get("notes") or ""),
+                created_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except CRMError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "programme": prog}), 201
+
+    @app.patch("/api/admin/crm/programmes/<programme_uid>/stage")
+    @require_roles("admin")
+    def admin_crm_programme_stage(programme_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = update_programme_stage(
+                g.db,
+                programme_uid=programme_uid,
+                stage=str(body.get("stage") or ""),
+                note=str(body.get("note") or ""),
+                updated_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except CRMError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "programme": result})
+
+    @app.post("/api/admin/crm/accounts/<account_uid>/links")
+    @require_roles("admin")
+    def admin_crm_link_lead(account_uid: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = link_lead(
+                g.db,
+                account_uid=account_uid,
+                lead_uid=str(body.get("lead_uid") or ""),
+                linked_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except CRMError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "link": result})
+
+    @app.get("/api/admin/crm/hierarchy")
+    @require_roles("admin")
+    def admin_crm_hierarchy():
+        return jsonify(crm_hierarchy_report(g.db))
+
+    @app.get("/api/admin/crm/accounts.csv")
+    @require_roles("admin")
+    def admin_crm_accounts_csv():
+        return Response(
+            crm_accounts_csv(g.db),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=khai-institutional-accounts.csv"},
+        )
+
+    # ── G-14 / G-23: onboarding checklist, air-gap manifest, training records ───
+
+    @app.get("/api/training/curriculum")
+    @require_roles("admin", "clinician", "pharmacist", "coordinator", "radiologist_mdt")
+    def staff_training_curriculum():
+        """Return the signed-in staff member's role-based curriculum (no answer keys)."""
+        return jsonify(get_role_curriculum(g.user["role"]))
+
+    @app.get("/api/admin/onboarding/checklist")
+    @require_roles("admin")
+    def admin_onboarding_checklist():
+        return jsonify(get_onboarding_checklist(g.db))
+
+    @app.post("/api/admin/onboarding/steps/<step_id>/confirm")
+    @require_roles("admin")
+    def admin_onboarding_confirm_step(step_id: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = confirm_onboarding_step(
+                g.db,
+                step_id=step_id,
+                confirmed_by=g.user["username"],
+                evidence_ref=str(body.get("evidence_ref") or ""),
+                note=str(body.get("note") or ""),
+                region_code=active_region_code(g.db),
+            )
+        except OnboardingError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "step": result})
+
+    @app.get("/api/admin/onboarding/summary")
+    @require_roles("admin")
+    def admin_onboarding_summary():
+        return jsonify(onboarding_summary(g.db))
+
+    @app.get("/api/admin/installer/manifest")
+    @require_roles("admin")
+    def admin_installer_manifest():
+        return jsonify(build_installer_manifest())
+
+    @app.get("/api/admin/training/curricula")
+    @require_roles("admin")
+    def admin_training_curricula():
+        return jsonify(curriculum_catalog())
+
+    @app.get("/api/admin/training/refreshers")
+    @require_roles("admin")
+    def admin_training_refreshers():
+        return jsonify(refresher_report(g.db))
+
+    @app.get("/api/admin/training/records")
+    @require_roles("admin")
+    def admin_training_records():
+        return jsonify({"records": list_training_records(g.db, username=request.args.get("username", ""))})
+
+    @app.post("/api/admin/training/assessments")
+    @require_roles("admin")
+    def admin_training_assessments():
+        body = request.get_json(silent=True) or {}
+        try:
+            record = record_competency_assessment(
+                g.db,
+                username=str(body.get("username") or ""),
+                role=str(body.get("role") or ""),
+                answers=body.get("answers") or {},
+                evidence_ref=str(body.get("evidence_ref") or ""),
+                recorded_by=g.user["username"],
+                region_code=active_region_code(g.db),
+            )
+        except OnboardingError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify({"ok": True, "record": record}), 201
+
+    @app.get("/api/admin/training/records/<record_uid>")
+    @require_roles("admin")
+    def admin_training_record(record_uid: str):
+        record = get_training_record(g.db, record_uid)
+        if not record:
+            return jsonify({"error": "not_found"}), 404
+        return jsonify(record)
+
+    @app.get("/api/admin/training/records.csv")
+    @require_roles("admin")
+    def admin_training_records_csv():
+        return Response(
+            training_records_csv(g.db),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=khai-training-records.csv"},
+        )
+
     @app.get("/api/admin/readiness")
     @require_roles("admin")
     def admin_readiness():
@@ -2985,6 +3546,11 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @require_roles()
     def ops_resource_model():
         return jsonify(compute_hospital_resource_model(g.db))
+
+    @app.get("/fhir/metadata")
+    def fhir_capability_statement():
+        """Public, PHI-free draft CapabilityStatement listing implemented surfaces only."""
+        return jsonify(build_capability_statement())
 
     @app.post("/fhir/Bundle")
     @require_roles("admin", "coordinator", "clinician")

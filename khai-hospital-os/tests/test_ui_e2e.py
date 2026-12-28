@@ -99,13 +99,20 @@ class HospitalUIE2ETest(unittest.TestCase):
             self.assertGreaterEqual(page.locator("#kpi-grid .kpi-card").count(), 6)
             page.click("#btn-run-sweep")
             page.wait_for_function("() => document.getElementById('toast').textContent.includes('Sweep complete')")
+            # Wait for the sweep's dashboard re-render to settle before editing a proposal,
+            # so a late re-render cannot clear the rationale input mid-click.
+            page.wait_for_load_state("networkidle")
 
             # 1b. Human-only proposal sign-off requires an auditable rationale.
             prop = page.locator("#proposals-list .item-box").first
-            prop.locator("input[aria-label='Review rationale']").wait_for()
-            prop.locator("input[aria-label='Review rationale']").fill("Bedside review confirms the prompt; no autonomous action taken.")
+            rationale = prop.locator("input[aria-label='Review rationale']")
+            rationale.wait_for()
+            rationale.fill("Bedside review confirms the prompt; no autonomous action taken.")
             prop.get_by_role("button", name="Accepted").click()
-            page.wait_for_function("() => document.getElementById('toast').textContent.includes('Proposal accepted')")
+            page.wait_for_function(
+                "() => document.getElementById('toast').textContent.includes('Proposal accepted')",
+                timeout=60000,
+            )
 
             # 2. Switch Region to CN and Language to zh-CN
             page.select_option("#region-select", "CN")

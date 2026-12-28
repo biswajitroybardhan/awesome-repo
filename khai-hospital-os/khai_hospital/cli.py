@@ -16,7 +16,14 @@ from .config import load_config
 from .db import connect, get_schema_status, init_db, now_iso
 from .dr_readiness import default_drill_report_path, evaluate_dr_readiness, run_restore_drill
 from .drug_reference import import_usda_fooddata, import_who_eml_csv, seed_reference_catalog
+from .legacy_import import LegacyImportError, import_legacy_csv, list_import_batches, preview_mapping
 from .medication_adherence import run_adherence_sweep
+from .onboarding import (
+    OnboardingError,
+    build_installer_manifest,
+    get_onboarding_checklist,
+    verify_installer_bundle,
+)
 from .security import append_audit, hash_password, verify_audit_chain
 from .supply_chain import build_sbom
 from .sustainability import run_retention
@@ -470,6 +477,115 @@ def main() -> int:
     p_usda.add_argument("--notes", default="")
     p_usda.add_argument("--max-rows", type=int, default=0, help="Optional limit for testing")
     p_usda.set_defaults(func=cmd_import_usda)
+
+    def cmd_legacy_map_preview(args: argparse.Namespace) -> int:
+        try:
+            print(json.dumps(preview_mapping(args.mapping), indent=2))
+        except LegacyImportError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    p_legacy_map = sub.add_parser("legacy-map-preview", help="Print a frozen legacy-EMR mapping profile (G-09)")
+    p_legacy_map.add_argument("--mapping", default="legacy-emr-v1")
+    p_legacy_map.set_defaults(func=cmd_legacy_map_preview)
+
+    def cmd_legacy_import(args: argparse.Namespace) -> int:
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            try:
+                report = import_legacy_csv(
+                    conn,
+                    file_path=args.file,
+                    mapping_version=args.mapping,
+                    source_label=args.source_label,
+                    operator=args.operator,
+                    execute=bool(args.execute),
+                    max_rows=args.max_rows,
+                    region_code=cfg["DEFAULT_REGION"],
+                    shadow_mode=bool(cfg.get("SHADOW_MODE")),
+                )
+            except LegacyImportError as exc:
+                print(f"Error [{exc.code}]: {exc}", file=sys.stderr)
+                return 1
+        finally:
+            conn.close()
+        text = json.dumps(report, indent=2)
+        if args.report:
+            Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.report).write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 0
+
+    p_legacy = sub.add_parser("legacy-import", help="Versioned legacy-EMR CSV backfill (dry-run by default; G-09)")
+    p_legacy.add_argument("--file", required=True, help="UTF-8 CSV with minimum-necessary mapped columns")
+    p_legacy.add_argument("--mapping", default="legacy-emr-v1", help="Frozen mapping profile version")
+    p_legacy.add_argument("--source-label", default="legacy_emr", help="Non-PHI source system label")
+    p_legacy.add_argument("--operator", default="cli", help="Operator identifier for audit")
+    p_legacy.add_argument("--report", default=None, help="Optional PHI-free JSON report path")
+    p_legacy.add_argument("--max-rows", type=int, default=10000)
+    p_legacy.add_argument("--execute", action="store_true", help="Apply the backfill (default is dry-run preview)")
+    p_legacy.set_defaults(func=cmd_legacy_import)
+
+    def cmd_legacy_batches(_args: argparse.Namespace) -> int:
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            print(json.dumps({"batches": list_import_batches(conn)}, indent=2))
+        finally:
+            conn.close()
+        return 0
+
+    p_batches = sub.add_parser("legacy-import-batches", help="List PHI-free legacy backfill batch records")
+    p_batches.set_defaults(func=cmd_legacy_batches)
+
+    def cmd_installer_manifest(args: argparse.Namespace) -> int:
+        manifest = build_installer_manifest(args.root)
+        text = json.dumps(manifest, indent=2)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text + "\n", encoding="utf-8")
+            print(f"Wrote PHI-free air-gap manifest ({manifest['file_count']} files) to {out}")
+        else:
+            print(text)
+        return 0
+
+    p_manifest = sub.add_parser("installer-manifest", help="Generate PHI-free SHA-256 air-gap bundle manifest (G-14)")
+    p_manifest.add_argument("--root", default=None, help="Bundle root directory (default: repository root)")
+    p_manifest.add_argument("--output", default=None, help="Optional manifest output path")
+    p_manifest.set_defaults(func=cmd_installer_manifest)
+
+    def cmd_installer_verify(args: argparse.Namespace) -> int:
+        try:
+            manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+            result = verify_installer_bundle(args.root, manifest)
+        except (OSError, ValueError, OnboardingError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+
+    p_verify = sub.add_parser("installer-verify", help="Verify a local bundle against a G-14 manifest")
+    p_verify.add_argument("--manifest", required=True)
+    p_verify.add_argument("--root", required=True, help="Extracted bundle root directory")
+    p_verify.set_defaults(func=cmd_installer_verify)
+
+    def cmd_onboarding_checklist(_args: argparse.Namespace) -> int:
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            print(json.dumps(get_onboarding_checklist(conn), indent=2))
+        finally:
+            conn.close()
+        return 0
+
+    p_checklist = sub.add_parser("onboarding-checklist", help="Print manual G-14 onboarding sign-off status")
+    p_checklist.set_defaults(func=cmd_onboarding_checklist)
 
     args = parser.parse_args()
     return args.func(args)
