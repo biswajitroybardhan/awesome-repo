@@ -128,8 +128,16 @@ Because the CSP forbids inline styles, the UI must keep styling in `static/style
 ## Verification
 
 ```powershell
+python -m pip install -r requirements-dev.txt
+python -m playwright install chromium   # required for tests/test_ui_e2e.py
 python -m unittest discover -s tests -v
 ```
+
+The same gates run on every push/PR via `.github/workflows/ci.yml` (compileall, unit + browser E2E,
+every registered mutating route under N-05 shadow / N-08 outage guards, all G-21/G-26
+`inspectable_sources`, POC control harness, conformance fixtures, air-gap manifest verification,
+and PHI-free/LF report checks). See `docs/CI_AND_REGRESSION_GATES.md` for claim limits — passing
+CI evidences software controls only, not hospital POC, clinical validation, or certification.
 
 Validate the ABDM adapter fixtures and the ECDH/HKDF/AES-GCM round-trip:
 

@@ -1213,6 +1213,145 @@ def _m_0015_onboarding_training(conn: sqlite3.Connection) -> None:
     )
 
 
+def _m_0016_prescription_transcription(conn: sqlite3.Connection) -> None:
+    """Manual prescription transcription workspace: local image + human verification only."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS prescription_review_records (
+            record_uid TEXT PRIMARY KEY,
+            code TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'intake_pending_transcription',
+            image_path TEXT NOT NULL,
+            image_sha256 TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            original_filename TEXT NOT NULL DEFAULT '',
+            authorisation_ack INTEGER NOT NULL DEFAULT 1,
+            notes TEXT NOT NULL DEFAULT '',
+            legibility TEXT NOT NULL DEFAULT '',
+            transcription_json TEXT NOT NULL DEFAULT '{}',
+            uncertainty_note TEXT NOT NULL DEFAULT '',
+            transcribed_by TEXT,
+            transcribed_at TEXT,
+            verification_decision TEXT NOT NULL DEFAULT '',
+            verification_note TEXT NOT NULL DEFAULT '',
+            attestation INTEGER NOT NULL DEFAULT 0,
+            verified_by TEXT,
+            verified_at TEXT,
+            order_created INTEGER NOT NULL DEFAULT 0,
+            disclaimer_version TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_role TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_prescription_review_code
+            ON prescription_review_records(code, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_prescription_review_status
+            ON prescription_review_records(status, created_at DESC);
+        """
+    )
+
+
+def _m_0017_counsel_review(conn: sqlite3.Connection) -> None:
+    """G-21/G-26: named human legal counsel / DPO review records for buyer drafts."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS counsel_review_records (
+            review_id TEXT PRIMARY KEY,
+            scope TEXT NOT NULL,
+            status TEXT NOT NULL,
+            reviewer_name TEXT NOT NULL,
+            reviewer_role TEXT NOT NULL,
+            organization TEXT NOT NULL DEFAULT '',
+            reviewed_at TEXT NOT NULL,
+            scope_notes TEXT NOT NULL DEFAULT '',
+            attestation INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL,
+            created_role TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_counsel_review_scope
+            ON counsel_review_records(scope, created_at DESC);
+        """
+    )
+
+
+def _m_0018_contribution_attribution(conn: sqlite3.Connection) -> None:
+    """G-24: named human attribution for authored rules/knowledge assets."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS contribution_attributions (
+            attribution_uid TEXT PRIMARY KEY,
+            asset_type TEXT NOT NULL,
+            asset_id TEXT NOT NULL,
+            contributor_name TEXT NOT NULL,
+            contributor_role TEXT NOT NULL,
+            contribution_kind TEXT NOT NULL,
+            authored_at TEXT NOT NULL,
+            statement TEXT NOT NULL DEFAULT '',
+            attestation INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL,
+            created_role TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_attribution_asset
+            ON contribution_attributions(asset_type, asset_id, created_at DESC);
+        """
+    )
+
+
+def _m_0019_incentive_approval_workflow(conn: sqlite3.Connection) -> None:
+    """G-25: explicit human approval + segregated disbursement bookkeeping (no payouts)."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS incentive_approval_requests (
+            request_uid TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL,
+            program_id TEXT NOT NULL,
+            username TEXT NOT NULL,
+            points INTEGER NOT NULL DEFAULT 0,
+            reward_description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending_clinical_governance_review',
+            compliance_note TEXT NOT NULL,
+            requested_by TEXT NOT NULL,
+            requested_at TEXT NOT NULL,
+            reviewed_by TEXT,
+            reviewed_role TEXT,
+            review_decision TEXT NOT NULL DEFAULT '',
+            review_note TEXT NOT NULL DEFAULT '',
+            reviewed_at TEXT,
+            disbursed_by TEXT,
+            disbursed_at TEXT,
+            disbursement_reference TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_incentive_approval_status
+            ON incentive_approval_requests(status, requested_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_incentive_approval_event
+            ON incentive_approval_requests(event_id);
+        """
+    )
+
+
+def _m_0020_federated_benchmark(conn: sqlite3.Connection) -> None:
+    """N-07: local-only PHI-free aggregate benchmark submissions and combination."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS federated_benchmark_submissions (
+            submission_uid TEXT PRIMARY KEY,
+            site_code TEXT NOT NULL,
+            period TEXT NOT NULL,
+            metrics_sha256 TEXT NOT NULL,
+            metrics_json TEXT NOT NULL,
+            k_threshold INTEGER NOT NULL DEFAULT 5,
+            submitted_by TEXT NOT NULL,
+            submitted_role TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_federated_benchmark_site_period
+            ON federated_benchmark_submissions(site_code, period, created_at DESC);
+        """
+    )
+
+
 MIGRATIONS: list[tuple[str, str, object]] = [
     ("0001_initial_schema", "Baseline SQLite WAL tables and indexes", _m_0001_initial_schema),
     ("0002_med_orders_drug_ref", "Link medication orders to reference catalog", _m_0002_med_orders_drug_ref),
@@ -1229,6 +1368,11 @@ MIGRATIONS: list[tuple[str, str, object]] = [
     ("0013_tco_scenarios", "PHI-free assumption-driven TCO/ROI scenarios", _m_0013_tco_scenarios),
     ("0014_institutional_crm", "Business-contact-only institutional account hierarchy and programmes", _m_0014_institutional_crm),
     ("0015_onboarding_training", "Manual onboarding sign-offs and PHI-free competency/training records", _m_0015_onboarding_training),
+    ("0016_prescription_transcription", "Manual human prescription transcription and independent verification (no OCR/orders)", _m_0016_prescription_transcription),
+    ("0017_counsel_review", "Named human counsel/DPO review records for procurement/jurisdiction drafts", _m_0017_counsel_review),
+    ("0018_contribution_attribution", "G-24 named human contribution-to-asset attribution", _m_0018_contribution_attribution),
+    ("0019_incentive_approval_workflow", "G-25 human approval and segregated disbursement bookkeeping", _m_0019_incentive_approval_workflow),
+    ("0020_federated_benchmark", "N-07 local-only PHI-free aggregate benchmark submissions", _m_0020_federated_benchmark),
 ]
 
 

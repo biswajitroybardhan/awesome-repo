@@ -1,7 +1,7 @@
 # KHAI Hospital OS — Next-Wave Opportunities
 
 **Owner:** Biswajit Roy Bardhan / KHAI
-**Baseline:** verified against the repository at commit `6df336a` (`origin/master`).
+**Baseline:** verified against the repository at commit `54fd336` (`origin/master`).
 **Status:** internal working backlog. This is **not** a buyer-facing proof artefact and **not** a claim of certification, endorsement or participation. `/api/admin/readiness` remains authoritative for what is evidenced.
 
 > **Scope note:** this document covers opportunities *not already tracked* in [`CAPABILITY_GAP_REGISTER.md`](CAPABILITY_GAP_REGISTER.md) or [`WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md`](WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md). Where an item overlaps an existing gap (for example SBOM in `G-18`), the new part is called out explicitly.

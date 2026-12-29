@@ -16,6 +16,13 @@ from .config import load_config
 from .db import connect, get_schema_status, init_db, now_iso
 from .dr_readiness import default_drill_report_path, evaluate_dr_readiness, run_restore_drill
 from .drug_reference import import_usda_fooddata, import_who_eml_csv, seed_reference_catalog
+from .jurisdictions import (
+    JURISDICTION_PACKS,
+    build_jurisdiction_pack,
+    jurisdiction_pack_csv,
+    list_jurisdiction_packs,
+)
+from .procurement import build_procurement_matrix, procurement_matrix_csv
 from .legacy_import import LegacyImportError, import_legacy_csv, list_import_batches, preview_mapping
 from .medication_adherence import run_adherence_sweep
 from .onboarding import (
@@ -352,6 +359,10 @@ def cmd_sbom(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    # UTF-8 output is required for PHI-free JSON/CSV exports on Windows consoles.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(prog="python -m khai_hospital.cli")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -586,6 +597,143 @@ def main() -> int:
 
     p_checklist = sub.add_parser("onboarding-checklist", help="Print manual G-14 onboarding sign-off status")
     p_checklist.set_defaults(func=cmd_onboarding_checklist)
+
+    def cmd_rfp_matrix(args: argparse.Namespace) -> int:
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            matrix = build_procurement_matrix(conn, cfg)
+        finally:
+            conn.close()
+        text = procurement_matrix_csv(matrix) if args.format == "csv" else json.dumps(matrix, indent=2)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text + ("\n" if args.format == "json" else ""), encoding="utf-8")
+            print(f"Wrote PHI-free {args.format} RFP/RFI evidence matrix to {out}")
+        else:
+            print(text, end="" if args.format == "csv" else "\n")
+        return 0
+
+    p_rfp = sub.add_parser("rfp-matrix", help="Export PHI-free G-21 requirement→evidence matrix")
+    p_rfp.add_argument("--format", choices=("json", "csv"), default="json")
+    p_rfp.add_argument("--output", default=None)
+    p_rfp.set_defaults(func=cmd_rfp_matrix)
+
+    def cmd_jurisdiction_pack(args: argparse.Namespace) -> int:
+        code = str(args.region or "").strip().upper()
+        if code == "ALL":
+            result = list_jurisdiction_packs()
+            text = json.dumps(result, indent=2)
+            suffix = "all"
+        elif code in JURISDICTION_PACKS:
+            cfg = load_config()
+            conn = connect(cfg["DB_PATH"])
+            init_db(conn)
+            try:
+                pack = build_jurisdiction_pack(code, conn, cfg)
+            finally:
+                conn.close()
+            text = jurisdiction_pack_csv(pack) if args.format == "csv" else json.dumps(pack, indent=2)
+            suffix = code.lower()
+        else:
+            print(f"Error: unknown region '{args.region}' (expected CN, SG, AU, or ALL)", file=sys.stderr)
+            return 1
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text + ("\n" if args.format == "json" else ""), encoding="utf-8")
+            print(f"Wrote PHI-free draft {suffix} jurisdiction pack ({args.format}) to {out}")
+        else:
+            print(text, end="" if args.format == "csv" else "\n")
+        return 0
+
+    p_jur = sub.add_parser("jurisdiction-pack", help="Export PHI-free draft G-26 regional compliance mapping")
+    p_jur.add_argument("--region", required=True, help="CN, SG, AU, or ALL")
+    p_jur.add_argument("--format", choices=("json", "csv"), default="json")
+    p_jur.add_argument("--output", default=None)
+    p_jur.set_defaults(func=cmd_jurisdiction_pack)
+
+    def cmd_evidence_sources(args: argparse.Namespace) -> int:
+        import tempfile
+
+        from cryptography.fernet import Fernet
+
+        from . import create_app
+        from .evidence_sources import validate_all_sources
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app({
+                "DATA_DIR": tmp,
+                "DB_PATH": os.path.join(tmp, "evidence.db"),
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "evidence-source-check-only-32bytes",
+                "SEED_DEMO": False,
+            })
+            result = validate_all_sources(app=app)
+        text = json.dumps(result, indent=2)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text + "\n", encoding="utf-8")
+            print(f"Wrote PHI-free evidence-source validation report to {out}")
+        else:
+            print(text)
+        return 0 if not result["unresolved"] else 1
+
+    p_ev = sub.add_parser("evidence-sources", help="Validate all G-21/G-26 cited inspectable sources")
+    p_ev.add_argument("--output", default=None)
+    p_ev.set_defaults(func=cmd_evidence_sources)
+
+    def cmd_acr_draft(args: argparse.Namespace) -> int:
+        from .accessibility import acr_draft_csv, build_acr_draft
+
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            draft = build_acr_draft(conn, cfg)
+        finally:
+            conn.close()
+        text = acr_draft_csv(draft) if args.format == "csv" else json.dumps(draft, indent=2)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text + ("\n" if args.format == "json" else ""), encoding="utf-8")
+            print(f"Wrote PHI-free draft ACR/VPAT worksheet ({args.format}) to {out}")
+        else:
+            print(text, end="" if args.format == "csv" else "\n")
+        return 0
+
+    p_acr = sub.add_parser("acr-draft", help="Export PHI-free N-03 draft ACR/VPAT worksheet (not conformance)")
+    p_acr.add_argument("--format", choices=("json", "csv"), default="json")
+    p_acr.add_argument("--output", default=None)
+    p_acr.set_defaults(func=cmd_acr_draft)
+
+    def cmd_counsel_review_summary(args: argparse.Namespace) -> int:
+        from .counsel_review import counsel_review_summary
+
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            summary = counsel_review_summary(conn)
+        finally:
+            conn.close()
+        text = json.dumps(summary, indent=2)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text + "\n", encoding="utf-8")
+            print(f"Wrote PHI-free counsel review summary to {out}")
+        else:
+            print(text)
+        return 0
+
+    p_cr = sub.add_parser("counsel-review-summary", help="Show PHI-free counsel/DPO review status for procurement/jurisdiction drafts")
+    p_cr.add_argument("--output", default=None)
+    p_cr.set_defaults(func=cmd_counsel_review_summary)
 
     args = parser.parse_args()
     return args.func(args)

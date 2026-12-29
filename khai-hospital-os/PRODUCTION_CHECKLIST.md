@@ -1,6 +1,6 @@
 # KHAI Hospital OS — Production checklist (owner-operated)
 
-> **No automated publish is performed by this repo tooling.** An owner/operator must provision hosting, domains/DNS, TLS, accounts, secrets, backups, legal review, and compliance decisions. Do **not** commit real secrets to git. Treat this as an operational runbook starter, not legal advice.
+> **No automated publish is performed by this repo tooling.** An owner/operator must provision hosting, domains/DNS, TLS, accounts, secrets, backups, legal review, and compliance decisions. Do **not** commit real secrets to git. Treat this as an operational runbook starter, not legal advice. Companion quick-reference: [`docs/PRODUCTION_DEPLOYMENT_CHECKLIST.md`](docs/PRODUCTION_DEPLOYMENT_CHECKLIST.md) (operator-run CLI commands and external sign-off actions).
 
 ## Scope (what this covers)
 - Flask web app: staff **Command Center** + **Patient Portal** (`/portal`), static assets under `khai_hospital/static/` (HTML/CSS/JS only as shipped).

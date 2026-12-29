@@ -176,6 +176,27 @@ def load_config(overrides: dict | None = None) -> dict:
         nutrition_max_bytes = 10 * 1024 * 1024
     nutrition_max_bytes = max(100 * 1024, min(nutrition_max_bytes, 50 * 1024 * 1024))
 
+    # Manual prescription-transcription workspace: local disk storage only,
+    # no OCR, no handwriting interpretation, no order creation. Off by default
+    # in production until the operator explicitly enables and governs it.
+    prescription_raw = overrides.get("PRESCRIPTION_REVIEW_ENABLED")
+    if prescription_raw is None:
+        prescription_raw = os.environ.get("KHAI_PRESCRIPTION_REVIEW_ENABLED", "0" if is_prod else "1")
+    prescription_enabled = str(prescription_raw).strip().lower() in {"1", "true", "yes", "on"}
+    prescription_upload_dir = str(
+        overrides.get("PRESCRIPTION_UPLOAD_DIR")
+        or os.environ.get("KHAI_PRESCRIPTION_UPLOAD_DIR", "")
+        or (data_dir / "prescription_uploads")
+    )
+    try:
+        prescription_max_bytes = int(
+            overrides.get("PRESCRIPTION_MAX_IMAGE_BYTES")
+            or os.environ.get("KHAI_PRESCRIPTION_MAX_IMAGE_BYTES", str(10 * 1024 * 1024))
+        )
+    except (TypeError, ValueError):
+        prescription_max_bytes = 10 * 1024 * 1024
+    prescription_max_bytes = max(100 * 1024, min(prescription_max_bytes, 50 * 1024 * 1024))
+
     rate_limit_default = str(
         overrides.get("RATE_LIMIT_DEFAULT") or os.environ.get("KHAI_RATE_LIMIT_DEFAULT", "300 per minute")
     ).strip() or "300 per minute"
@@ -251,6 +272,9 @@ def load_config(overrides: dict | None = None) -> dict:
         "NUTRITION_ENABLED": nutrition_enabled,
         "NUTRITION_UPLOAD_DIR": nutrition_upload_dir,
         "NUTRITION_MAX_IMAGE_BYTES": nutrition_max_bytes,
+        "PRESCRIPTION_REVIEW_ENABLED": prescription_enabled,
+        "PRESCRIPTION_UPLOAD_DIR": prescription_upload_dir,
+        "PRESCRIPTION_MAX_IMAGE_BYTES": prescription_max_bytes,
         # Retained by default (no auto-delete in this MVP); set 0/unset to keep.
         "NUTRITION_PROVIDER": "none",
         # DR / BCP evidence (G-20). Targets are operator-declared; drill evidence is

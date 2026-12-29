@@ -1,6 +1,8 @@
 # Production Deployment & External Sign-Off Checklist
 
-## A. Server & Container Deployment (Automated Here)
+> **Scope note:** "Automated Here" in section A means *operator-run CLI commands provided by this repo* — not automated cloud provisioning or publishing. No deployment is performed by this repository without an owner. The authoritative operational runbook (secrets, TLS, monitoring, backups, go-live smoke test) is the root [`PRODUCTION_CHECKLIST.md`](../PRODUCTION_CHECKLIST.md); use these two documents together.
+
+## A. Server & Container Deployment (Operator-Run CLI)
 
 1. Generate strong secrets and configure `.env`:
    ```powershell

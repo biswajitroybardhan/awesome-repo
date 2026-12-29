@@ -88,6 +88,39 @@ from .finance import (
     save_tco_scenario,
     tco_scenarios_csv,
 )
+from .jurisdictions import (
+    build_jurisdiction_pack,
+    jurisdiction_pack_csv,
+    list_jurisdiction_packs,
+)
+from .procurement import build_procurement_matrix, procurement_matrix_csv
+from .counsel_review import (
+    CounselReviewError,
+    counsel_review_summary,
+    record_counsel_review,
+)
+from .accessibility import acr_draft_csv, build_acr_draft
+from .attribution import (
+    AttributionError,
+    attribution_summary,
+    list_attributions,
+    record_attribution,
+)
+from .incentives import (
+    IncentiveWorkflowError,
+    create_approval_request,
+    incentive_workflow_summary,
+    list_approval_requests,
+    record_disbursement,
+    review_approval_request,
+)
+from .federated_benchmark import (
+    BenchmarkError,
+    benchmark_summary,
+    combine_submissions,
+    list_submissions,
+    prepare_submission,
+)
 from .onboarding import (
     OnboardingError,
     build_installer_manifest,
@@ -143,6 +176,17 @@ from .nutrition_review import (
     load_record,
     review_analysis,
     save_upload,
+)
+from .prescription_review import (
+    PrescriptionReviewError,
+    get_record as get_prescription_record,
+    image_path_for as prescription_image_path_for,
+    list_records as list_prescription_records,
+    load_record as load_prescription_record,
+    store_intake,
+    summary as prescription_summary,
+    transcribe as transcribe_prescription,
+    verify as verify_prescription,
 )
 from .medication_adherence import (
     adherence_snapshot,
@@ -554,6 +598,36 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         return Response(
             path.read_bytes(), mimetype=row["mime_type"] or "application/octet-stream",
             headers={"Content-Disposition": "inline", "Cache-Control": "private, no-store"},
+        )
+
+    def prescription_error(exc: PrescriptionReviewError):
+        return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+
+    def prescription_unavailable():
+        return jsonify({
+            "error": "prescription_review_disabled",
+            "message": "Manual prescription-transcription workspace is not enabled on this server.",
+        }), 503
+
+    def prescription_image_response(row, actor: str, role: str):
+        try:
+            path = prescription_image_path_for(cfg.get("PRESCRIPTION_UPLOAD_DIR", ""), row)
+        except PrescriptionReviewError as exc:
+            return prescription_error(exc)
+        append_audit(
+            g.db, actor=actor, role=role, action="prescription_image_viewed",
+            resource_type="prescription_review", resource_id=row["record_uid"],
+            region_code=active_region_code(g.db),
+            detail={"image_sha256": row["image_sha256"]},
+        )
+        g.db.commit()
+        return Response(
+            path.read_bytes(), mimetype=row["mime_type"] or "application/octet-stream",
+            headers={
+                "Content-Disposition": "inline",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     def require_portal_session(fn):
@@ -1506,6 +1580,103 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             return nutrition_error(exc)
         g.db.commit()
         return jsonify(result)
+
+    @app.post("/api/prescription-review/intake")
+    @require_roles("coordinator", "clinician", "pharmacist", "admin")
+    def prescription_intake():
+        """Local-only paper-prescription image intake. No OCR or interpretation."""
+        if not cfg.get("PRESCRIPTION_REVIEW_ENABLED", False):
+            return prescription_unavailable()
+        try:
+            result = store_intake(
+                g.db, cfg.get("PRESCRIPTION_UPLOAD_DIR", ""),
+                int(cfg.get("PRESCRIPTION_MAX_IMAGE_BYTES", 10 * 1024 * 1024)),
+                code=request.form.get("code") or "",
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+                file_obj=request.files.get("image"),
+                notes=request.form.get("notes") or "",
+                authorisation_ack=request.form.get("authorisation_ack"),
+            )
+        except PrescriptionReviewError as exc:
+            return prescription_error(exc)
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.get("/api/prescription-review/records")
+    @require_roles("clinician", "pharmacist", "admin")
+    def prescription_records():
+        if not cfg.get("PRESCRIPTION_REVIEW_ENABLED", False):
+            return prescription_unavailable()
+        code = (request.args.get("code") or "").strip()
+        if not code:
+            return jsonify({"error": "bad_request", "message": "Patient code is required."}), 400
+        return jsonify({
+            "records": list_prescription_records(g.db, code, limit=int(request.args.get("limit", 20))),
+            "ocr_enabled": False,
+            "interpretation_enabled": False,
+        })
+
+    @app.get("/api/prescription-review/records/<record_uid>")
+    @require_roles("clinician", "pharmacist", "admin")
+    def prescription_record_detail(record_uid: str):
+        if not cfg.get("PRESCRIPTION_REVIEW_ENABLED", False):
+            return prescription_unavailable()
+        try:
+            return jsonify(get_prescription_record(g.db, record_uid))
+        except PrescriptionReviewError as exc:
+            return prescription_error(exc)
+
+    @app.get("/api/prescription-review/records/<record_uid>/image")
+    @require_roles("clinician", "pharmacist", "admin")
+    def prescription_record_image(record_uid: str):
+        if not cfg.get("PRESCRIPTION_REVIEW_ENABLED", False):
+            return prescription_unavailable()
+        try:
+            row = load_prescription_record(g.db, record_uid)
+        except PrescriptionReviewError as exc:
+            return prescription_error(exc)
+        return prescription_image_response(row, g.user["username"], g.user["role"])
+
+    @app.post("/api/prescription-review/records/<record_uid>/transcribe")
+    @require_roles("clinician", "pharmacist")
+    def prescription_record_transcribe(record_uid: str):
+        if not cfg.get("PRESCRIPTION_REVIEW_ENABLED", False):
+            return prescription_unavailable()
+        body = request.get_json(silent=True) or {}
+        try:
+            result = transcribe_prescription(
+                g.db, record_uid, payload=body,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except PrescriptionReviewError as exc:
+            return prescription_error(exc)
+        g.db.commit()
+        return jsonify(result)
+
+    @app.post("/api/prescription-review/records/<record_uid>/verify")
+    @require_roles("clinician", "pharmacist")
+    def prescription_record_verify(record_uid: str):
+        if not cfg.get("PRESCRIPTION_REVIEW_ENABLED", False):
+            return prescription_unavailable()
+        body = request.get_json(silent=True) or {}
+        try:
+            result = verify_prescription(
+                g.db, record_uid, payload=body,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except PrescriptionReviewError as exc:
+            return prescription_error(exc)
+        g.db.commit()
+        return jsonify(result)
+
+    @app.get("/api/admin/prescription-review/summary")
+    @require_roles("admin")
+    def admin_prescription_review_summary():
+        """PHI-free aggregate counts of the manual transcription workspace."""
+        return jsonify(prescription_summary(g.db))
 
     @app.post("/api/auth/change-password")
     @limiter.limit("5 per minute")
@@ -3461,6 +3632,212 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             mimetype="text/csv",
             headers={"Content-Disposition": "attachment; filename=khai-training-records.csv"},
         )
+
+    @app.get("/api/admin/procurement/matrix")
+    @require_roles("admin")
+    def admin_procurement_matrix():
+        """G-21: PHI-free requirement→evidence matrix derived from live readiness."""
+        return jsonify(build_procurement_matrix(g.db, cfg))
+
+    @app.get("/api/admin/procurement/matrix.csv")
+    @require_roles("admin")
+    def admin_procurement_matrix_csv():
+        matrix = build_procurement_matrix(g.db, cfg)
+        return Response(
+            procurement_matrix_csv(matrix),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=khai-rfp-evidence-matrix.csv"},
+        )
+
+    @app.get("/api/admin/procurement/jurisdictions")
+    @require_roles("admin")
+    def admin_jurisdictions():
+        """G-26: list draft regional compliance packs (not legal advice)."""
+        return jsonify(list_jurisdiction_packs())
+
+    @app.get("/api/admin/procurement/jurisdictions/<region_code>/csv")
+    @require_roles("admin")
+    def admin_jurisdiction_csv(region_code: str):
+        try:
+            pack = build_jurisdiction_pack(region_code, g.db, cfg)
+        except KeyError:
+            return jsonify({"error": "unknown_jurisdiction"}), 404
+        return Response(
+            jurisdiction_pack_csv(pack),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=khai-{pack['region_code']}-compliance-map.csv"},
+        )
+
+    @app.get("/api/admin/procurement/jurisdictions/<region_code>")
+    @require_roles("admin")
+    def admin_jurisdiction_pack(region_code: str):
+        try:
+            return jsonify(build_jurisdiction_pack(region_code, g.db, cfg))
+        except KeyError:
+            return jsonify({"error": "unknown_jurisdiction"}), 404
+
+    @app.get("/api/admin/procurement/counsel-review")
+    @require_roles("admin")
+    def admin_counsel_review_summary():
+        """PHI-free summary of named human counsel/DPO review records for drafts."""
+        return jsonify(counsel_review_summary(g.db))
+
+    @app.post("/api/admin/procurement/counsel-review")
+    @require_roles("admin")
+    def admin_record_counsel_review():
+        """Record a named human counsel/DPO review for one procurement/jurisdiction scope."""
+        body = request.get_json(silent=True) or {}
+        try:
+            result = record_counsel_review(
+                g.db, payload=body,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except CounselReviewError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.get("/api/admin/accessibility/acr-draft")
+    @require_roles("admin")
+    def admin_acr_draft():
+        """N-03: PHI-free draft ACR/VPAT worksheet (not a conformance claim)."""
+        return jsonify(build_acr_draft(g.db, cfg))
+
+    @app.get("/api/admin/accessibility/acr-draft.csv")
+    @require_roles("admin")
+    def admin_acr_draft_csv():
+        draft = build_acr_draft(g.db, cfg)
+        return Response(
+            acr_draft_csv(draft),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=khai-acr-vpat-draft.csv"},
+        )
+
+    # ── G-24: named human contribution-to-asset attribution ──────────────────
+    @app.get("/api/admin/governance/attributions")
+    @require_roles("admin", "coordinator", "clinician", "pharmacist")
+    def admin_list_attributions():
+        return jsonify(list_attributions(
+            g.db,
+            asset_type=request.args.get("asset_type", ""),
+            asset_id=request.args.get("asset_id", ""),
+            limit=request.args.get("limit", 50),
+        ))
+
+    @app.get("/api/admin/governance/attributions/summary")
+    @require_roles("admin", "coordinator", "clinician", "pharmacist")
+    def admin_attributions_summary():
+        return jsonify(attribution_summary(g.db))
+
+    @app.post("/api/admin/governance/attributions")
+    @require_roles("admin", "coordinator", "clinician", "pharmacist")
+    def admin_record_attribution():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = record_attribution(
+                g.db, payload=body,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except AttributionError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify(result), 201
+
+    # ── G-25: approval-gated incentive workflow (bookkeeping only) ───────────
+    @app.get("/api/admin/governance/incentives/requests")
+    @require_roles("admin", "coordinator")
+    def admin_incentive_requests():
+        return jsonify(list_approval_requests(g.db, limit=request.args.get("limit", 50)))
+
+    @app.get("/api/admin/governance/incentives/summary")
+    @require_roles("admin", "coordinator")
+    def admin_incentive_summary():
+        return jsonify(incentive_workflow_summary(g.db))
+
+    @app.post("/api/admin/governance/incentives/requests")
+    @require_roles("admin", "coordinator")
+    def admin_create_incentive_request():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = create_approval_request(
+                g.db, payload=body,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except IncentiveWorkflowError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.post("/api/admin/governance/incentives/requests/<request_uid>/review")
+    @require_roles("admin")
+    def admin_review_incentive_request(request_uid):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = review_approval_request(
+                g.db, uid=request_uid, payload=body,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except IncentiveWorkflowError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify(result)
+
+    @app.post("/api/admin/governance/incentives/requests/<request_uid>/disbursement")
+    @require_roles("admin")
+    def admin_record_incentive_disbursement(request_uid):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = record_disbursement(
+                g.db, uid=request_uid, payload=body,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except IncentiveWorkflowError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify(result)
+
+    # ── N-07: local-only PHI-free aggregate federated benchmarking ───────────
+    @app.get("/api/admin/benchmark/submissions")
+    @require_roles("admin")
+    def admin_benchmark_submissions():
+        return jsonify(list_submissions(g.db, period=request.args.get("period", "")))
+
+    @app.get("/api/admin/benchmark/summary")
+    @require_roles("admin")
+    def admin_benchmark_summary():
+        return jsonify(benchmark_summary(g.db))
+
+    @app.post("/api/admin/benchmark/submissions")
+    @require_roles("admin")
+    def admin_prepare_benchmark_submission():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = prepare_submission(
+                g.db, payload=body,
+                actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db),
+            )
+        except BenchmarkError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify(result), 201
+
+    @app.post("/api/admin/benchmark/combine")
+    @require_roles("admin")
+    def admin_combine_benchmark_submissions():
+        body = request.get_json(silent=True) or {}
+        submissions = body.get("submissions")
+        if not isinstance(submissions, list):
+            return jsonify({"error": "bad_request", "message": "submissions must be a list"}), 400
+        try:
+            return jsonify(combine_submissions(submissions, k_threshold=body.get("k_threshold", 5)))
+        except BenchmarkError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
 
     @app.get("/api/admin/readiness")
     @require_roles("admin")

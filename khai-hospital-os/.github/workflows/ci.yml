@@ -1,0 +1,63 @@
+name: CI — safety controls, tests, evidence sources
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies and headless Chromium
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Bytecode compile check
+        run: python -m compileall -q khai_hospital tests tools
+
+      - name: Unit, guard-coverage and browser E2E tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Pre-registered POC control harness (software controls only)
+        run: python tools/poc_harness.py --json "${RUNNER_TEMP}/poc-report.json"
+
+      - name: Synthetic conformance fixture validation
+        run: python tools/validate_conformance_fixtures.py --json "${RUNNER_TEMP}/conformance-report.json"
+
+      - name: Air-gap manifest, migrations, and procurement/jurisdiction/accessibility CLI exports
+        run: |
+          python -m khai_hospital.cli installer-manifest --output "${RUNNER_TEMP}/manifest.json"
+          python -m khai_hospital.cli installer-verify --manifest "${RUNNER_TEMP}/manifest.json" --root .
+          python -m khai_hospital.cli schema-status
+          python -m khai_hospital.cli rfp-matrix --format json --output "${RUNNER_TEMP}/rfp-matrix.json"
+          python -m khai_hospital.cli rfp-matrix --format csv --output "${RUNNER_TEMP}/rfp-matrix.csv"
+          python -m khai_hospital.cli jurisdiction-pack --region ALL --format json --output "${RUNNER_TEMP}/jurisdictions-all.json"
+          python -m khai_hospital.cli jurisdiction-pack --region SG --format csv --output "${RUNNER_TEMP}/jurisdictions-sg.csv"
+          python -m khai_hospital.cli evidence-sources --output "${RUNNER_TEMP}/evidence-sources.json"
+          python -m khai_hospital.cli acr-draft --output "${RUNNER_TEMP}/acr-draft.json"
+          python -m khai_hospital.cli counsel-review-summary --output "${RUNNER_TEMP}/counsel-review-summary.json"
+
+      - name: Verify generated reports stay PHI-free and CSV uses LF endings
+        run: python tools/ci_check_reports.py "${RUNNER_TEMP}"

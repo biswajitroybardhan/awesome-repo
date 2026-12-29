@@ -10,8 +10,10 @@ import io
 from contextlib import redirect_stderr, redirect_stdout
 import json
 import os
+import re
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,12 +23,12 @@ from khai_hospital import abdm, create_app
 from khai_hospital.billing import sign_webhook_payload
 from khai_hospital.cli import cmd_dr_readiness, cmd_drill_restore, cmd_restore_db
 from khai_hospital.config import load_config
-from khai_hospital.db import connect, init_db
+from khai_hospital.db import connect, init_db, now_iso
 from khai_hospital.dr_readiness import evaluate_dr_readiness
 from khai_hospital.i18n import EXTRA_STRINGS
 from khai_hospital.i18n_native_extra import NATIVE_EXTRA
 from khai_hospital.seed import DEFAULT_STAFF_PASSWORD, DEMO_SYNC_TOKEN
-from khai_hospital.security import append_audit, verify_audit_chain
+from khai_hospital.security import append_audit, hash_password, verify_audit_chain
 
 
 class HospitalOSTestCase(unittest.TestCase):
@@ -248,11 +250,14 @@ class HospitalOSTestCase(unittest.TestCase):
         gap_ids = {g["id"] for g in ready["evidence_gaps"]}
         self.assertEqual(
             gap_ids,
-            {"sso_scim", "site_tenancy", "third_party_assurance", "ha_dr", "terminology_conformance"},
+            {
+                "sso_scim", "site_tenancy", "third_party_assurance", "ha_dr",
+                "terminology_conformance", "accessibility_conformance",
+            },
         )
         # G-16 in-app multi-site baseline is evidenced with explicit isolation caveats;
         # the remaining roadmap gaps stay not_yet_evidenced.
-        self.assertEqual(ready["evidence_summary"], {"evidenced": 1, "not_yet_evidenced": 4})
+        self.assertEqual(ready["evidence_summary"], {"evidenced": 1, "not_yet_evidenced": 5})
         tenancy_gap = next(g for g in ready["evidence_gaps"] if g["id"] == "site_tenancy")
         self.assertEqual(tenancy_gap["status"], "evidenced")
         self.assertIn("not cryptographic tenant isolation", tenancy_gap["detail"])
@@ -3576,7 +3581,7 @@ class MultiSiteTenancyTests(unittest.TestCase):
         self.assertIn("not cryptographic tenant isolation", ev["caveats"][0])
         ready = self.client.get("/api/admin/readiness", headers=admin).get_json()
         self.assertTrue(ready["tenancy"]["all_checks_ok"])
-        self.assertEqual(ready["evidence_summary"], {"evidenced": 1, "not_yet_evidenced": 4})
+        self.assertEqual(ready["evidence_summary"], {"evidenced": 1, "not_yet_evidenced": 5})
 
     def test_service_identity_and_idp_group_site_scoping(self):
         admin = self._auth(self._login("admin"))
@@ -4736,7 +4741,7 @@ class OnboardingAndTrainingTests(unittest.TestCase):
         manifest = build_installer_manifest(root)
         self.assertEqual(manifest["kind"], "khai_airgap_manifest_v1")
         self.assertGreater(manifest["file_count"], 30)
-        self.assertEqual(len(manifest["schema_versions"]), 15)
+        self.assertEqual(len(manifest["schema_versions"]), 20)
         self.assertIn("khai_hospital/app.py", {f["path"] for f in manifest["files"]})
         self.assertEqual(manifest["external_browser_fetches"], 0)
         self.assertIn("placeholders only", manifest["config_template"])
@@ -4860,6 +4865,556 @@ class OnboardingAndTrainingTests(unittest.TestCase):
         conn = connect(self.db_path)
         self.assertTrue(verify_audit_chain(conn)["valid"])
         conn.close()
+
+
+class ProcurementAndJurisdictionTests(unittest.TestCase):
+    """G-21/G-26: honest tender matrix and draft CN/SG/AU jurisdiction packs."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "procurement.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_rfp_evidence_matrix_reflects_live_gaps_and_is_phi_free(self):
+        from khai_hospital.procurement import procurement_matrix_csv
+
+        for path in ("/api/admin/procurement/matrix", "/api/admin/procurement/matrix.csv"):
+            self.assertEqual(self.client.get(path).status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        self.assertEqual(self.client.get("/api/admin/procurement/matrix", headers=clin).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/procurement/matrix.csv", headers=clin).status_code, 403)
+        admin = self._auth(self._login("admin"))
+
+        readiness_before = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        res = self.client.get("/api/admin/procurement/matrix", headers=admin)
+        self.assertEqual(res.status_code, 200)
+        matrix = res.get_json()
+        self.assertEqual(matrix["matrix_version"], "rfp-matrix-v1")
+        self.assertTrue(matrix["phi_free"])
+        self.assertIn("Not a completed tender submission", matrix["notice"])
+        self.assertEqual(len(matrix["rows"]), 13)
+        self.assertEqual(matrix["authoritative_readiness"]["evidence_summary"], readiness_before["evidence_summary"])
+        self.assertEqual(
+            {g["id"]: g["status"] for g in matrix["authoritative_readiness"]["evidence_gaps"]},
+            {g["id"]: g["status"] for g in readiness_before["evidence_gaps"]},
+        )
+        by_id = {r["id"]: r for r in matrix["rows"]}
+        for rid in ("RFI-06", "RFI-07", "RFI-09", "RFI-10"):
+            self.assertEqual(by_id[rid]["status"], "external_not_yet_evidenced", rid)
+            self.assertEqual(by_id[rid]["live_evidence"]["gap_status"], "not_yet_evidenced", rid)
+        self.assertEqual(by_id["RFI-11"]["status"], "partial_documented_not_certified")
+        self.assertEqual(by_id["RFI-08"]["live_evidence"]["gap_id"], "site_tenancy")
+        self.assertIn("not cryptographic tenant isolation", by_id["RFI-08"]["claim_limit"])
+        for r in matrix["rows"]:
+            self.assertTrue(r["claim_limit"].strip())
+            self.assertTrue(r["honest_buyer_answer"].strip())
+            self.assertTrue(r["inspectable_sources"])
+
+        csv_res = self.client.get("/api/admin/procurement/matrix.csv", headers=admin)
+        self.assertEqual(csv_res.status_code, 200)
+        self.assertEqual(csv_res.mimetype, "text/csv")
+        text = csv_res.get_data(as_text=True)
+        self.assertEqual(text, procurement_matrix_csv(matrix))
+        self.assertIn("external_not_yet_evidenced", text)
+        self.assertIn("Not a completed tender submission", text)
+        for forbidden in ("SGP01", "CHN02", "Dr. A. Chen", "password_hash"):
+            self.assertNotIn(forbidden, text + json.dumps(matrix))
+
+        readiness_after = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        self.assertEqual(readiness_before["evidence_summary"], readiness_after["evidence_summary"])
+        conn = connect(self.db_path)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_jurisdiction_packs_are_draft_non_legal_mapping_and_do_not_promote_gaps(self):
+        from khai_hospital.jurisdictions import jurisdiction_pack_csv
+
+        self.assertEqual(self.client.get("/api/admin/procurement/jurisdictions").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        self.assertEqual(self.client.get("/api/admin/procurement/jurisdictions", headers=clin).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/procurement/jurisdictions/CN", headers=clin).status_code, 403)
+        admin = self._auth(self._login("admin"))
+
+        listing = self.client.get("/api/admin/procurement/jurisdictions", headers=admin)
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual([r["region_code"] for r in listing.get_json()["regions"]], ["CN", "SG", "AU"])
+        self.assertEqual(self.client.get("/api/admin/procurement/jurisdictions/US", headers=admin).status_code, 404)
+        self.assertEqual(self.client.get("/api/admin/procurement/jurisdictions/US/csv", headers=admin).status_code, 404)
+
+        readiness_before = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        all_text = json.dumps(listing.get_json())
+        for code in ("CN", "SG", "AU"):
+            res = self.client.get(f"/api/admin/procurement/jurisdictions/{code}", headers=admin)
+            self.assertEqual(res.status_code, 200, code)
+            pack = res.get_json()
+            self.assertEqual(pack["region_code"], code)
+            self.assertEqual(pack["conformance_status"], "unassessed_draft_mapping")
+            self.assertFalse(pack["independent_legal_review"])
+            self.assertTrue(pack["phi_free"])
+            self.assertIn("NOT legal advice", pack["notice"])
+            self.assertGreaterEqual(len(pack["frameworks"]), 3)
+            self.assertGreaterEqual(len(pack["topics"]), 4)
+            self.assertTrue(pack["external_requirements"])
+            self.assertEqual(
+                {g["id"]: g["status"] for g in pack["readiness_context"]["evidence_gaps"]},
+                {g["id"]: g["status"] for g in readiness_before["evidence_gaps"]},
+            )
+            for topic in pack["topics"]:
+                self.assertIn("claim_limit", topic)
+                self.assertIn("inspectable_sources", topic)
+                self.assertTrue(topic["claim_limit"].strip())
+            csv_res = self.client.get(f"/api/admin/procurement/jurisdictions/{code}/csv", headers=admin)
+            self.assertEqual(csv_res.status_code, 200)
+            text = csv_res.get_data(as_text=True)
+            self.assertEqual(text, jurisdiction_pack_csv(pack))
+            self.assertIn("unassessed_draft_mapping", text)
+            all_text += text + json.dumps(pack)
+
+        cn = self.client.get("/api/admin/procurement/jurisdictions/CN", headers=admin).get_json()
+        self.assertTrue(any("PIPL" in f["name"] for f in cn["frameworks"]))
+        sg = self.client.get("/api/admin/procurement/jurisdictions/SG", headers=admin).get_json()
+        self.assertTrue(any("New Zealand" in c and "not a Singapore statute" in c for c in sg["local_caveats"]))
+        au = self.client.get("/api/admin/procurement/jurisdictions/AU", headers=admin).get_json()
+        self.assertTrue(any("Not My Health Record connected" in t["claim_limit"] for t in au["topics"]))
+        for forbidden in ("SGP01", "CHN02", "Dr. A. Chen", "Aadhaar"):
+            self.assertNotIn(forbidden, all_text)
+
+        readiness_after = self.client.get("/api/admin/readiness", headers=admin).get_json()
+        self.assertEqual(readiness_before["evidence_summary"], readiness_after["evidence_summary"])
+        conn = connect(self.db_path)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_fingerprints_data_driven_status_and_counsel_review_record(self):
+        from khai_hospital.fingerprints import build_fingerprint
+
+        admin = self._auth(self._login("admin"))
+        clin = self._auth(self._login("dr.chen"))
+
+        self.assertEqual(self.client.get("/api/admin/procurement/counsel-review").status_code, 401)
+        self.assertEqual(self.client.get("/api/admin/procurement/counsel-review", headers=clin).status_code, 403)
+        self.assertEqual(
+            self.client.post("/api/admin/procurement/counsel-review", headers=clin, json={}).status_code, 403
+        )
+        summary = self.client.get("/api/admin/procurement/counsel-review", headers=admin).get_json()
+        self.assertEqual(summary["reviewed_scopes"], 0)
+        self.assertEqual(summary["total_scopes"], 4)
+        self.assertTrue(summary["phi_free"])
+
+        matrix = self.client.get("/api/admin/procurement/matrix", headers=admin).get_json()
+        fp = matrix["fingerprint"]
+        self.assertEqual(len(fp["build_sha256"]), 64)
+        self.assertEqual(len(fp["config_sha256"]), 64)
+        self.assertEqual(fp["schema_applied_count"], 20)
+        self.assertGreater(fp["source_file_count"], 45)
+        self.assertTrue(fp["phi_free"])
+        self.assertIn("Not a signed release attestation", fp["note"])
+        self.assertEqual(build_fingerprint(self.app.config)["build_sha256"], fp["build_sha256"])
+        changed_cfg = dict(self.app.config, ENV="staging")
+        self.assertNotEqual(build_fingerprint(changed_cfg)["config_sha256"], fp["config_sha256"])
+        self.assertFalse(matrix["independent_legal_review"])
+        self.assertEqual(matrix["counsel_review"]["status"], "not_reviewed")
+
+        rfi11 = next(r for r in matrix["rows"] if r["id"] == "RFI-11")
+        self.assertEqual(rfi11["status"], "partial_documented_not_certified")
+        self.assertEqual(rfi11["live_evidence"]["gap_id"], "accessibility_conformance")
+        self.assertEqual(rfi11["live_evidence"]["gap_status"], "not_yet_evidenced")
+
+        bad = self.client.post("/api/admin/procurement/counsel-review", headers=admin, json={
+            "scope": "rfp-matrix-v1", "status": "reviewed_no_changes",
+            "reviewer_name": "External Counsel", "reviewer_role": "Legal Counsel",
+        })
+        self.assertEqual(bad.status_code, 403)  # missing attestation
+        bad_scope = self.client.post("/api/admin/procurement/counsel-review", headers=admin, json={
+            "scope": "unknown-scope", "status": "not_reviewed",
+        })
+        self.assertEqual(bad_scope.status_code, 400)
+
+        reviewed = self.client.post("/api/admin/procurement/counsel-review", headers=admin, json={
+            "scope": "jurisdiction-pack-v1:SG", "status": "reviewed_with_changes",
+            "reviewer_name": "External Counsel Name", "reviewer_role": "DPO",
+            "organization": "Buyer Legal", "scope_notes": "Requires executed DPA",
+            "attestation": True,
+        })
+        self.assertEqual(reviewed.status_code, 201, reviewed.get_data(as_text=True))
+        self.assertTrue(reviewed.get_json()["independent_legal_review"])
+        sg = self.client.get("/api/admin/procurement/jurisdictions/SG", headers=admin).get_json()
+        self.assertTrue(sg["independent_legal_review"])
+        self.assertEqual(sg["counsel_review"]["status"], "reviewed_with_changes")
+        self.assertEqual(sg["counsel_review"]["reviewer_role"], "DPO")
+        self.assertEqual(sg["conformance_status"], "unassessed_draft_mapping")
+        self.assertEqual(len(sg["fingerprint"]["build_sha256"]), 64)
+        self.assertFalse(
+            self.client.get("/api/admin/procurement/jurisdictions/CN", headers=admin)
+            .get_json()["independent_legal_review"]
+        )
+        self.assertFalse(
+            self.client.get("/api/admin/procurement/matrix", headers=admin)
+            .get_json()["independent_legal_review"]
+        )
+        csv_text = self.client.get("/api/admin/procurement/jurisdictions/SG/csv", headers=admin).get_data(as_text=True)
+        self.assertIn(fp["build_sha256"], csv_text)
+        self.assertIn("reviewed_with_changes", csv_text)
+        self.assertNotIn("External Counsel Name", csv_text)
+        conn = connect(self.db_path)
+        audit_json = " ".join(r["detail_json"] for r in conn.execute("SELECT detail_json FROM audit_log").fetchall())
+        self.assertNotIn("External Counsel Name", audit_json)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_cli_exports_procurement_and_jurisdiction_packs(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        env = dict(os.environ)
+        env["KHAI_DATA_DIR"] = self.tmpdir.name
+        env["KHAI_DB_PATH"] = self.db_path
+        env["KHAI_ENV"] = "development"
+        for cmd in (
+            [sys.executable, "-m", "khai_hospital.cli", "rfp-matrix", "--format", "csv"],
+            [sys.executable, "-m", "khai_hospital.cli", "jurisdiction-pack", "--region", "SG", "--format", "csv"],
+            [sys.executable, "-m", "khai_hospital.cli", "jurisdiction-pack", "--region", "ALL"],
+        ):
+            proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("SGP01", proc.stdout)
+            self.assertIn("NOT legal advice" if "jurisdiction" in cmd[3] else "Not a completed tender submission", proc.stdout)
+        bad = subprocess.run(
+            [sys.executable, "-m", "khai_hospital.cli", "jurisdiction-pack", "--region", "XX"],
+            cwd=str(root), env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(bad.returncode, 1)
+
+
+class PrescriptionTranscriptionTests(unittest.TestCase):
+    """G-29: manual transcription workspace — no OCR, no interpretation, no orders."""
+
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "prescription.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+            "PRESCRIPTION_MAX_IMAGE_BYTES": 100 * 1024,
+        })
+        self.client = self.app.test_client()
+        self.conn = None
+
+    def tearDown(self):
+        if self.conn is not None:
+            self.conn.close()
+        self.tmpdir.cleanup()
+
+    def _db(self):
+        if self.conn is None:
+            self.conn = connect(self.db_path)
+        return self.conn
+
+    def _login(self, username: str = "admin") -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _auth(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def _intake(self, headers, *, code: str = "SGP01", filename: str = "rx.png",
+                data: bytes = PNG, mime: str = "image/png", ack: str = "true"):
+        import io
+        form = {"code": code}
+        if ack is not None:
+            form["authorisation_ack"] = ack
+        form["image"] = (io.BytesIO(data), filename, mime)
+        return self.client.post(
+            "/api/prescription-review/intake",
+            headers=headers,
+            data=form,
+        )
+
+    def test_intake_validation_rbac_local_storage_and_phi_free_audit(self):
+        self.assertEqual(self.client.get("/api/admin/prescription-review/summary").status_code, 401)
+        self.assertEqual(self.client.post("/api/prescription-review/intake").status_code, 401)
+        clin = self._auth(self._login("dr.chen"))
+        pharm = self._auth(self._login("pharm.tan"))
+        coord = self._auth(self._login("coord.lin"))
+        rad = self._auth(self._login("rad.kumar"))
+        admin = self._auth(self._login("admin"))
+        self.assertEqual(self.client.get("/api/admin/prescription-review/summary", headers=clin).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/prescription-review/summary", headers=pharm).status_code, 403)
+        self.assertEqual(self._intake(rad).status_code, 403)
+
+        conn = self._db()
+        orders_before = conn.execute("SELECT COUNT(*) AS n FROM med_orders").fetchone()["n"]
+
+        self.assertEqual(self._intake(coord, ack=None).status_code, 403)
+        self.assertEqual(self._intake(coord, data=b"not-an-image").status_code, 400)
+        self.assertEqual(self._intake(coord, filename="rx.jpg", mime="image/jpeg").status_code, 400)
+        self.assertEqual(self._intake(coord, data=self.PNG + b"\x00" * (110 * 1024)).status_code, 413)
+        self.assertEqual(self._intake(coord, code="NO-SUCH-PATIENT").status_code, 404)
+
+        created = self._intake(coord, filename="SGP01_handwritten.png")
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        rec = created.get_json()
+        self.assertEqual(rec["status"], "intake_pending_transcription")
+        self.assertEqual(rec["image_sha256"], hashlib.sha256(self.PNG).hexdigest())
+        self.assertFalse(rec["ocr_enabled"])
+        self.assertFalse(rec["interpretation_enabled"])
+        self.assertFalse(rec["order_created"])
+        self.assertIn("does NOT perform OCR", rec["disclaimer"])
+        self.assertEqual(self.client.get(f"/api/prescription-review/records/{rec['record_uid']}", headers=pharm).status_code, 200)
+        self.assertEqual(self.client.get("/api/prescription-review/records?code=SGP01", headers=clin).get_json()["records"][0]["record_uid"], rec["record_uid"])
+        self.assertEqual(self.client.get("/api/prescription-review/records", headers=clin).status_code, 400)
+
+        img = self.client.get(f"/api/prescription-review/records/{rec['record_uid']}/image", headers=pharm)
+        self.assertEqual(img.status_code, 200)
+        self.assertEqual(img.data, self.PNG)
+        self.assertEqual(img.mimetype, "image/png")
+        self.assertEqual(img.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(self.client.get(f"/api/prescription-review/records/{rec['record_uid']}/image", headers=coord).status_code, 403)
+
+        # Path traversal guard on stored image_path.
+        conn.execute(
+            "UPDATE prescription_review_records SET image_path = ? WHERE record_uid = ?",
+            ("../../etc/passwd", rec["record_uid"]),
+        )
+        conn.commit()
+        self.assertEqual(self.client.get(f"/api/prescription-review/records/{rec['record_uid']}/image", headers=pharm).status_code, 404)
+        conn.execute(
+            "UPDATE prescription_review_records SET image_path = ? WHERE record_uid = ?",
+            ("SGP01/" + rec["record_uid"] + ".png", rec["record_uid"]),
+        )
+        conn.commit()
+
+        orders_after = conn.execute("SELECT COUNT(*) AS n FROM med_orders").fetchone()["n"]
+        self.assertEqual(orders_before, orders_after)
+        audit_details = " ".join(
+            r["detail_json"] for r in conn.execute(
+                "SELECT detail_json FROM audit_log WHERE action LIKE 'prescription_%'"
+            ).fetchall()
+        )
+        for forbidden in ("SGP01", "SGP01_handwritten.png", "Amoxicillin"):
+            self.assertNotIn(forbidden, audit_details)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        self.assertEqual(self.client.get("/api/admin/prescription-review/summary", headers=admin).get_json()["total"], 1)
+
+    def test_manual_transcription_independent_verification_and_illegible_escalation(self):
+        conn = self._db()
+        orders_before = conn.execute("SELECT COUNT(*) AS n FROM med_orders").fetchone()["n"]
+        dispenses_before = conn.execute("SELECT COUNT(*) AS n FROM med_dispenses").fetchone()["n"]
+        clin = self._auth(self._login("dr.chen"))
+        pharm = self._auth(self._login("pharm.tan"))
+        coord = self._auth(self._login("coord.lin"))
+        admin = self._auth(self._login("admin"))
+
+        self.assertEqual(
+            self.client.post("/api/prescription-review/records/PRX-MISSING/transcribe", headers=clin, json={}).status_code,
+            404,
+        )
+
+        # Legible flow: manual transcription + independent verification.
+        uid = self._intake(coord).get_json()["record_uid"]
+        self.assertEqual(
+            self.client.post(f"/api/prescription-review/records/{uid}/transcribe", headers=coord, json={"legibility": "legible"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/prescription-review/records/{uid}/transcribe", headers=clin,
+                json={"legibility": "legible", "transcription": {"medication_name": "Amoxicillin"}},
+            ).status_code,
+            400,
+        )
+        transcribed = self.client.post(
+            f"/api/prescription-review/records/{uid}/transcribe",
+            headers=clin,
+            json={"legibility": "legible", "transcription": {
+                "medication_name": "Amoxicillin", "dose": "500 mg", "frequency": "TDS",
+                "prescriber_name": "Dr. A. Chen",
+            }},
+        )
+        self.assertEqual(transcribed.status_code, 200, transcribed.get_data(as_text=True))
+        self.assertEqual(transcribed.get_json()["status"], "pending_independent_verification")
+        self.assertEqual(transcribed.get_json()["transcribed_by"], "dr.chen")
+        self.assertFalse(transcribed.get_json()["order_created"])
+        self.assertEqual(
+            self.client.post(f"/api/prescription-review/records/{uid}/transcribe", headers=clin, json={"legibility": "legible"}).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/prescription-review/records/{uid}/verify", headers=clin,
+                json={"decision": "confirmed", "attestation": True},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/prescription-review/records/{uid}/verify", headers=pharm,
+                json={"decision": "confirmed"},
+            ).status_code,
+            403,
+        )
+        verified = self.client.post(
+            f"/api/prescription-review/records/{uid}/verify",
+            headers=pharm,
+            json={"decision": "confirmed", "attestation": True, "note": "Checked line-by-line"},
+        )
+        self.assertEqual(verified.status_code, 200, verified.get_data(as_text=True))
+        self.assertEqual(verified.get_json()["status"], "verified_manual_transcription")
+        self.assertEqual(verified.get_json()["verified_by"], "pharm.tan")
+        self.assertTrue(verified.get_json()["attestation"])
+        self.assertFalse(verified.get_json()["order_created"])
+
+        # Illegible: no transcription fields, escalation only, no verification.
+        illegible_uid = self._intake(coord).get_json()["record_uid"]
+        self.assertEqual(
+            self.client.post(
+                f"/api/prescription-review/records/{illegible_uid}/transcribe", headers=clin,
+                json={"legibility": "illegible", "transcription": {"medication_name": "Guessed"}},
+            ).status_code,
+            400,
+        )
+        esc = self.client.post(
+            f"/api/prescription-review/records/{illegible_uid}/transcribe",
+            headers=clin, json={"legibility": "illegible", "uncertainty_note": "Prescriber to be contacted"},
+        )
+        self.assertEqual(esc.status_code, 200)
+        self.assertEqual(esc.get_json()["status"], "escalated_illegible")
+        self.assertEqual(esc.get_json()["transcription"], {})
+        self.assertEqual(
+            self.client.post(
+                f"/api/prescription-review/records/{illegible_uid}/verify", headers=pharm,
+                json={"decision": "confirmed", "attestation": True},
+            ).status_code,
+            409,
+        )
+
+        # Partially legible: uncertainty note + corrected verification or rejection.
+        partial_uid = self._intake(coord).get_json()["record_uid"]
+        self.assertEqual(
+            self.client.post(
+                f"/api/prescription-review/records/{partial_uid}/transcribe", headers=clin,
+                json={"legibility": "partially_legible", "transcription": {
+                    "medication_name": "Metformin", "dose": "500 mg", "frequency": "BD",
+                    "prescriber_name": "Dr. A. Chen",
+                }},
+            ).status_code,
+            400,
+        )
+        p = self.client.post(
+            f"/api/prescription-review/records/{partial_uid}/transcribe",
+            headers=clin,
+            json={"legibility": "partially_legible", "uncertainty_note": "Dose digit unclear", "transcription": {
+                "medication_name": "Metformin", "dose": "500 mg", "frequency": "BD",
+                "prescriber_name": "Dr. A. Chen",
+            }},
+        )
+        self.assertEqual(p.status_code, 200)
+        corrected = self.client.post(
+            f"/api/prescription-review/records/{partial_uid}/verify",
+            headers=pharm,
+            json={"decision": "corrected", "attestation": True, "corrections": {"dose": "850 mg"}},
+        )
+        self.assertEqual(corrected.status_code, 200, corrected.get_data(as_text=True))
+        self.assertEqual(corrected.get_json()["transcription"]["dose"], "850 mg")
+        self.assertEqual(corrected.get_json()["status"], "verified_manual_transcription")
+
+        summary = self.client.get("/api/admin/prescription-review/summary", headers=admin).get_json()
+        self.assertEqual(summary["total"], 3)
+        self.assertEqual(summary["status_counts"]["verified_manual_transcription"], 2)
+        self.assertEqual(summary["status_counts"]["escalated_illegible"], 1)
+        self.assertFalse(summary["ocr_enabled"])
+        self.assertFalse(summary["interpretation_enabled"])
+        self.assertFalse(summary["order_creation_enabled"])
+        self.assertTrue(summary["phi_free"])
+        raw = json.dumps(summary)
+        for forbidden in ("SGP01", "Amoxicillin", "Metformin", "Dr. A. Chen"):
+            self.assertNotIn(forbidden, raw)
+
+        self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM med_orders").fetchone()["n"], orders_before)
+        self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM med_dispenses").fetchone()["n"], dispenses_before)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+
+    def test_shadow_mode_and_outage_block_prescription_writes(self):
+        import io
+
+        clin = self._auth(self._login("dr.chen"))
+        admin = self._auth(self._login("admin"))
+        shadow_db = os.path.join(self.tmpdir.name, "khai_shadow.db")
+        shadow_app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "SHADOW_DB_PATH": shadow_db,
+            "SHADOW_MODE": True,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        shadow_client = shadow_app.test_client()
+        shadow_login = shadow_client.post("/api/auth/login", json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(shadow_login.status_code, 200)
+        shadow_admin = {"Authorization": f"Bearer {shadow_login.get_json()['token']}"}
+        blocked = shadow_client.post(
+            "/api/prescription-review/intake",
+            headers=shadow_admin,
+            data={
+                "code": "SGP01", "authorisation_ack": "true",
+                "image": (io.BytesIO(self.PNG), "rx.png", "image/png"),
+            },
+        )
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.get_json()["error"], "shadow_mode_read_only")
+        self.assertEqual(
+            shadow_client.post(
+                "/api/prescription-review/records/PRX-1/transcribe", headers=shadow_admin,
+                json={"legibility": "legible"},
+            ).status_code,
+            403,
+        )
+
+        # Operator-declared outage pauses all prescription writes with 503.
+        declared = self.client.post(
+            "/api/continuity/outage", headers=admin,
+            json={"reason": "Local scanner unavailable", "site_code": "SITE-SG-01"},
+        )
+        self.assertEqual(declared.status_code, 201, declared.get_data(as_text=True))
+        outage_blocked = self._intake(clin)
+        self.assertEqual(outage_blocked.status_code, 503)
+        self.assertEqual(outage_blocked.get_json()["error"], "continuity_outage_active")
+        self.assertTrue(verify_audit_chain(self._db())["valid"])
 
 
 class SchemaMigrationAndScaleTests(unittest.TestCase):
@@ -5011,6 +5566,376 @@ class SchemaMigrationAndScaleTests(unittest.TestCase):
             self.assertEqual(r_order["provider_session_id"], "order_rzp_123")
         finally:
             tmp.cleanup()
+
+
+class AccessibilityAttributionIncentiveBenchmarkTests(unittest.TestCase):
+    """N-03/G-24/G-25/N-07: draft ACR worksheet, attribution, incentive approvals, PHI-free benchmarking."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "gov.db")
+        self.app = create_app({
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": self.db_path,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+            "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+            "DEFAULT_REGION": "SG",
+            "SEED_DEMO": True,
+        })
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        try:
+            self.tmpdir.cleanup()
+        except PermissionError:
+            pass
+
+    def _login(self, username: str) -> str:
+        res = self.client.post("/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    def _auth(self, token: str):
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_acr_draft_is_honest_and_phi_free(self):
+        admin = self._auth(self._login("admin"))
+        clin = self._auth(self._login("dr.chen"))
+        self.assertEqual(self.client.get("/api/admin/accessibility/acr-draft").status_code, 401)
+        self.assertEqual(self.client.get("/api/admin/accessibility/acr-draft", headers=clin).status_code, 403)
+        res = self.client.get("/api/admin/accessibility/acr-draft", headers=admin)
+        self.assertEqual(res.status_code, 200)
+        draft = res.get_json()
+        self.assertEqual(draft["conformance_status"], "draft_not_conformance")
+        self.assertFalse(draft["independent_assessment"])
+        self.assertFalse(draft["assistive_technology_user_testing"])
+        self.assertEqual(draft["readiness_gap"]["status"], "not_yet_evidenced")
+        self.assertTrue(draft["phi_free"])
+        self.assertIn("NOT a completed ACR/VPAT", draft["notice"])
+        ratings = {c["rating"] for c in draft["criteria"]}
+        self.assertIn("Not Evaluated", ratings)
+        self.assertIn("Partially Supports", ratings)
+        csv_res = self.client.get("/api/admin/accessibility/acr-draft.csv", headers=admin)
+        self.assertEqual(csv_res.status_code, 200)
+        body = csv_res.get_data(as_text=True)
+        self.assertIn("draft_not_conformance", body)
+        self.assertNotIn("Amoxicillin", body)
+        # Function-level export smoke (same logic as CLI command)
+        from khai_hospital.accessibility import build_acr_draft
+        conn = connect(self.db_path)
+        cfg2 = dict(self.app.config)
+        cfg2.setdefault("SHADOW_DB_PATH", "")
+        exported = build_acr_draft(conn, cfg2)
+        conn.close()
+        self.assertEqual(exported["conformance_status"], "draft_not_conformance")
+        self.assertFalse(exported["independent_assessment"])
+
+    def test_attribution_is_named_attested_and_has_no_payment_entitlement(self):
+        admin = self._auth(self._login("admin"))
+        payload = {
+            "asset_type": "clinical_rule",
+            "asset_id": "rule_hypoglycemia_v1",
+            "contributor_name": "Dr. A. Chen",
+            "contributor_role": "Clinician",
+            "contribution_kind": "authored",
+            "statement": "Authored threshold review text",
+            "attestation": True,
+        }
+        res = self.client.post("/api/admin/governance/attributions", headers=admin, json=payload)
+        self.assertEqual(res.status_code, 201, res.get_data(as_text=True))
+        row = res.get_json()
+        self.assertTrue(row["attestation"])
+        self.assertIn("Not an IP ownership determination", row["notice"])
+        missing = self.client.post("/api/admin/governance/attributions", headers=admin, json={**payload, "attestation": False})
+        self.assertEqual(missing.status_code, 403)
+        listing = self.client.get("/api/admin/governance/attributions?asset_type=clinical_rule", headers=admin).get_json()
+        self.assertEqual(len(listing), 1)
+        summary = self.client.get("/api/admin/governance/attributions/summary", headers=admin).get_json()
+        self.assertFalse(summary["reward_entitlement"])
+        conn = connect(self.db_path)
+        audit_json = " ".join(r["detail_json"] for r in conn.execute("SELECT detail_json FROM audit_log WHERE action='contribution_attribution_recorded'").fetchall())
+        self.assertNotIn("Dr. A. Chen", audit_json)
+        self.assertIn('"reward_entitlement":false', audit_json.lower().replace(' ', ''))
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_incentive_workflow_requires_segregated_human_approval_and_no_payment_execution(self):
+        admin = self._auth(self._login("admin"))
+        coord = self._auth(self._login("coord.lin"))
+        # find an existing point event from seeded/demo or create one by creating a program/event directly
+        conn = connect(self.db_path)
+        prog = conn.execute("SELECT program_id FROM incentive_programs LIMIT 1").fetchone()
+        if not prog:
+            prog_id = "prog_" + uuid.uuid4().hex[:8]
+            conn.execute(
+                """INSERT INTO incentive_programs (program_id, name, stakeholder_kind, metric, reward_description, active, created_at, created_by)
+                   VALUES (?, 'Training recognition', 'nurse', 'training_completed', 'Certificate', 1, ?, 'admin')""",
+                (prog_id, now_iso()),
+            )
+            prog = {"program_id": prog_id}
+        event_id = "evt_" + uuid.uuid4().hex[:12]
+        conn.execute(
+            """INSERT INTO incentive_events (event_id, program_id, username, stakeholder_kind, metric, points, note, evidence_ref, created_at, created_by)
+               VALUES (?, ?, 'nurse.lin', 'nurse', 'training_completed', 10, '', '', ?, 'admin')""",
+            (event_id, prog["program_id"], now_iso()),
+        )
+        conn.commit()
+        conn.close()
+
+        created = self.client.post("/api/admin/governance/incentives/requests", headers=coord, json={"event_id": event_id})
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        req = created.get_json()
+        self.assertEqual(req["status"], "pending_clinical_governance_review")
+        self.assertFalse(req["payment_execution"])
+
+        # coordinator cannot review (admin-only)
+        bad_reviewer = self.client.post(f"/api/admin/governance/incentives/requests/{req['request_uid']}/review", headers=coord, json={
+            "decision": "approved_for_disbursement", "note": "ok", "coi_attestation": True,
+        })
+        self.assertEqual(bad_reviewer.status_code, 403)
+
+        # admin as different actor can review, but we need requester!=reviewer; request was made by coordinator.siti, admin is fine
+        reviewed = self.client.post(f"/api/admin/governance/incentives/requests/{req['request_uid']}/review", headers=admin, json={
+            "decision": "approved_for_disbursement",
+            "note": "Governance reviewed; no prescribing-linked incentive.",
+            "coi_attestation": True,
+        })
+        self.assertEqual(reviewed.status_code, 200, reviewed.get_data(as_text=True))
+        self.assertEqual(reviewed.get_json()["status"], "approved_for_disbursement")
+
+        # approver cannot disburse (segregation)
+        bad_disburse = self.client.post(f"/api/admin/governance/incentives/requests/{req['request_uid']}/disbursement", headers=admin, json={
+            "disbursement_reference": "HR-PAY-001", "attestation": True,
+        })
+        self.assertEqual(bad_disburse.status_code, 409)
+
+        # create a second admin to satisfy segregation (approver cannot disburse)
+        conn = connect(self.db_path)
+        conn.execute(
+            """INSERT INTO users (username, display_name, role, department, password_hash, active, created_at)
+               VALUES ('admin2', 'Admin Two', 'admin', 'IT', ?, 1, ?)""",
+            (hash_password(DEFAULT_STAFF_PASSWORD), now_iso()),
+        )
+        conn.commit(); conn.close()
+        admin2 = self._auth(self._login("admin2"))
+        disb = self.client.post(f"/api/admin/governance/incentives/requests/{req['request_uid']}/disbursement", headers=admin2, json={
+            "disbursement_reference": "HR-PAY-001", "attestation": True,
+        })
+        self.assertEqual(disb.status_code, 200, disb.get_data(as_text=True))
+        body = disb.get_json()
+        self.assertEqual(body["status"], "disbursed")
+        self.assertFalse(body["payment_execution"])
+        self.assertEqual(body["disbursement_reference"], "HR-PAY-001")
+
+        summary = self.client.get("/api/admin/governance/incentives/summary", headers=admin).get_json()
+        self.assertFalse(summary["payment_execution"])
+        self.assertIn("per_prescription", summary["prohibited_metrics"])
+
+    def test_federated_benchmark_is_local_only_phi_free_and_k_suppressed(self):
+        admin = self._auth(self._login("admin"))
+        # prepare a local submission (aggregates only)
+        prep = self.client.post("/api/admin/benchmark/submissions", headers=admin, json={
+            "site_code": "SITE-SG", "period": "2026-Q4", "k_threshold": 5,
+        })
+        self.assertEqual(prep.status_code, 201, prep.get_data(as_text=True))
+        sub = prep.get_json()
+        self.assertTrue(sub["phi_free"])
+        self.assertTrue(sub["no_patient_level_data"])
+        self.assertNotIn("patient_rows", json.dumps(sub).lower())
+        # metrics may be suppressed (null) when below k; that is expected.
+        self.assertIn("patient_count", sub["metrics"])
+
+        listed = self.client.get("/api/admin/benchmark/submissions?period=2026-Q4", headers=admin).get_json()
+        self.assertGreaterEqual(len(listed), 1)
+
+        # combine refuses <2 sites
+        bad = self.client.post("/api/admin/benchmark/combine", headers=admin, json={"submissions": [sub]})
+        self.assertEqual(bad.status_code, 400)
+        # combine two distinct sites with aggregate-only metrics
+        other = {"site_code": "SITE-AU", "metrics": {"patient_count": 10, "active_med_order_count": 10, "pending_proposal_count": 10, "resolved_task_count": 10, "dispense_count": 10, "audit_entry_count": 10, "paper_marker_count": 10}}
+        ok = self.client.post("/api/admin/benchmark/combine", headers=admin, json={"submissions": [sub, other], "k_threshold": 5})
+        self.assertEqual(ok.status_code, 200, ok.get_data(as_text=True))
+        combined = ok.get_json()
+        self.assertFalse(combined["centralised_phi"])
+        self.assertFalse(combined["network_transfer"])
+        self.assertEqual(combined["site_count"], 2)
+        self.assertTrue(combined["phi_free"])
+
+        # refuses forbidden/patient-level-looking payload
+        poisoned = {"site_code": "SITE-CN", "metrics": {"patient_count": 5, "active_med_order_count": 5, "pending_proposal_count": 5, "resolved_task_count": 5, "dispense_count": 5, "audit_entry_count": 5, "paper_marker_count": 5, "patient_name": "SGP01"}}
+        rej = self.client.post("/api/admin/benchmark/combine", headers=admin, json={"submissions": [sub, poisoned], "k_threshold": 5})
+        self.assertEqual(rej.status_code, 400)
+
+        summary = self.client.get("/api/admin/benchmark/summary", headers=admin).get_json()
+        self.assertFalse(summary["network_transfer"])
+        self.assertTrue(summary["phi_free"])
+
+
+class GuardAndEvidenceSourceCoverageTests(unittest.TestCase):
+    """Regression coverage for every registered mutating route and every cited evidence source."""
+
+    MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+    CLINICAL_TABLES = (
+        "patients", "med_orders", "med_dispenses", "agent_proposals",
+        "review_tasks", "hl7_inbox", "prescription_review_records", "audit_log",
+    )
+
+    @staticmethod
+    def _placeholder_path(rule: str) -> str:
+        return re.sub(
+            r"<(?:[^:>]+:)?[^>]+>",
+            lambda m: "1" if m.group(0).startswith("<int:") else "T1",
+            rule,
+        )
+
+    @staticmethod
+    def _mutating_rules(app):
+        return sorted(
+            (
+                (str(r.rule), sorted(set(r.methods) & GuardAndEvidenceSourceCoverageTests.MUTATING))
+                for r in app.url_map.iter_rules()
+                if set(r.methods) & GuardAndEvidenceSourceCoverageTests.MUTATING
+            ),
+            key=lambda item: item[0],
+        )
+
+    def test_every_mutating_route_is_blocked_in_shadow_mode(self):
+        from khai_hospital.shadow import SHADOW_ALLOWED_POST_PATHS, SHADOW_ALLOWED_PREFIXES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app({
+                "DATA_DIR": tmp,
+                "DB_PATH": os.path.join(tmp, "guard.db"),
+                "SHADOW_DB_PATH": os.path.join(tmp, "guard_shadow.db"),
+                "SHADOW_MODE": True,
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": True,
+            })
+            client = app.test_client()
+            login = client.post("/api/auth/login", json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD})
+            self.assertEqual(login.status_code, 200, login.get_data(as_text=True))
+            headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+            conn = connect(os.path.join(tmp, "guard.db"))
+            before = {t: conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"]
+                      for t in self.CLINICAL_TABLES}
+            conn.close()
+
+            rules = self._mutating_rules(app)
+            self.assertGreater(len(rules), 100)
+            allowed = []
+            blocked = 0
+            for rule, methods in rules:
+                is_allowed = rule in SHADOW_ALLOWED_POST_PATHS or rule.startswith(SHADOW_ALLOWED_PREFIXES)
+                if is_allowed:
+                    allowed.append(rule)
+                    continue
+                for method in methods:
+                    res = client.open(self._placeholder_path(rule), method=method, headers=headers, json={})
+                    self.assertEqual(res.status_code, 403, f"{method} {rule} -> {res.status_code}: {res.get_data(as_text=True)}")
+                    body = res.get_json()
+                    self.assertEqual(body.get("error"), "shadow_mode_read_only", f"{method} {rule}")
+                    self.assertEqual(body.get("clinical_actions"), 0)
+                    blocked += 1
+
+            # Allowlist stays tightly bounded to login and the isolated shadow queue.
+            self.assertEqual(set(allowed), {
+                "/api/auth/login",
+                "/api/shadow/sweep",
+                "/api/shadow/proposals/<proposal_uid>/review",
+            })
+            self.assertGreater(blocked, 100)
+            conn = connect(os.path.join(tmp, "guard.db"))
+            after = {t: conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"]
+                     for t in self.CLINICAL_TABLES}
+            self.assertEqual(before, after)
+            self.assertTrue(verify_audit_chain(conn)["valid"])
+            conn.close()
+
+    def test_every_mutating_route_is_blocked_during_continuity_outage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "outage.db")
+            app = create_app({
+                "DATA_DIR": tmp,
+                "DB_PATH": db_path,
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": True,
+            })
+            client = app.test_client()
+            login = client.post("/api/auth/login", json={"username": "admin", "password": DEFAULT_STAFF_PASSWORD})
+            self.assertEqual(login.status_code, 200)
+            headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+            declared = client.post(
+                "/api/continuity/outage", headers=headers,
+                json={"reason": "Guard coverage check", "site_code": "SITE-SG-01"},
+            )
+            self.assertEqual(declared.status_code, 201, declared.get_data(as_text=True))
+
+            conn = connect(db_path)
+            before = {t: conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"]
+                      for t in self.CLINICAL_TABLES}
+            conn.close()
+
+            rules = self._mutating_rules(app)
+            allowed, blocked = [], 0
+            for rule, methods in rules:
+                if rule == "/api/auth/login" or rule.startswith("/api/continuity/"):
+                    allowed.append(rule)
+                    continue
+                for method in methods:
+                    res = client.open(self._placeholder_path(rule), method=method, headers=headers, json={})
+                    self.assertEqual(res.status_code, 503, f"{method} {rule} -> {res.status_code}: {res.get_data(as_text=True)}")
+                    body = res.get_json()
+                    self.assertEqual(body.get("error"), "continuity_outage_active", f"{method} {rule}")
+                    self.assertEqual(body.get("clinical_actions"), 0)
+                    blocked += 1
+
+            self.assertTrue(all(r == "/api/auth/login" or r.startswith("/api/continuity/") for r in allowed))
+            self.assertGreater(blocked, 100)
+            conn = connect(db_path)
+            after = {t: conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"]
+                     for t in self.CLINICAL_TABLES}
+            self.assertEqual(before, after)
+            self.assertTrue(verify_audit_chain(conn)["valid"])
+            conn.close()
+            resolve = client.post(
+                f"/api/continuity/outage/{declared.get_json()['outage']['outage_uid']}/resolve",
+                headers=headers, json={"resolution_note": "Guard coverage check complete"},
+            )
+            self.assertEqual(resolve.status_code, 200, resolve.get_data(as_text=True))
+
+    def test_all_g21_g26_inspectable_sources_resolve_and_validator_fails_closed(self):
+        from khai_hospital.evidence_sources import validate_all_sources, validate_sources
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app({
+                "DATA_DIR": tmp,
+                "DB_PATH": os.path.join(tmp, "sources.db"),
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "SEED_DEMO": True,
+            })
+            result = validate_all_sources(app=app)
+            self.assertEqual(result["unresolved"], [], f"Unresolved sources: {result['unresolved']}")
+            self.assertGreaterEqual(result["checked"], 44)
+            self.assertEqual(result["g21_rows"], 13)
+            self.assertEqual(result["g26_topics"], 12)
+            self.assertGreater(result["cli_command_count"], 20)
+            self.assertTrue(result["phi_free"])
+            self.assertTrue(result["kinds"].get("flask_route", 0) > 0)
+            self.assertTrue(result["kinds"].get("file", 0) > 0)
+            self.assertTrue(result["kinds"].get("cli_command", 0) > 0)
+            self.assertNotIn("SGP01", json.dumps(result, ensure_ascii=False))
+
+            negative = validate_sources(
+                ["docs/NOT_A_REAL_SOURCE.md", "GET /api/does-not-exist", "python -m khai_hospital.cli no-such-command", ""],
+                app=app,
+            )
+            self.assertEqual(len(negative["unresolved"]), 4)
 
 
 if __name__ == "__main__":

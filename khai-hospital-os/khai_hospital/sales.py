@@ -345,6 +345,16 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
                 "CapabilityStatement exists."
             ),
         },
+        {
+            "id": "accessibility_conformance",
+            "label": "WCAG 2.1 AA / EN 301 549 / NHS DTAC conformance (ACR/VPAT)",
+            "status": "not_yet_evidenced",
+            "detail": (
+                "Draft self-assessment and keyboard-only Playwright E2E assertions exist; no ACR/VPAT with "
+                "assistive-technology user testing, independent accessibility evaluation, or signed conformance "
+                "claim is held. See docs/ACCESSIBILITY_SELF_ASSESSMENT.md and docs/ACR_VPAT_DRAFT.md."
+            ),
+        },
     ]
     return {
         "generated_at": now_iso(),
