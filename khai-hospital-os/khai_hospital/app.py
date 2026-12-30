@@ -1884,7 +1884,22 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             },
         )
         g.db.commit()
-        return jsonify({"ok": True, "username": uname, "role": role, "site_codes": assigned_sites}), 201
+        payload = {"ok": True, "username": uname, "role": role, "site_codes": assigned_sites}
+        # If an admin rotated their own credentials, issue a fresh bound token so the
+        # current session is not stranded by the token_version bump.
+        if uname == g.user.get("username"):
+            payload["token"] = issue_jwt(
+                {
+                    "username": uname,
+                    "display_name": dname,
+                    "role": role,
+                    "department": dept,
+                    "token_version": next_tv,
+                },
+                cfg["JWT_SECRET"],
+            )
+            payload["other_sessions_revoked"] = bool(existing)
+        return jsonify(payload), 201
 
     # ── Enterprise Identity / IGA hooks & scoped service identities (G-15/G-17) ─
 

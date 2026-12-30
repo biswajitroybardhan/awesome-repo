@@ -7866,10 +7866,14 @@ class SecurityHardeningTests(unittest.TestCase):
             },
         )
         self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertTrue(body.get("token"))  # self-rotation returns a fresh bound token
         # Old token is revoked by token_version bump.
         old_check = self.client.get("/api/admin/readiness", headers=admin)
         self.assertEqual(old_check.status_code, 401)
         self.assertEqual(old_check.get_json()["error"], "session_revoked")
+        # Fresh returned token works.
+        self.assertEqual(self.client.get("/api/admin/readiness", headers={"Authorization": f"Bearer {body['token']}"}).status_code, 200)
         # New password works.
         self.assertEqual(self._login("admin", "rotated-by-admin-2026-strong").status_code, 200)
         self.assertEqual(self._login("admin", DEFAULT_STAFF_PASSWORD).status_code, 401)
