@@ -7878,6 +7878,39 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertEqual(self._login("admin", "rotated-by-admin-2026-strong").status_code, 200)
         self.assertEqual(self._login("admin", DEFAULT_STAFF_PASSWORD).status_code, 401)
 
+    def test_go_live_status_cli_is_phi_free_and_honest(self):
+        import argparse
+        from khai_hospital.cli import cmd_go_live_status
+
+        out = Path(self.tmpdir.name) / "go-live.json"
+        old = {k: os.environ.get(k) for k in ("KHAI_DATA_DIR", "KHAI_DB_PATH", "KHAI_DATA_KEY", "KHAI_JWT_SECRET", "KHAI_PAYMENT_WEBHOOK_SECRET", "KHAI_SEED_DEMO", "KHAI_DEFAULT_REGION")}
+        try:
+            os.environ["KHAI_DATA_DIR"] = self.tmpdir.name
+            os.environ["KHAI_DB_PATH"] = self.db_path
+            os.environ["KHAI_DATA_KEY"] = Fernet.generate_key().decode("ascii")
+            os.environ["KHAI_JWT_SECRET"] = self.jwt_secret
+            os.environ["KHAI_PAYMENT_WEBHOOK_SECRET"] = "test-webhook-secret-32-bytes"
+            os.environ["KHAI_SEED_DEMO"] = "1"
+            os.environ["KHAI_DEFAULT_REGION"] = "SG"
+            rc = cmd_go_live_status(argparse.Namespace(output=str(out)))
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(rc, 2)  # default/dev config is not go-live ready
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(payload["kind"], "khai_go_live_status_v1")
+        self.assertTrue(payload["phi_free"])
+        self.assertIn("failed_checks", payload["readiness"])
+        self.assertIn("dr_drill", payload)
+        self.assertIn("security_txt", payload)
+        self.assertIn("webhooks", payload)
+        text = out.read_text(encoding="utf-8")
+        for forbidden in ("SGP01", "CHN01", "AUS01", "IND01", "Amoxicillin", "Metformin"):
+            self.assertNotIn(forbidden, text)
+
     def test_stripe_signature_rejects_malformed_headers(self):
         from khai_hospital.billing import verify_stripe_signature
 
