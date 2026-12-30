@@ -40,6 +40,7 @@ EXTRA_SURFACES = [
     "/api/governance/intended-use/revisions",
     "/api/governance/committee",
     "/api/governance/committee/summary",
+    "/api/governance/committee/evidence-export",
     "/api/governance/committees/<committee_uid>",
     "/api/governance/committees/<committee_uid>/charters",
     "/api/governance/committee/charters/<charter_uid>/ratify",
@@ -61,8 +62,10 @@ EXTRA_SURFACES = [
     "/api/governance/committee/decisions/<decision_uid>/evidence.csv",
     "/api/governance/committee/decisions/<decision_uid>/reconsideration-requests",
     "/api/governance/committee/reconsideration-requests/<request_uid>/review",
-    "/api/governance/committee/evidence-export",
     "/api/governance/committee/evidence-export.csv",
+    # Backend payment gateway integrations (native webhook + read-only reconciliation)
+    "/api/billing/webhooks/payment",
+    "/api/admin/billing/reconcile/<order_uid>",
     # CLI exports
     "python -m khai_hospital.cli acr-draft",
     "python -m khai_hospital.cli counsel-review-summary",
@@ -73,7 +76,9 @@ EXTRA_SURFACES = [
     "docs/REGIONAL_COMPLIANCE_PACKS_CN_SG_AU.md",
     "docs/CLINICAL_GOVERNANCE_AND_INTENDED_USE.md",
     "docs/GOVERNANCE_COMMITTEE_MVP.md",
+    "docs/EXTERNAL_ASSURANCE_AND_PILOT_HANDOFF.md",
     "docs/CAPABILITY_GAP_REGISTER.md",
+    "docs/PAYMENT_GATEWAY_INTEGRATIONS.md",
 ]
 
 _CLI_CMD_RE = re.compile(r'add_parser\(\s*["\']([A-Za-z0-9_-]+)["\']')

@@ -39,7 +39,7 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
    - Multi-worker WSGI (`wsgi.py`, `waitress-serve`), non-root `Dockerfile` with `/readyz`, `deploy/nginx-tls.conf.example`, admin/backup CLI (`python -m khai_hospital.cli`), MLLP/GB18030 HL7 + `ACK`, DICOMweb PACS ingest (`POST /api/dicomweb/studies`), FHIR rail conformance validator, and live Pilot KPI telemetry (`GET /api/pilot/metrics`, CSV export via `/api/pilot/metrics.csv`).
    - B2B sales-ready demo/pilot request capture (`POST /api/sales/demo-request`, no PHI), staff lead pipeline (`GET/POST /api/sales/leads`), and an admin buyer-readiness/procurement evidence endpoint (`GET /api/admin/readiness`).
    - Coordinated vulnerability disclosure (`/.well-known/security.txt`, [`SECURITY.md`](SECURITY.md)) and CRA/NIS2 readiness baseline ([`docs/SECURITY_VULNERABILITY_DISCLOSURE_AND_CRA_READINESS.md`](docs/SECURITY_VULNERABILITY_DISCLOSURE_AND_CRA_READINESS.md); no certification claim); per-release Python-dependency SBOM export (`python -m khai_hospital.cli sbom --output dist/khai-hospital-os-sbom.cdx.json`).
-   - Docs: [`MONETISATION_AND_GO_TO_MARKET.md`](docs/MONETISATION_AND_GO_TO_MARKET.md), [`PILOT_PLAYBOOK_AND_ROI.md`](docs/PILOT_PLAYBOOK_AND_ROI.md), [`B2B_MSA_DPA_SLA_TEMPLATE.md`](docs/B2B_MSA_DPA_SLA_TEMPLATE.md), [`B2B_SALES_READINESS_AND_DEMO_REQUESTS.md`](docs/B2B_SALES_READINESS_AND_DEMO_REQUESTS.md), [`B2B_GOVERNMENT_HOSPITAL_CHAIN_PITCH.md`](docs/B2B_GOVERNMENT_HOSPITAL_CHAIN_PITCH.md), [`WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md`](docs/WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md), [`PRODUCTION_DEPLOYMENT_CHECKLIST.md`](docs/PRODUCTION_DEPLOYMENT_CHECKLIST.md).
+   - Docs: [`MONETISATION_AND_GO_TO_MARKET.md`](docs/MONETISATION_AND_GO_TO_MARKET.md), [`PILOT_PLAYBOOK_AND_ROI.md`](docs/PILOT_PLAYBOOK_AND_ROI.md), [`B2B_MSA_DPA_SLA_TEMPLATE.md`](docs/B2B_MSA_DPA_SLA_TEMPLATE.md), [`B2B_SALES_READINESS_AND_DEMO_REQUESTS.md`](docs/B2B_SALES_READINESS_AND_DEMO_REQUESTS.md), [`B2B_GOVERNMENT_HOSPITAL_CHAIN_PITCH.md`](docs/B2B_GOVERNMENT_HOSPITAL_CHAIN_PITCH.md), [`GOVERNANCE_COMMITTEE_MVP.md`](docs/GOVERNANCE_COMMITTEE_MVP.md), [`EXTERNAL_ASSURANCE_AND_PILOT_HANDOFF.md`](docs/EXTERNAL_ASSURANCE_AND_PILOT_HANDOFF.md), [`PAYMENT_GATEWAY_INTEGRATIONS.md`](docs/PAYMENT_GATEWAY_INTEGRATIONS.md), [`WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md`](docs/WHAT_ELSE_COULD_BE_DONE_RESEARCH_AND_ROADMAP.md), [`PRODUCTION_DEPLOYMENT_CHECKLIST.md`](docs/PRODUCTION_DEPLOYMENT_CHECKLIST.md).
 8. **NEWS2 Early Warning & Sepsis Screening (`khai_hospital/early_warning.py`)**
    - Deterministic NEWS2 aggregation from LOINC-coded observations (respiration, SpO2, systolic BP, pulse, temperature, ACVPU), explicit risk bands, missing-parameter disclosure, and a sepsis screening prompt with red flags.
    - Elevated scores raise clinician-owned review tasks and evidence-linked proposals; every alert requires human assessment. Exported as a FHIR R4 `RiskAssessment` in `$everything`.
@@ -144,6 +144,13 @@ Validate the ABDM adapter fixtures and the ECDH/HKDF/AES-GCM round-trip:
 ```powershell
 python -m khai_hospital.cli abdm-conformance
 python -m khai_hospital.cli abdm-outbox --status queued
+```
+
+Export PHI-free governance committee evidence (ships `not_constituted` by default; records only, no clinical actions/clearance):
+
+```powershell
+python -m khai_hospital.cli committee-evidence --format json --output committee-evidence.json
+python -m khai_hospital.cli committee-evidence --format csv --output committee-evidence.csv
 ```
 
 ABDM is enabled by default outside production; set `KHAI_ABDM_ENABLED=0` to disable it, or configure `KHAI_ABDM_ENV`, `KHAI_ABDM_HIP_ID`, `KHAI_ABDM_CALLBACK_TOKEN`, and optional gateway credentials for a real deployment.

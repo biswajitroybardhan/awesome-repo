@@ -11,14 +11,27 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import sqlite3
+import time
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any
+from typing import Any, Mapping
 
 from .db import now_iso
 from .security import append_audit, sha256_hex
+
+# Native webhook signature tolerance and strict gateway session-id allowlist
+# (prevents untrusted order data from becoming an outbound URL path).
+STRIPE_SIGNATURE_TOLERANCE_SECONDS = 300
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
+_STRIPE_SUCCESS_EVENTS = frozenset(
+    {"checkout.session.completed", "checkout.session.async_payment_succeeded", "invoice.paid", "invoice.payment_succeeded"}
+)
+_RAZORPAY_SUCCESS_EVENTS = frozenset(
+    {"payment_link.paid", "payment.captured", "order.paid", "subscription.charged"}
+)
 
 CURRENCY_BY_REGION: dict[str, dict[str, Any]] = {
     "US": {"code": "USD", "symbol": "$", "rate": 1.0, "tax_name": "Sales Tax (est.)", "tax_rate": 0.0},
@@ -540,17 +553,202 @@ def verify_webhook_signature(raw_body: bytes, header_sig: str, secret: str) -> b
     return hmac.compare_digest(expected, provided)
 
 
+def verify_stripe_signature(
+    raw_body: bytes,
+    header_sig: str,
+    secret: str,
+    *,
+    tolerance_seconds: int = STRIPE_SIGNATURE_TOLERANCE_SECONDS,
+    now_ts: int | None = None,
+) -> bool:
+    """Verify Stripe's ``Stripe-Signature: t=<unix>,v1=<hmac>`` header.
+
+    Rejects stale timestamps to limit replay windows; compares every advertised v1
+    signature in constant time against HMAC-SHA256(t + "." + raw_body).
+    """
+    if not header_sig or not secret:
+        return False
+    ts: int | None = None
+    v1_values: list[str] = []
+    for part in str(header_sig).split(","):
+        key, _, value = part.strip().partition("=")
+        if key == "t":
+            try:
+                ts = int(value)
+            except ValueError:
+                return False
+        elif key == "v1":
+            v1_values.append(value.strip())
+    if ts is None or not v1_values:
+        return False
+    current = int(time.time()) if now_ts is None else int(now_ts)
+    if abs(current - ts) > tolerance_seconds:
+        return False
+    expected = hmac.new(
+        secret.encode("utf-8"), f"{ts}.".encode("utf-8") + raw_body, hashlib.sha256
+    ).hexdigest()
+    return any(hmac.compare_digest(expected, candidate) for candidate in v1_values)
+
+
+def verify_razorpay_signature(raw_body: bytes, header_sig: str, secret: str) -> bool:
+    """Verify Razorpay's ``X-Razorpay-Signature`` HMAC-SHA256 over the raw request body."""
+    if not header_sig or not secret:
+        return False
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header_sig.strip())
+
+
+def _header(headers: Mapping[str, str] | Any, name: str) -> str:
+    """Case-insensitive header lookup for both Flask headers and plain dicts."""
+    if headers is None:
+        return ""
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        value = getter(name, "")
+        if value:
+            return str(value)
+    target = name.lower()
+    for key, value in (headers.items() if hasattr(headers, "items") else []):
+        if str(key).lower() == target:
+            return str(value or "")
+    return ""
+
+
+def _provider_amount_currency(obj: dict[str, Any]) -> tuple[float | None, str | None]:
+    """Return major-unit amount and currency from a gateway object, when present."""
+    raw_amount = None
+    for key in ("amount_total", "amount_paid", "amount_subtotal", "amount"):
+        if obj.get(key) is not None:
+            raw_amount = obj.get(key)
+            break
+    try:
+        amount = round(float(raw_amount) / 100.0, 2) if raw_amount is not None else None
+    except (TypeError, ValueError):
+        amount = None
+    currency = obj.get("currency")
+    return amount, (str(currency).upper() if currency else None)
+
+
+def normalize_provider_webhook(
+    raw_body: bytes,
+    headers: Mapping[str, str] | Any,
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """Verify and normalize a native Stripe/Razorpay or generic KHAI payment webhook.
+
+    Native provider signatures are always verified with their own dedicated secret;
+    there is no fallback to the shared KHAI secret, and mixed signature headers are
+    rejected so a caller cannot downgrade verification.
+    """
+    stripe_sig = _header(headers, "Stripe-Signature")
+    razorpay_sig = _header(headers, "X-Razorpay-Signature")
+    khai_sig = _header(headers, "X-Khai-Signature")
+    present = [bool(x) for x in (stripe_sig, razorpay_sig, khai_sig)]
+    if sum(present) > 1:
+        raise PermissionError("conflicting_webhook_signatures")
+
+    if stripe_sig:
+        secret = str(cfg.get("STRIPE_WEBHOOK_SECRET") or "")
+        if not secret or not verify_stripe_signature(raw_body, stripe_sig, secret):
+            raise PermissionError("Invalid Stripe webhook signature")
+        payload = json.loads(raw_body.decode("utf-8"))
+        obj = dict((payload.get("data") or {}).get("object") or {})
+        metadata = dict(obj.get("metadata") or {})
+        if not metadata and isinstance(obj.get("subscription_details"), dict):
+            metadata = dict(obj["subscription_details"].get("metadata") or {})
+        stripe_event = str(payload.get("type") or "").strip()
+        event_type = (
+            "payment.succeeded"
+            if stripe_event in _STRIPE_SUCCESS_EVENTS
+            else "customer.subscription.deleted"
+            if stripe_event == "customer.subscription.deleted"
+            else "checkout.session.expired"
+            if stripe_event == "checkout.session.expired"
+            else "payment.refunded"
+            if stripe_event == "charge.refunded"
+            else stripe_event
+        )
+        amount, currency = _provider_amount_currency(obj)
+        return {
+            "verified": True,
+            "provider": "stripe",
+            "event_id": str(payload.get("id") or "").strip(),
+            "event_type": event_type,
+            "invoice_uid": str(metadata.get("invoice_uid") or obj.get("invoice") or "").strip(),
+            "order_uid": str(metadata.get("order_uid") or "").strip(),
+            "provider_session_id": str(obj.get("id") or "").strip(),
+            "amount": amount,
+            "currency": currency,
+        }
+
+    if razorpay_sig:
+        secret = str(cfg.get("RAZORPAY_WEBHOOK_SECRET") or "")
+        if not secret or not verify_razorpay_signature(raw_body, razorpay_sig, secret):
+            raise PermissionError("Invalid Razorpay webhook signature")
+        payload = json.loads(raw_body.decode("utf-8"))
+        rzp_event = str(payload.get("event") or "").strip()
+        event_type = (
+            "payment.succeeded"
+            if rzp_event in _RAZORPAY_SUCCESS_EVENTS
+            else "payment.failed"
+            if rzp_event == "payment.failed"
+            else "payment.refunded"
+            if rzp_event in ("refund.processed", "refund.created")
+            else rzp_event
+        )
+        entities = dict(payload.get("payload") or {})
+        obj: dict[str, Any] = {}
+        for key in ("payment_link", "payment", "subscription", "order", "refund"):
+            if isinstance(entities.get(key), dict):
+                candidate = entities[key]
+                obj = candidate.get("entity", candidate) if isinstance(candidate.get("entity"), dict) else candidate
+                break
+        notes = dict(obj.get("notes") or {})
+        # Razorpay callbacks do not carry a stable event id in the body; use the
+        # provider's event-id header or a deterministic digest of the raw body.
+        event_id = _header(headers, "X-Razorpay-Event-Id").strip() or hashlib.sha256(raw_body).hexdigest()[:32]
+        amount, currency = _provider_amount_currency(obj)
+        return {
+            "verified": True,
+            "provider": "razorpay",
+            "event_id": event_id,
+            "event_type": event_type,
+            "invoice_uid": str(notes.get("invoice_uid") or obj.get("reference_id") or "").strip(),
+            "order_uid": str(notes.get("order_uid") or "").strip(),
+            "provider_session_id": str(obj.get("id") or "").strip(),
+            "amount": amount,
+            "currency": currency,
+        }
+
+    # Generic KHAI-signed webhook (used for operator integration relays and
+    # explicit sandbox confirmation). Signature is checked in process_payment_webhook.
+    payload = json.loads(raw_body.decode("utf-8"))
+    return {
+        "verified": False,
+        "provider": str(payload.get("provider") or "stripe_or_razorpay").strip(),
+        "event_id": str(payload.get("event_id") or "").strip(),
+        "event_type": str(payload.get("event_type") or "payment.succeeded").strip(),
+        "invoice_uid": str(payload.get("invoice_uid") or "").strip(),
+        "order_uid": str(payload.get("order_uid") or "").strip(),
+        "provider_session_id": "",
+        "amount": payload.get("amount"),
+        "currency": payload.get("currency"),
+    }
+
+
 def process_payment_webhook(
     conn: sqlite3.Connection,
     raw_body: bytes,
     signature: str,
     webhook_secret: str,
+    *,
+    normalized: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Verify HMAC signature, deduplicate event_id, settle invoice, and activate subscription."""
-    if not verify_webhook_signature(raw_body, signature, webhook_secret):
+    """Verify signature, deduplicate event_id, settle invoice, and activate subscription."""
+    payload = normalized or normalize_provider_webhook(raw_body, {}, {"PAYMENT_WEBHOOK_SECRET": webhook_secret})
+    if not payload.get("verified") and not verify_webhook_signature(raw_body, signature, webhook_secret):
         raise PermissionError("Invalid webhook signature")
 
-    payload = json.loads(raw_body.decode("utf-8"))
     event_id = str(payload.get("event_id") or "").strip()
     invoice_uid = str(payload.get("invoice_uid") or "").strip()
     provider = str(payload.get("provider") or "stripe_or_razorpay").strip()
@@ -565,6 +763,24 @@ def process_payment_webhook(
     inv = conn.execute("SELECT * FROM invoices WHERE invoice_uid = ?", (invoice_uid,)).fetchone()
     if not inv:
         raise KeyError(f"Invoice {invoice_uid} not found")
+
+    if payload.get("currency") and str(payload["currency"]).upper() != str(inv["currency"]).upper():
+        raise ValueError("webhook_currency_mismatch")
+    if payload.get("amount") is not None:
+        try:
+            if abs(float(payload["amount"]) - float(inv["amount"])) > 0.01:
+                raise ValueError("webhook_amount_mismatch")
+        except (TypeError, ValueError) as exc:
+            if isinstance(exc, ValueError) and str(exc) == "webhook_amount_mismatch":
+                raise
+            raise ValueError("webhook_amount_invalid") from exc
+
+    if provider in ("stripe", "razorpay"):
+        order_row = conn.execute(
+            "SELECT provider_mode FROM consumer_orders WHERE invoice_uid = ?", (invoice_uid,)
+        ).fetchone()
+        if order_row and order_row["provider_mode"] not in ("sandbox", f"{provider}_live"):
+            raise ValueError("webhook_provider_mismatch")
 
     ts = now_iso()
     conn.execute(
@@ -599,8 +815,35 @@ def process_payment_webhook(
             region_code="GLOBAL",
             detail={"event_id": event_id, "invoice_uid": invoice_uid},
         )
-    status = "cancelled" if event_type == "customer.subscription.deleted" else "paid"
-    return {"ok": True, "idempotent_replay": False, "event_id": event_id, "invoice_uid": invoice_uid, "status": status}
+    elif event_type in ("checkout.session.expired", "payment.failed", "payment.refunded"):
+        # Informational gateway events are recorded for reconciliation only;
+        # they never settle, cancel, or provision an order on their own.
+        append_audit(
+            conn,
+            actor=f"webhook:{provider}",
+            role="billing_gateway",
+            action="payment_event_recorded",
+            resource_type="invoice",
+            resource_id=invoice_uid,
+            region_code="GLOBAL",
+            detail={"event_id": event_id, "event_type": event_type, "provider": provider},
+        )
+    status = (
+        "cancelled"
+        if event_type == "customer.subscription.deleted"
+        else "paid"
+        if event_type in ("payment.succeeded", "invoice.paid", "invoice.payment_succeeded")
+        else "recorded"
+    )
+    return {
+        "ok": True,
+        "idempotent_replay": False,
+        "event_id": event_id,
+        "invoice_uid": invoice_uid,
+        "provider": provider,
+        "event_type": event_type,
+        "status": status,
+    }
 
 
 def get_public_store_catalog(region_code: str = "SG", annual: bool = False) -> dict[str, Any]:
@@ -826,7 +1069,12 @@ def _create_stripe_checkout_session(
     req = urllib.request.Request(
         "https://api.stripe.com/v1/checkout/sessions",
         data=form,
-        headers={"Authorization": f"Bearer {stripe_key}", "Content-Type": "application/x-www-form-urlencoded"},
+        headers={
+            "Authorization": f"Bearer {stripe_key}",
+            "Content-Type": "application/x-www-form-urlencoded",
+            # Unique per invoice so gateway retries cannot create duplicate sessions.
+            "Idempotency-Key": f"khai-invoice-{invoice_uid}",
+        },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -1058,3 +1306,63 @@ def create_portal_topup_order(
         addons=addons,
         target_participant_code=pcode,
     )
+
+
+def reconcile_gateway_order(cfg: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
+    """Read-only gateway status check for a live order. Never settles or writes to DB.
+
+    Settlement remains strictly gated on a verified provider/KHAI webhook (or the
+    explicit sandbox-confirm path for sandbox orders).
+    """
+    mode = str(order.get("provider_mode") or "sandbox")
+    session_id = str(order.get("provider_session_id") or "")
+    result: dict[str, Any] = {
+        "order_uid": order.get("order_uid"),
+        "invoice_uid": order.get("invoice_uid"),
+        "provider_mode": mode,
+        "local_order_status": order.get("status"),
+        "remote_checked": False,
+        "remote_status": "local_only",
+        "settlement_requires_signed_webhook": True,
+        "phi_free": True,
+    }
+    if mode not in ("stripe_live", "razorpay_live"):
+        return result
+    if not _SESSION_ID_RE.match(session_id):
+        raise ValueError("invalid_provider_session_id")
+    if mode == "stripe_live":
+        key = str(cfg.get("STRIPE_SECRET_KEY") or "")
+        if not key:
+            raise ValueError("stripe_secret_key_not_configured")
+        url = f"https://api.stripe.com/v1/checkout/sessions/{session_id}"
+        headers = {"Authorization": f"Bearer {key}"}
+        status_fields = ("payment_status", "status")
+        amount_fields = ("amount_total", "amount_subtotal")
+    else:
+        key_id = str(cfg.get("RAZORPAY_KEY_ID") or "")
+        key_secret = str(cfg.get("RAZORPAY_KEY_SECRET") or "")
+        if not (key_id and key_secret):
+            raise ValueError("razorpay_keys_not_configured")
+        auth_token = base64.b64encode(f"{key_id}:{key_secret}".encode("utf-8")).decode("ascii")
+        url = f"https://api.razorpay.com/v1/payment_links/{session_id}"
+        headers = {"Authorization": f"Basic {auth_token}"}
+        status_fields = ("status",)
+        amount_fields = ("amount",)
+
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    result["remote_checked"] = True
+    result["remote_status"] = next((str(data[k]) for k in status_fields if data.get(k)), "unknown")
+    amount, currency = _provider_amount_currency(data)
+    result["remote_amount"] = amount
+    result["remote_currency"] = currency
+    expected_amount = order.get("total_amount")
+    expected_currency = order.get("currency")
+    result["matches_invoice"] = bool(
+        amount is not None
+        and expected_amount is not None
+        and abs(float(amount) - float(expected_amount)) <= 0.01
+        and (not currency or not expected_currency or str(currency).upper() == str(expected_currency).upper())
+    )
+    return result

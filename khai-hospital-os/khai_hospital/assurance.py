@@ -52,6 +52,22 @@ CONTROL_CATALOGUE: tuple[dict[str, Any], ...] = (
         "limitations": "Capacity is local-only (not a live hospital EMR calendar); no silent slot substitution.",
     },
     {
+        "id": "C-03b",
+        "domain": "Clinical governance",
+        "control": "Human-only committee workflow records (charter/membership/agenda/minutes/positions/COI-recusal/independent-review/decision/reconsideration) with PHI-free exports; never executes clinical actions",
+        "implementation": "khai_hospital/committee.py, khai_hospital/db.py (0021_governance_committee)",
+        "evidence": [
+            "GET /api/governance/committee/summary",
+            "GET /api/governance/intended-use/revisions",
+            "GET /api/governance/committee/evidence-export",
+            "python -m khai_hospital.cli committee-evidence --format json",
+            "docs/GOVERNANCE_COMMITTEE_MVP.md",
+            "docs/EXTERNAL_ASSURANCE_AND_PILOT_HANDOFF.md",
+        ],
+        "status": "implemented_in_app",
+        "limitations": "Software workflow only; ships not_constituted with zero committees/members/decisions. No hospital-appointed committee/chair, no independent accreditation, no regulatory clearance, and no real shadow/pilot data evidenced in repo.",
+    },
+    {
         "id": "C-04",
         "domain": "Access control",
         "control": "Role-based access, minimum-necessary consent/entitlement, scoped portal tokens",

@@ -6,6 +6,7 @@ import functools
 import hmac
 import json
 import os
+import urllib.error
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,7 +50,9 @@ from .billing import (
     ensure_default_subscription,
     get_billing_workspace,
     get_public_store_catalog,
+    normalize_provider_webhook,
     process_payment_webhook,
+    reconcile_gateway_order,
     sign_webhook_payload,
     switch_subscription,
 )
@@ -4611,15 +4614,37 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         sig = request.headers.get("X-Khai-Signature", "")
         raw_body = request.get_data()
         try:
-            res = process_payment_webhook(g.db, raw_body, sig, cfg["PAYMENT_WEBHOOK_SECRET"])
+            normalized = normalize_provider_webhook(raw_body, request.headers, cfg)
+            res = process_payment_webhook(
+                g.db, raw_body, sig, cfg["PAYMENT_WEBHOOK_SECRET"], normalized=normalized
+            )
         except PermissionError as exc:
             return jsonify({"error": "invalid_signature", "message": str(exc)}), 401
         except KeyError as exc:
             return jsonify({"error": "not_found", "message": str(exc)}), 404
-        except (ValueError, Exception) as exc:
+        except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             return jsonify({"error": "bad_request", "message": str(exc)}), 400
         g.db.commit()
         return jsonify(res)
+
+    @app.get("/api/admin/billing/reconcile/<order_uid>")
+    @require_roles("admin")
+    def admin_billing_reconcile(order_uid: str):
+        """Read-only gateway status comparison; never settles an invoice."""
+        row = g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone()
+        if not row:
+            return jsonify({"error": "not_found"}), 404
+        try:
+            result = reconcile_gateway_order(cfg, dict(row))
+        except ValueError as exc:
+            return jsonify({"error": "reconcile_unavailable", "message": str(exc)}), 400
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return jsonify({"error": "gateway_unreachable", "message": str(exc)}), 502
+        inv = g.db.execute(
+            "SELECT status, paid_at FROM invoices WHERE invoice_uid = ?", (row["invoice_uid"],)
+        ).fetchone()
+        result["local_invoice_status"] = inv["status"] if inv else "unknown"
+        return jsonify(result)
 
     # ── Public Consumer & Self-Serve Storefront ───────────────────────────────
 

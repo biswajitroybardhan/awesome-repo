@@ -19,7 +19,7 @@
    python -m khai_hospital.cli backup-db --output /backups/khai-$(date +%F).db
    ```
 5. Connect Mirth Connect / Rhapsody to `POST /api/hl7/ingest` (accepts raw MLLP + UTF-8/GB18030 and returns standard HL7 `ACK`) and Orthanc/PACS to `POST /api/dicomweb/studies`.
-6. Point Stripe/Razorpay/PayNow webhooks to `POST /api/billing/webhooks/payment` signed with `X-Khai-Signature` (HMAC-SHA256).
+6. Point Stripe webhooks (`Stripe-Signature`, `STRIPE_WEBHOOK_SECRET`) and Razorpay webhooks (`X-Razorpay-Signature`, `RAZORPAY_WEBHOOK_SECRET`) to `POST /api/billing/webhooks/payment`; generic relays may use `X-Khai-Signature` (HMAC-SHA256 with `KHAI_PAYMENT_WEBHOOK_SECRET`). See `docs/PAYMENT_GATEWAY_INTEGRATIONS.md`.
 
 ## B. External Real-World Actions Required From Your Team / Partners
 

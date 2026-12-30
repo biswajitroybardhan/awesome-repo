@@ -7251,6 +7251,363 @@ class GovernanceCommitteeTests(unittest.TestCase):
 
 
 
+class PaymentGatewayIntegrationTests(unittest.TestCase):
+    """Native Stripe/Razorpay webhook verification, event normalization, and read-only reconciliation."""
+
+    STRIPE_WEBHOOK_SECRET = "whsec_test_stripe_signing_secret_32b"
+    RAZORPAY_WEBHOOK_SECRET = "rzp_test_webhook_signing_secret_32b"
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "payments.db")
+        self.app = create_app(
+            {
+                "DATA_DIR": self.tmpdir.name,
+                "DB_PATH": self.db_path,
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+                "STRIPE_WEBHOOK_SECRET": self.STRIPE_WEBHOOK_SECRET,
+                "RAZORPAY_WEBHOOK_SECRET": self.RAZORPAY_WEBHOOK_SECRET,
+                "STRIPE_SECRET_KEY": "sk_test_mock_key",
+                "RAZORPAY_KEY_ID": "rzp_test_id",
+                "RAZORPAY_KEY_SECRET": "rzp_test_secret",
+                "PUBLIC_BASE_URL": "https://khai.example",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": True,
+            }
+        )
+        self.client = self.app.test_client()
+        self.admin_headers = {"Authorization": f"Bearer {self._login('admin')}"}
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str) -> str:
+        res = self.client.post(
+            "/api/auth/login", json={"username": username, "password": DEFAULT_STAFF_PASSWORD}
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    @staticmethod
+    def _stripe_sig(body: bytes, secret: str, ts: int | None = None) -> str:
+        import hmac
+        import time
+
+        stamp = int(time.time()) if ts is None else ts
+        digest = hmac.new(secret.encode("utf-8"), f"{stamp}.".encode("utf-8") + body, hashlib.sha256).hexdigest()
+        return f"t={stamp},v1={digest}"
+
+    @staticmethod
+    def _razorpay_sig(body: bytes, secret: str) -> str:
+        import hmac
+
+        return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _fake_urlopen_factory(calls: list, responses: dict[str, dict]):
+        class _FakeResp:
+            def __init__(self, body: dict):
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        def _fake_urlopen(req, timeout=15):
+            calls.append(req)
+            for fragment, body in responses.items():
+                if fragment in req.full_url:
+                    return _FakeResp(body)
+            raise AssertionError(f"Unexpected outbound URL: {req.full_url}")
+
+        return _fake_urlopen
+
+    def _create_live_order(self, *, region: str = "SG", payment_method: str = "stripe_card"):
+        calls: list = []
+        responses = (
+            {"api.stripe.com/v1/checkout/sessions": {"id": "cs_test_live_1", "url": "https://checkout.stripe.com/pay/mock"}}
+            if payment_method.startswith("stripe") or payment_method in ("paynow_sg", "alipay_wechat")
+            else {"api.razorpay.com/v1/payment_links": {"id": "plink_test_1", "short_url": "https://rzp.io/i/mock"}}
+        )
+        with patch("urllib.request.urlopen", side_effect=self._fake_urlopen_factory(calls, responses)):
+            res = self.client.post(
+                "/api/store/checkout",
+                json={
+                    "buyer_name": "Asha Rao",
+                    "buyer_email": "asha@example.com",
+                    "plan_code": "CONSUMER_CARE_PRO",
+                    "billing_cycle": "monthly",
+                    "region_code": region,
+                    "payment_method": payment_method,
+                    "accepted_terms": True,
+                },
+            )
+        self.assertEqual(res.status_code, 201, res.get_data(as_text=True))
+        return res.get_json()["order"], calls
+
+    def test_signature_verification_rejects_invalid_stale_and_conflicting_headers(self):
+        from khai_hospital.billing import verify_razorpay_signature, verify_stripe_signature
+
+        body = b'{"event_id":"evt_sig_1","invoice_uid":"INV-1"}'
+        self.assertEqual(
+            verify_stripe_signature(body, self._stripe_sig(body, self.STRIPE_WEBHOOK_SECRET, ts=1000), self.STRIPE_WEBHOOK_SECRET, now_ts=1000),
+            True,
+        )
+        self.assertEqual(
+            verify_stripe_signature(body, self._stripe_sig(body, self.STRIPE_WEBHOOK_SECRET, ts=1000), self.STRIPE_WEBHOOK_SECRET, now_ts=1000 + 301),
+            False,
+        )
+        self.assertEqual(verify_stripe_signature(body, self._stripe_sig(body, "wrong-secret"), self.STRIPE_WEBHOOK_SECRET), False)
+        self.assertEqual(verify_razorpay_signature(body, self._razorpay_sig(body, self.RAZORPAY_WEBHOOK_SECRET), self.RAZORPAY_WEBHOOK_SECRET), True)
+        self.assertEqual(verify_razorpay_signature(body, "deadbeef", self.RAZORPAY_WEBHOOK_SECRET), False)
+
+        bad = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=body,
+            headers={"Content-Type": "application/json", "Stripe-Signature": self._stripe_sig(body, "wrong")},
+        )
+        self.assertEqual(bad.status_code, 401)
+        self.assertEqual(bad.get_json()["error"], "invalid_signature")
+
+        mixed = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Stripe-Signature": self._stripe_sig(body, self.STRIPE_WEBHOOK_SECRET),
+                "X-Khai-Signature": sign_webhook_payload(body, "test-webhook-secret-32-bytes"),
+            },
+        )
+        self.assertEqual(mixed.status_code, 401)
+        self.assertEqual(mixed.get_json()["message"], "conflicting_webhook_signatures")
+
+    def test_stripe_native_webhook_settles_and_idempotently_deduplicates(self):
+        from khai_hospital.billing import verify_stripe_signature
+
+        order, calls = self._create_live_order(payment_method="stripe_card")
+        self.assertEqual(order["provider_mode"], "stripe_live")
+        self.assertEqual(order["provider_session_id"], "cs_test_live_1")
+        idem = {k.lower(): v for k, v in calls[0].headers.items()}.get("idempotency-key")
+        self.assertEqual(idem, f"khai-invoice-{order['invoice_uid']}")
+
+        stripe_event = {
+            "id": "evt_stripe_paid_1",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_test_live_1",
+                    "amount_total": int(round(order["total_amount"] * 100)),
+                    "currency": order["currency"].lower(),
+                    "metadata": {"invoice_uid": order["invoice_uid"], "order_uid": order["order_uid"]},
+                }
+            },
+        }
+        body = json.dumps(stripe_event).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Stripe-Signature": self._stripe_sig(body, self.STRIPE_WEBHOOK_SECRET)}
+
+        bad = self.client.post("/api/billing/webhooks/payment", data=body, headers={**headers, "Stripe-Signature": self._stripe_sig(body, "wrong")})
+        self.assertEqual(bad.status_code, 401)
+        conn = connect(self.db_path)
+        self.assertEqual(conn.execute("SELECT status FROM invoices WHERE invoice_uid = ?", (order["invoice_uid"],)).fetchone()["status"], "pending_checkout")
+        conn.close()
+
+        ok = self.client.post("/api/billing/webhooks/payment", data=body, headers=headers)
+        self.assertEqual(ok.status_code, 200, ok.get_data(as_text=True))
+        self.assertEqual(ok.get_json()["provider"], "stripe")
+        self.assertEqual(ok.get_json()["status"], "paid")
+
+        replay = self.client.post("/api/billing/webhooks/payment", data=body, headers=headers)
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.get_json()["idempotent_replay"])
+
+        conn = connect(self.db_path)
+        self.assertEqual(conn.execute("SELECT status FROM invoices WHERE invoice_uid = ?", (order["invoice_uid"],)).fetchone()["status"], "paid")
+        self.assertEqual(conn.execute("SELECT status FROM consumer_orders WHERE order_uid = ?", (order["order_uid"],)).fetchone()["status"], "active")
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+        self.assertTrue(verify_stripe_signature(body, headers["Stripe-Signature"], self.STRIPE_WEBHOOK_SECRET))
+
+    def test_razorpay_native_webhook_settles_and_informational_event_does_not(self):
+        order, calls = self._create_live_order(region="IN", payment_method="razorpay_upi")
+        self.assertEqual(order["provider_mode"], "razorpay_live")
+
+        paid = {
+            "event": "payment_link.paid",
+            "payload": {
+                "payment_link": {
+                    "entity": {
+                        "id": "plink_test_1",
+                        "amount": int(round(order["total_amount"] * 100)),
+                        "currency": "INR",
+                        "notes": {"invoice_uid": order["invoice_uid"], "order_uid": order["order_uid"]},
+                    }
+                }
+            },
+        }
+        body = json.dumps(paid).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "X-Razorpay-Signature": self._razorpay_sig(body, self.RAZORPAY_WEBHOOK_SECRET),
+            "X-Razorpay-Event-Id": "rzp_evt_paid_1",
+        }
+        ok = self.client.post("/api/billing/webhooks/payment", data=body, headers=headers)
+        self.assertEqual(ok.status_code, 200, ok.get_data(as_text=True))
+        self.assertEqual(ok.get_json()["provider"], "razorpay")
+        self.assertEqual(ok.get_json()["status"], "paid")
+
+        failed_order, _ = self._create_live_order(region="IN", payment_method="razorpay_upi")
+        failed = {
+            "event": "payment.failed",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": "pay_fail_1",
+                        "amount": int(round(failed_order["total_amount"] * 100)),
+                        "currency": "INR",
+                        "notes": {"invoice_uid": failed_order["invoice_uid"], "order_uid": failed_order["order_uid"]},
+                    }
+                }
+            },
+        }
+        fbody = json.dumps(failed).encode("utf-8")
+        fheaders = {"Content-Type": "application/json", "X-Razorpay-Signature": self._razorpay_sig(fbody, self.RAZORPAY_WEBHOOK_SECRET)}
+        rec = self.client.post("/api/billing/webhooks/payment", data=fbody, headers=fheaders)
+        self.assertEqual(rec.status_code, 200, rec.get_data(as_text=True))
+        self.assertEqual(rec.get_json()["status"], "recorded")
+        conn = connect(self.db_path)
+        self.assertEqual(
+            conn.execute("SELECT status FROM invoices WHERE invoice_uid = ?", (failed_order["invoice_uid"],)).fetchone()["status"],
+            "pending_checkout",
+        )
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_webhook_rejects_amount_currency_and_provider_mismatches(self):
+        order, _ = self._create_live_order(payment_method="stripe_card")
+        base = {
+            "id": "evt_stripe_bad_amount",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_test_live_1",
+                    "amount_total": 100,
+                    "currency": order["currency"].lower(),
+                    "metadata": {"invoice_uid": order["invoice_uid"]},
+                }
+            },
+        }
+        body = json.dumps(base).encode("utf-8")
+        r = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=body,
+            headers={"Content-Type": "application/json", "Stripe-Signature": self._stripe_sig(body, self.STRIPE_WEBHOOK_SECRET)},
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["message"], "webhook_amount_mismatch")
+
+        wrong_provider = {
+            "event": "payment_link.paid",
+            "payload": {
+                "payment_link": {
+                    "entity": {
+                        "id": "plink_mismatch",
+                        "amount": int(round(order["total_amount"] * 100)),
+                        "currency": order["currency"],
+                        "notes": {"invoice_uid": order["invoice_uid"]},
+                    }
+                }
+            },
+        }
+        pbody = json.dumps(wrong_provider).encode("utf-8")
+        r2 = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=pbody,
+            headers={"Content-Type": "application/json", "X-Razorpay-Signature": self._razorpay_sig(pbody, self.RAZORPAY_WEBHOOK_SECRET)},
+        )
+        self.assertEqual(r2.status_code, 400)
+        self.assertEqual(r2.get_json()["message"], "webhook_provider_mismatch")
+
+        conn = connect(self.db_path)
+        self.assertEqual(conn.execute("SELECT status FROM invoices WHERE invoice_uid = ?", (order["invoice_uid"],)).fetchone()["status"], "pending_checkout")
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_admin_gateway_reconciliation_is_read_only_and_rbac_gated(self):
+        sandbox_order, _ = self._create_live_order(payment_method="stripe_card")
+        # Sandbox/no-key fallback path: force provider_mode to sandbox in DB.
+        conn = connect(self.db_path)
+        conn.execute("UPDATE consumer_orders SET provider_mode = 'sandbox' WHERE order_uid = ?", (sandbox_order["order_uid"],))
+        conn.commit()
+        conn.close()
+        sb = self.client.get(f"/api/admin/billing/reconcile/{sandbox_order['order_uid']}", headers=self.admin_headers)
+        self.assertEqual(sb.status_code, 200)
+        self.assertFalse(sb.get_json()["remote_checked"])
+        self.assertEqual(sb.get_json()["remote_status"], "local_only")
+        self.assertTrue(sb.get_json()["settlement_requires_signed_webhook"])
+
+        live_order, _ = self._create_live_order(payment_method="stripe_card")
+        calls: list = []
+        responses = {
+            "api.stripe.com/v1/checkout/sessions/cs_test_live_1": {
+                "id": "cs_test_live_1",
+                "payment_status": "paid",
+                "status": "complete",
+                "amount_total": int(round(live_order["total_amount"] * 100)),
+                "currency": live_order["currency"].lower(),
+            }
+        }
+        with patch("urllib.request.urlopen", side_effect=self._fake_urlopen_factory(calls, responses)):
+            rec = self.client.get(f"/api/admin/billing/reconcile/{live_order['order_uid']}", headers=self.admin_headers)
+        self.assertEqual(rec.status_code, 200, rec.get_data(as_text=True))
+        body = rec.get_json()
+        self.assertTrue(body["remote_checked"])
+        self.assertEqual(body["remote_status"], "paid")
+        self.assertTrue(body["matches_invoice"])
+        self.assertEqual(calls[0].get_method(), "GET")
+        conn = connect(self.db_path)
+        self.assertEqual(conn.execute("SELECT status FROM invoices WHERE invoice_uid = ?", (live_order["invoice_uid"],)).fetchone()["status"], "pending_checkout")
+        conn.close()
+
+        unauth = self.client.get(f"/api/admin/billing/reconcile/{live_order['order_uid']}")
+        self.assertIn(unauth.status_code, (401, 403))
+        clin = self.client.get(
+            f"/api/admin/billing/reconcile/{live_order['order_uid']}",
+            headers={"Authorization": f"Bearer {self._login('dr.chen')}"},
+        )
+        self.assertEqual(clin.status_code, 403)
+
+    def test_production_config_requires_dedicated_provider_webhook_secrets(self):
+        base = {
+            "ENV": "production",
+            "DATA_DIR": self.tmpdir.name,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "production-test-jwt-secret-at-least-32-bytes",
+            "PAYMENT_WEBHOOK_SECRET": "production-webhook-secret-at-least-32-bytes",
+        }
+        with self.assertRaises(RuntimeError):
+            load_config({**base, "STRIPE_SECRET_KEY": "sk_live_mock"})
+        ok = load_config({**base, "STRIPE_SECRET_KEY": "sk_live_mock", "STRIPE_WEBHOOK_SECRET": "whsec_live_mock_secret"})
+        self.assertEqual(ok["STRIPE_WEBHOOK_SECRET"], "whsec_live_mock_secret")
+        with self.assertRaises(RuntimeError):
+            load_config({**base, "RAZORPAY_KEY_ID": "rzp_live_id", "RAZORPAY_KEY_SECRET": "rzp_live_secret"})
+        ok_r = load_config(
+            {
+                **base,
+                "RAZORPAY_KEY_ID": "rzp_live_id",
+                "RAZORPAY_KEY_SECRET": "rzp_live_secret",
+                "RAZORPAY_WEBHOOK_SECRET": "rzp_live_webhook_secret",
+            }
+        )
+        self.assertEqual(ok_r["RAZORPAY_WEBHOOK_SECRET"], "rzp_live_webhook_secret")
+
+
 if __name__ == "__main__":
     unittest.main()
 

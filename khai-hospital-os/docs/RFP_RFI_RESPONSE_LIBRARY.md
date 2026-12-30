@@ -28,7 +28,7 @@
 | ID | Area | Honest status driver | Key claim limit |
 |---|---|---|---|
 | RFI-01 | No autonomous clinical actions | in-product controls | Synthetic control self-check; not clinical certification or outcome guarantee |
-| RFI-02 | Intended use + rationale/basis/override + audit | `audit_chain` | Draft for local clinical governance; not FDA/EU MDR clearance |
+| RFI-02 | Intended use + rationale/basis/override + committee governance evidence + audit | `audit_chain` | Local human governance software records only (ships `not_constituted`, zero clinical actions executed); not a hospital-appointed committee, accreditation, or FDA/EU MDR clearance |
 | RFI-03 | Shadow mode, zero clinical actions | in-product controls | 30–60 days site acceptance/override data and named sign-off external |
 | RFI-04 | No PHI in sales/CRM/board exports, encryption, consent | `audit_chain` | Signed DPIA/BAA/DPA and local legal review external |
 | RFI-05 | Strict CSP, no inline/external fetches, RBAC, rate limits | `cors_locked` | Not a penetration-test result |

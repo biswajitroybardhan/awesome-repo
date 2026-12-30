@@ -92,6 +92,18 @@ def load_config(overrides: dict | None = None) -> dict:
             raise RuntimeError("KHAI_PAYMENT_WEBHOOK_SECRET is required when KHAI_ENV=production")
         webhook_secret = "dev-webhook-secret-change-in-prod"
 
+    stripe_secret_key = (overrides.get("STRIPE_SECRET_KEY") or os.environ.get("STRIPE_SECRET_KEY", "")).strip()
+    stripe_webhook_secret = (
+        overrides.get("STRIPE_WEBHOOK_SECRET") or os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+    ).strip()
+    razorpay_key_id = (overrides.get("RAZORPAY_KEY_ID") or os.environ.get("RAZORPAY_KEY_ID", "")).strip()
+    razorpay_key_secret = (
+        overrides.get("RAZORPAY_KEY_SECRET") or os.environ.get("RAZORPAY_KEY_SECRET", "")
+    ).strip()
+    razorpay_webhook_secret = (
+        overrides.get("RAZORPAY_WEBHOOK_SECRET") or os.environ.get("RAZORPAY_WEBHOOK_SECRET", "")
+    ).strip()
+
     raw_abdm_enabled = overrides.get("ABDM_ENABLED")
     if raw_abdm_enabled is None:
         raw_abdm_enabled = os.environ.get("KHAI_ABDM_ENABLED", "0" if is_prod else "1")
@@ -109,6 +121,21 @@ def load_config(overrides: dict | None = None) -> dict:
         raise RuntimeError("KHAI_JWT_SECRET must be at least 32 bytes (256-bit) in production")
     if is_prod and len(webhook_secret.encode("utf-8")) < 32:
         raise RuntimeError("KHAI_PAYMENT_WEBHOOK_SECRET must be at least 32 bytes (256-bit) in production")
+    # Each enabled live gateway must also have its own provider webhook signing secret
+    # so native Stripe / Razorpay callbacks can be verified without falling back to
+    # the shared KHAI secret.
+    if is_prod and (stripe_secret_key or stripe_webhook_secret):
+        if not (stripe_secret_key and stripe_webhook_secret):
+            raise RuntimeError("STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET must both be set in production")
+        if len(stripe_webhook_secret.encode("utf-8")) < 16:
+            raise RuntimeError("STRIPE_WEBHOOK_SECRET must be at least 16 bytes in production")
+    if is_prod and (razorpay_key_id or razorpay_key_secret or razorpay_webhook_secret):
+        if not (razorpay_key_id and razorpay_key_secret and razorpay_webhook_secret):
+            raise RuntimeError(
+                "RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET must all be set in production"
+            )
+        if len(razorpay_webhook_secret.encode("utf-8")) < 16:
+            raise RuntimeError("RAZORPAY_WEBHOOK_SECRET must be at least 16 bytes in production")
 
     default_seed = "0" if is_prod else "1"
 
@@ -219,9 +246,11 @@ def load_config(overrides: dict | None = None) -> dict:
         "JWT_SECRET": raw_jwt_secret,
         "JWT_SOURCE": jwt_source,
         "PAYMENT_WEBHOOK_SECRET": webhook_secret,
-        "STRIPE_SECRET_KEY": os.environ.get("STRIPE_SECRET_KEY", "").strip(),
-        "RAZORPAY_KEY_ID": os.environ.get("RAZORPAY_KEY_ID", "").strip(),
-        "RAZORPAY_KEY_SECRET": os.environ.get("RAZORPAY_KEY_SECRET", "").strip(),
+        "STRIPE_SECRET_KEY": stripe_secret_key,
+        "STRIPE_WEBHOOK_SECRET": stripe_webhook_secret,
+        "RAZORPAY_KEY_ID": razorpay_key_id,
+        "RAZORPAY_KEY_SECRET": razorpay_key_secret,
+        "RAZORPAY_WEBHOOK_SECRET": razorpay_webhook_secret,
         "PUBLIC_BASE_URL": (
             os.environ.get("KHAI_PUBLIC_BASE_URL", "").strip()
             or os.environ.get("PUBLIC_BASE_URL", "").strip()
