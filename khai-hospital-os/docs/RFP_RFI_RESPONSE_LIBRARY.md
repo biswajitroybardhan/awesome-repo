@@ -32,7 +32,7 @@
 | RFI-03 | Shadow mode, zero clinical actions | in-product controls | 30–60 days site acceptance/override data and named sign-off external |
 | RFI-04 | No PHI in sales/CRM/board exports, encryption, consent | `audit_chain` | Signed DPIA/BAA/DPA and local legal review external |
 | RFI-05 | Strict CSP, no inline/external fetches, RBAC, rate limits | `cors_locked` | Not a penetration-test result |
-| RFI-06 | HL7 v2 / FHIR R4 / DICOMweb, 20 migrations, fixtures | `terminology_conformance` gap | Draft CapabilityStatement; not US Core/SMART/ABDM certified |
+| RFI-06 | HL7 v2 / FHIR R4 / DICOMweb, 21 migrations, fixtures | `terminology_conformance` gap | Draft CapabilityStatement; not US Core/SMART/ABDM certified |
 | RFI-07 | Enterprise SSO / MFA / SCIM 2.0 | `sso_scim` gap | Planning flags do not enable federation |
 | RFI-08 | Org→chain→site→ward hierarchy + PHI-free rollup | `site_tenancy` caveat | Single SQLite appliance; not cryptographic tenant isolation |
 | RFI-09 | VAPT, SOC 2 / ISO 27001, DPIA, SBOM, subprocessor list | `third_party_assurance` gap + `security_contact` | Self-checks/SBOM are not independent assurance |

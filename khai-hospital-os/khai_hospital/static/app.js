@@ -1142,10 +1142,12 @@
   async function refreshGovernanceEvidence() {
     const useBox = $('intended-use-box');
     const oversightBox = $('oversight-evidence-box');
+    const committeeBox = $('committee-mvp-box');
     if (!useBox || !oversightBox) return;
     if (!state.user) {
       useBox.textContent = 'Sign in to view the versioned intended-use register.';
       oversightBox.textContent = 'Sign in to view recorded human-review evidence.';
+      if (committeeBox) committeeBox.textContent = 'Sign in to view local committee governance workflow records.';
       return;
     }
     try {
@@ -1170,6 +1172,16 @@
         <div class="small-txt">Overrides (edited/rejected): ${escapeHtml(String(o.overrides_recorded || 0))} · with override reason: ${escapeHtml(String(o.overrides_with_reason || 0))} · distinct deciding accounts: ${escapeHtml(String(o.distinct_decided_by || 0))} · audit verification: ${escapeHtml(o.audit_verification || '')}</div>
         <p class="small-txt muted mb-0">${escapeHtml(evidence.limits || '')}</p>`;
     } catch (e) { useBox.textContent = e.message; oversightBox.textContent = e.message; }
+    if (committeeBox) {
+      try {
+        const cs = await api('/api/governance/committee/summary');
+        committeeBox.innerHTML = `
+          <div class="item-head"><strong>Local committee governance workflow MVP</strong><span class="badge muted">${escapeHtml(cs.constitution_status || 'not_constituted')}</span></div>
+          <div class="small-txt mt-6">Ratified charters: ${escapeHtml(String(cs.ratified_charters || 0))} · Active members: ${escapeHtml(String(cs.active_members || 0))} · Committees with attested independent member: ${escapeHtml(String(cs.committees_with_attested_independent_member || 0))} · Decisions: ${escapeHtml(String(cs.decisions_total || 0))} · Independent reviews: ${escapeHtml(String(cs.independent_reviews_total || 0))} · Right-to-refuse recorded: ${escapeHtml(String(cs.right_to_refuse_recorded || 0))}</div>
+          <div class="small-txt">Local intended-use ratifications: ${escapeHtml(String(cs.intended_use_revisions_ratified || 0))} (drafts: ${escapeHtml(String(cs.intended_use_revisions_draft || 0))}) · Clinical actions executed: ${escapeHtml(String(cs.clinical_actions_executed || 0))}</div>
+          <p class="small-txt muted mb-0">${escapeHtml(cs.notice || '')}</p>`;
+      } catch (ce) { committeeBox.textContent = ce.message; }
+    }
   }
 
   function portalStatusClass(status) {

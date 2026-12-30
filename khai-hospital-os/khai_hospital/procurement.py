@@ -46,11 +46,11 @@ REQUIREMENT_MATRIX: list[dict[str, Any]] = [
         "id": "RFI-02",
         "category": "Clinical safety",
         "requirement": "Versioned intended-use register and human decision rationale/basis/override capture with tamper-evident audit.",
-        "sources": ["GET /api/governance/intended-use", "GET /api/governance/oversight-evidence", "docs/REGULATORY_BOUNDARY_MAPPING.md"],
+        "sources": ["GET /api/governance/intended-use", "GET /api/governance/oversight-evidence", "khai_hospital/committee.py", "docs/GOVERNANCE_COMMITTEE_MVP.md", "docs/REGULATORY_BOUNDARY_MAPPING.md"],
         "check_id": "audit_chain",
         "gap_id": None,
-        "answer": "Implemented: versioned intended-use register, written rationale and basis required on decisions, and SHA-256 hash-chained append-only audit.",
-        "claim_limit": "Draft for local clinical governance review; not FDA clearance, EU MDR conformity, or regulatory approval.",
+        "answer": "Implemented: versioned intended-use baseline plus draft-to-committee-ratified intended-use revisions, written rationale/basis required on decisions, local governance committee workflow records (charter, membership, agenda, minutes, viewpoints/right-to-refuse, decision register, reconsideration, independent review, COI/recusal links), and SHA-256 hash-chained append-only audit.",
+        "claim_limit": "Local human governance software records only; ships with zero pre-constituted committees (default not_constituted) and never executes clinical actions. Not a hospital-appointed committee, accreditation, FDA clearance, EU MDR conformity, or regulatory approval.",
     },
     {
         "id": "RFI-03",
@@ -89,7 +89,7 @@ REQUIREMENT_MATRIX: list[dict[str, Any]] = [
         "sources": ["interoperability.py", "conformance/fixtures/", "tools/validate_conformance_fixtures.py", "GET /fhir/metadata"],
         "check_id": None,
         "gap_id": "terminology_conformance",
-        "answer": "Implemented brownfield adapters, 20 versioned migrations, synthetic PHI-free fixtures (4/4 structural checks) and an honestly labelled draft CapabilityStatement.",
+        "answer": "Implemented brownfield adapters, 21 versioned migrations, synthetic PHI-free fixtures (4/4 structural checks) and an honestly labelled draft CapabilityStatement.",
         "claim_limit": "Not US Core STU 6.1 / SMART / ABDM / DICOMweb certification; no external terminology server or validator reports.",
     },
     {

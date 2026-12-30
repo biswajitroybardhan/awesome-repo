@@ -55,10 +55,12 @@ def main() -> int:
     ev = _load(d, "evidence-sources.json")
     check(ev.get("unresolved") == [], f"Unresolved evidence sources: {ev.get('unresolved')}")
     check(ev.get("checked", 0) >= 44 and ev.get("phi_free") is True, "Evidence-source report incomplete")
+    check(ev.get("n03_criteria") == 13, "Evidence-source report must check all 13 N-03 ACR draft criteria")
+    check(ev.get("extra_surfaces", 0) >= 48, "Evidence-source report must check G-24/G-25/N-07 and committee surfaces")
 
     for name in ("poc-report.json", "conformance-report.json", "manifest.json", "rfp-matrix.json",
                  "rfp-matrix.csv", "jurisdictions-all.json", "jurisdictions-sg.csv", "evidence-sources.json",
-                 "acr-draft.json", "counsel-review-summary.json"):
+                 "acr-draft.json", "counsel-review-summary.json", "committee-evidence.json", "committee-evidence.csv"):
         text = (d / name).read_text(encoding="utf-8")
         for forbidden in FORBIDDEN:
             check(forbidden not in text, f"Potential PHI '{forbidden}' in {name}")
@@ -73,11 +75,23 @@ def main() -> int:
     counsel = _load(d, "counsel-review-summary.json")
     check(counsel.get("reviewed_scopes") == 0, "Default counsel-review state must be not reviewed")
 
+    committee = _load(d, "committee-evidence.json")
+    csum = committee.get("summary", {})
+    check(csum.get("phi_free") is True and committee.get("evidence", {}).get("phi_free") is True,
+          "Committee evidence report not marked PHI-free")
+    check(csum.get("constitution_status") == "not_constituted" and csum.get("committees") == 0,
+          "Default committee state must be not_constituted (no seeded committees)")
+    check(csum.get("hospital_constituted_committee_verified") is False
+          and csum.get("independent_committee_accreditation") is False
+          and csum.get("regulatory_clearance") is False
+          and csum.get("clinical_actions_executed") == 0,
+          "Committee summary must never claim hospital constitution, accreditation, clearance or clinical execution")
+
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(json.dumps({"ok": True, "checked_reports": 10, "phi_free": True}, indent=2))
+    print(json.dumps({"ok": True, "checked_reports": 12, "phi_free": True}, indent=2))
     return 0
 
 

@@ -1352,6 +1352,210 @@ def _m_0020_federated_benchmark(conn: sqlite3.Connection) -> None:
     )
 
 
+def _m_0021_governance_committee(conn: sqlite3.Connection) -> None:
+    """G-01/G-02/G-03/G-05: human-run governance committee records (non-clinical)."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS governance_committees (
+            committee_uid TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            purpose TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS governance_charters (
+            charter_uid TEXT PRIMARY KEY,
+            committee_uid TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            charter_text TEXT NOT NULL,
+            quorum_members INTEGER NOT NULL DEFAULT 3,
+            independent_member_required INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'draft',
+            ratified_by TEXT NOT NULL DEFAULT '',
+            ratified_at TEXT NOT NULL DEFAULT '',
+            ratification_basis TEXT NOT NULL DEFAULT '',
+            attestation INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(committee_uid, version)
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_charter_committee
+            ON governance_charters(committee_uid, version DESC);
+        CREATE TABLE IF NOT EXISTS governance_members (
+            member_uid TEXT PRIMARY KEY,
+            committee_uid TEXT NOT NULL,
+            username TEXT NOT NULL,
+            member_role TEXT NOT NULL DEFAULT 'member',
+            qualification TEXT NOT NULL DEFAULT '',
+            is_independent INTEGER NOT NULL DEFAULT 0,
+            independence_attested INTEGER NOT NULL DEFAULT 0,
+            term_start TEXT NOT NULL DEFAULT '',
+            term_end TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            appointed_by TEXT NOT NULL,
+            attestation INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_member_committee
+            ON governance_members(committee_uid, status, username);
+        CREATE TABLE IF NOT EXISTS governance_meetings (
+            meeting_uid TEXT PRIMARY KEY,
+            committee_uid TEXT NOT NULL,
+            title TEXT NOT NULL,
+            scheduled_at TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'scheduled',
+            opened_by TEXT NOT NULL DEFAULT '',
+            opened_at TEXT NOT NULL DEFAULT '',
+            closed_by TEXT NOT NULL DEFAULT '',
+            closed_at TEXT NOT NULL DEFAULT '',
+            minutes_text TEXT NOT NULL DEFAULT '',
+            minutes_status TEXT NOT NULL DEFAULT 'not_recorded',
+            minutes_approved_by TEXT NOT NULL DEFAULT '',
+            minutes_approved_at TEXT NOT NULL DEFAULT '',
+            minutes_attestation INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_meeting_committee
+            ON governance_meetings(committee_uid, status);
+        CREATE TABLE IF NOT EXISTS governance_agenda_items (
+            agenda_item_uid TEXT PRIMARY KEY,
+            committee_uid TEXT NOT NULL,
+            meeting_uid TEXT NOT NULL,
+            item_number INTEGER NOT NULL DEFAULT 1,
+            title TEXT NOT NULL,
+            topic_kind TEXT NOT NULL DEFAULT 'other',
+            proposal_uid TEXT NOT NULL DEFAULT '',
+            intended_use_revision_uid TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_agenda_meeting
+            ON governance_agenda_items(meeting_uid, item_number);
+        CREATE TABLE IF NOT EXISTS governance_positions (
+            position_uid TEXT PRIMARY KEY,
+            agenda_item_uid TEXT NOT NULL,
+            username TEXT NOT NULL,
+            position TEXT NOT NULL,
+            statement TEXT NOT NULL,
+            recorded_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_position_item
+            ON governance_positions(agenda_item_uid, username, recorded_at DESC);
+        CREATE TABLE IF NOT EXISTS governance_agenda_coi_links (
+            link_uid TEXT PRIMARY KEY,
+            agenda_item_uid TEXT NOT NULL,
+            subject_username TEXT NOT NULL,
+            link_kind TEXT NOT NULL,
+            disclosure_id TEXT NOT NULL DEFAULT '',
+            engagement_id TEXT NOT NULL DEFAULT '',
+            recusal_status TEXT NOT NULL DEFAULT 'under_review',
+            decided_by TEXT NOT NULL DEFAULT '',
+            decided_at TEXT NOT NULL DEFAULT '',
+            rationale TEXT NOT NULL DEFAULT '',
+            attestation INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_coi_item
+            ON governance_agenda_coi_links(agenda_item_uid, recusal_status);
+        CREATE TABLE IF NOT EXISTS governance_decisions (
+            decision_uid TEXT PRIMARY KEY,
+            agenda_item_uid TEXT NOT NULL,
+            committee_uid TEXT NOT NULL,
+            charter_uid TEXT NOT NULL,
+            charter_version INTEGER NOT NULL,
+            decision TEXT NOT NULL,
+            rationale TEXT NOT NULL,
+            basis TEXT NOT NULL,
+            views_summary TEXT NOT NULL,
+            minority_views TEXT NOT NULL DEFAULT '',
+            decided_by TEXT NOT NULL,
+            recorded_by TEXT NOT NULL,
+            decided_at TEXT NOT NULL,
+            quorum_present INTEGER NOT NULL,
+            positions_considered INTEGER NOT NULL,
+            support_count INTEGER NOT NULL DEFAULT 0,
+            oppose_count INTEGER NOT NULL DEFAULT 0,
+            abstain_count INTEGER NOT NULL DEFAULT 0,
+            refusal_count INTEGER NOT NULL DEFAULT 0,
+            coi_review_confirmed INTEGER NOT NULL DEFAULT 0,
+            coi_review_note TEXT NOT NULL DEFAULT '',
+            reconsideration_of TEXT NOT NULL DEFAULT '',
+            reconsideration_request_uid TEXT NOT NULL DEFAULT '',
+            superseded_by TEXT NOT NULL DEFAULT '',
+            clinical_action_executed INTEGER NOT NULL DEFAULT 0,
+            attestation INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_decision_item
+            ON governance_decisions(agenda_item_uid, created_at DESC);
+        CREATE TABLE IF NOT EXISTS governance_independent_reviews (
+            review_uid TEXT PRIMARY KEY,
+            decision_uid TEXT NOT NULL,
+            committee_uid TEXT NOT NULL,
+            reviewer_username TEXT NOT NULL,
+            reviewer_account_role TEXT NOT NULL DEFAULT '',
+            member_role TEXT NOT NULL DEFAULT 'member',
+            reviewer_qualification TEXT NOT NULL,
+            review_date TEXT NOT NULL,
+            cited_basis TEXT NOT NULL,
+            review_rationale TEXT NOT NULL,
+            review_outcome TEXT NOT NULL,
+            override_rationale TEXT NOT NULL DEFAULT '',
+            reviewer_conflict_review_required INTEGER NOT NULL DEFAULT 0,
+            conflict_summary_json TEXT NOT NULL DEFAULT '{}',
+            conflict_context_sha256 TEXT NOT NULL DEFAULT '',
+            attestation INTEGER NOT NULL DEFAULT 0,
+            recorded_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_review_decision
+            ON governance_independent_reviews(decision_uid, recorded_at DESC);
+        CREATE TABLE IF NOT EXISTS governance_reconsideration_requests (
+            request_uid TEXT PRIMARY KEY,
+            decision_uid TEXT NOT NULL,
+            agenda_item_uid TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            new_evidence_basis TEXT NOT NULL,
+            requested_by TEXT NOT NULL,
+            requested_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            reviewed_by TEXT NOT NULL DEFAULT '',
+            reviewed_at TEXT NOT NULL DEFAULT '',
+            review_decision TEXT NOT NULL DEFAULT '',
+            review_rationale TEXT NOT NULL DEFAULT '',
+            consumed_by_decision_uid TEXT NOT NULL DEFAULT '',
+            attestation INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_gov_recon_decision
+            ON governance_reconsideration_requests(decision_uid, status);
+        CREATE TABLE IF NOT EXISTS intended_use_revisions (
+            revision_uid TEXT PRIMARY KEY,
+            function_id TEXT NOT NULL,
+            version_label TEXT NOT NULL,
+            name TEXT NOT NULL,
+            intended_use TEXT NOT NULL,
+            not_intended_for TEXT NOT NULL,
+            human_oversight TEXT NOT NULL,
+            supersedes_version TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'draft',
+            ratified_decision_uid TEXT NOT NULL DEFAULT '',
+            ratified_by TEXT NOT NULL DEFAULT '',
+            ratified_at TEXT NOT NULL DEFAULT '',
+            attestation INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_iu_revision_function
+            ON intended_use_revisions(function_id, status);
+        """
+    )
+
+
 MIGRATIONS: list[tuple[str, str, object]] = [
     ("0001_initial_schema", "Baseline SQLite WAL tables and indexes", _m_0001_initial_schema),
     ("0002_med_orders_drug_ref", "Link medication orders to reference catalog", _m_0002_med_orders_drug_ref),
@@ -1373,6 +1577,7 @@ MIGRATIONS: list[tuple[str, str, object]] = [
     ("0018_contribution_attribution", "G-24 named human contribution-to-asset attribution", _m_0018_contribution_attribution),
     ("0019_incentive_approval_workflow", "G-25 human approval and segregated disbursement bookkeeping", _m_0019_incentive_approval_workflow),
     ("0020_federated_benchmark", "N-07 local-only PHI-free aggregate benchmark submissions", _m_0020_federated_benchmark),
+    ("0021_governance_committee", "G-01/G-02/G-03/G-05 human governance committee records (non-clinical)", _m_0021_governance_committee),
 ]
 
 

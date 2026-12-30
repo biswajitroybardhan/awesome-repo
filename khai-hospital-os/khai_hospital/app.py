@@ -100,6 +100,35 @@ from .counsel_review import (
     record_counsel_review,
 )
 from .accessibility import acr_draft_csv, build_acr_draft
+from .committee import (
+    GovernanceError,
+    add_member,
+    agenda_conflict_context,
+    committee_summary,
+    create_agenda_item,
+    create_charter,
+    create_committee,
+    create_intended_use_revision,
+    create_meeting,
+    decision_evidence_csv,
+    end_member,
+    get_agenda_item_detail,
+    get_committee_detail,
+    get_decision_evidence,
+    get_intended_use_revisions_view,
+    link_coi_to_agenda,
+    list_committees,
+    list_decision_evidence,
+    ratify_charter,
+    record_decision,
+    record_independent_review,
+    record_position,
+    record_recusal_decision,
+    request_reconsideration,
+    review_reconsideration,
+    save_minutes,
+    transition_meeting,
+)
 from .attribution import (
     AttributionError,
     attribution_summary,
@@ -4225,6 +4254,206 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
                 "decided_at": row["decided_at"],
                 "conflict_context": compute_decision_conflict_context(g.db, reviewer),
             }
+        )
+
+    # -- G-01/G-02/G-03/G-05: human-run governance committee records (non-clinical) --
+
+    def _gov_read(fn, *args, **kwargs):
+        try:
+            return jsonify(fn(g.db, *args, **kwargs))
+        except GovernanceError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+
+    def _gov_write(fn, *args, success_status=200, **kwargs):
+        try:
+            result = fn(
+                g.db, *args, actor=g.user["username"], role=g.user["role"],
+                region_code=active_region_code(g.db), **kwargs,
+            )
+        except GovernanceError as exc:
+            g.db.rollback()
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        g.db.commit()
+        return jsonify(result), success_status
+
+    @app.get("/api/governance/committee/summary")
+    @require_roles()
+    def gov_committee_summary():
+        return _gov_read(committee_summary)
+
+    @app.get("/api/governance/committee")
+    @require_roles()
+    def gov_committee_list():
+        return _gov_read(list_committees)
+
+    @app.post("/api/governance/committee")
+    @require_roles("admin", "coordinator")
+    def gov_committee_create():
+        return _gov_write(create_committee, payload=request.get_json(silent=True) or {}, success_status=201)
+
+    @app.get("/api/governance/committee/evidence-export")
+    @app.get("/api/governance/committee/evidence-export.csv")
+    @require_roles()
+    def gov_committee_evidence_export():
+        committee_uid = (request.args.get("committee_uid") or "").strip()
+        try:
+            limit = int(request.args.get("limit", "100"))
+        except ValueError:
+            limit = 100
+        evidence = list_decision_evidence(g.db, committee_uid=committee_uid, limit=limit)
+        as_csv = request.path.endswith(".csv") or (request.args.get("format") or "").lower() == "csv"
+        if as_csv:
+            return Response(
+                decision_evidence_csv(evidence),
+                mimetype="text/csv",
+                headers={"Content-Disposition": "attachment; filename=khai-governance-decision-evidence.csv"},
+            )
+        return jsonify(evidence)
+
+    @app.get("/api/governance/committees/<committee_uid>")
+    @require_roles()
+    def gov_committee_detail(committee_uid: str):
+        return _gov_read(get_committee_detail, committee_uid)
+
+    @app.post("/api/governance/committees/<committee_uid>/charters")
+    @require_roles("admin", "coordinator")
+    def gov_charter_create(committee_uid: str):
+        return _gov_write(
+            create_charter, committee_uid=committee_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.post("/api/governance/committee/charters/<charter_uid>/ratify")
+    @require_roles("admin")
+    def gov_charter_ratify(charter_uid: str):
+        return _gov_write(ratify_charter, charter_uid=charter_uid, payload=request.get_json(silent=True) or {})
+
+    @app.post("/api/governance/committees/<committee_uid>/members")
+    @require_roles("admin", "coordinator")
+    def gov_member_add(committee_uid: str):
+        return _gov_write(
+            add_member, committee_uid=committee_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.post("/api/governance/committee/members/<member_uid>/end")
+    @require_roles("admin", "coordinator")
+    def gov_member_end(member_uid: str):
+        return _gov_write(end_member, member_uid=member_uid, payload=request.get_json(silent=True) or {})
+
+    @app.post("/api/governance/committees/<committee_uid>/meetings")
+    @require_roles("admin", "coordinator")
+    def gov_meeting_create(committee_uid: str):
+        return _gov_write(
+            create_meeting, committee_uid=committee_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.post("/api/governance/committee/meetings/<meeting_uid>/open")
+    @require_roles("admin", "coordinator")
+    def gov_meeting_open(meeting_uid: str):
+        return _gov_write(
+            transition_meeting, meeting_uid=meeting_uid, action_kind="open", payload=request.get_json(silent=True) or {}
+        )
+
+    @app.post("/api/governance/committee/meetings/<meeting_uid>/close")
+    @require_roles("admin", "coordinator")
+    def gov_meeting_close(meeting_uid: str):
+        return _gov_write(
+            transition_meeting, meeting_uid=meeting_uid, action_kind="close", payload=request.get_json(silent=True) or {}
+        )
+
+    @app.post("/api/governance/committee/meetings/<meeting_uid>/minutes")
+    @require_roles("admin", "coordinator")
+    def gov_minutes_save(meeting_uid: str):
+        return _gov_write(save_minutes, meeting_uid=meeting_uid, payload=request.get_json(silent=True) or {})
+
+    @app.post("/api/governance/committees/<committee_uid>/agenda-items")
+    @require_roles("admin", "coordinator")
+    def gov_agenda_item_create(committee_uid: str):
+        return _gov_write(
+            create_agenda_item, committee_uid=committee_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.get("/api/governance/committee/agenda-items/<agenda_item_uid>")
+    @require_roles()
+    def gov_agenda_item_detail(agenda_item_uid: str):
+        return _gov_read(get_agenda_item_detail, agenda_item_uid)
+
+    @app.post("/api/governance/committee/agenda-items/<agenda_item_uid>/positions")
+    @require_roles()
+    def gov_position_record(agenda_item_uid: str):
+        return _gov_write(
+            record_position, agenda_item_uid=agenda_item_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.post("/api/governance/committee/agenda-items/<agenda_item_uid>/coi-links")
+    @require_roles("admin", "coordinator")
+    def gov_coi_link_create(agenda_item_uid: str):
+        return _gov_write(
+            link_coi_to_agenda, agenda_item_uid=agenda_item_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.get("/api/governance/committee/agenda-items/<agenda_item_uid>/conflicts")
+    @require_roles("admin", "coordinator")
+    def gov_agenda_conflicts(agenda_item_uid: str):
+        return _gov_read(agenda_conflict_context, agenda_item_uid)
+
+    @app.post("/api/governance/committee/coi-links/<link_uid>/recusal")
+    @require_roles()
+    def gov_recusal_record(link_uid: str):
+        return _gov_write(record_recusal_decision, link_uid=link_uid, payload=request.get_json(silent=True) or {})
+
+    @app.post("/api/governance/committee/agenda-items/<agenda_item_uid>/decisions")
+    @require_roles("admin", "coordinator")
+    def gov_decision_record(agenda_item_uid: str):
+        return _gov_write(
+            record_decision, agenda_item_uid=agenda_item_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.post("/api/governance/committee/decisions/<decision_uid>/independent-review")
+    @require_roles()
+    def gov_independent_review_record(decision_uid: str):
+        return _gov_write(
+            record_independent_review, decision_uid=decision_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.get("/api/governance/committee/decisions/<decision_uid>/evidence")
+    @app.get("/api/governance/committee/decisions/<decision_uid>/evidence.csv")
+    @require_roles()
+    def gov_decision_evidence(decision_uid: str):
+        try:
+            ev = get_decision_evidence(g.db, decision_uid)
+        except GovernanceError as exc:
+            return jsonify({"error": exc.code, "message": str(exc)}), exc.status
+        if request.path.endswith(".csv") or (request.args.get("format") or "").lower() == "csv":
+            wrapped = {"decisions": [ev]}
+            return Response(
+                decision_evidence_csv(wrapped),
+                mimetype="text/csv",
+                headers={"Content-Disposition": "attachment; filename=khai-decision-evidence.csv"},
+            )
+        return jsonify(ev)
+
+    @app.post("/api/governance/committee/decisions/<decision_uid>/reconsideration-requests")
+    @require_roles()
+    def gov_reconsideration_request(decision_uid: str):
+        return _gov_write(
+            request_reconsideration, decision_uid=decision_uid, payload=request.get_json(silent=True) or {}, success_status=201
+        )
+
+    @app.post("/api/governance/committee/reconsideration-requests/<request_uid>/review")
+    @require_roles("admin", "coordinator")
+    def gov_reconsideration_review(request_uid: str):
+        return _gov_write(review_reconsideration, request_uid=request_uid, payload=request.get_json(silent=True) or {})
+
+    @app.get("/api/governance/intended-use/revisions")
+    @require_roles()
+    def gov_iu_revisions_list():
+        return _gov_read(get_intended_use_revisions_view)
+
+    @app.post("/api/governance/intended-use/revisions")
+    @require_roles("admin", "coordinator")
+    def gov_iu_revision_create():
+        return _gov_write(
+            create_intended_use_revision, payload=request.get_json(silent=True) or {}, success_status=201
         )
 
     # ── N-05 Shadow mode / observe-only sandbox ───────────────────────────────

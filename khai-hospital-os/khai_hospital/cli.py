@@ -36,6 +36,11 @@ from .supply_chain import build_sbom
 from .sustainability import run_retention
 
 
+def _write_text_lf(path: Path, content: str) -> None:
+    """Write UTF-8 text with LF-only line endings on every platform (incl. Windows CSV exports)."""
+    path.write_bytes(content.encode("utf-8"))
+
+
 def cmd_create_admin(args: argparse.Namespace) -> int:
     cfg = load_config()
     if len(args.password) < 12:
@@ -332,7 +337,7 @@ def cmd_sbom(args: argparse.Namespace) -> int:
         ),
     )
     body = json.dumps(payload, indent=2, sort_keys=False) + "\n"
-    out.write_text(body, encoding="utf-8")
+    _write_text_lf(out, body)
     props = {p.get("name"): p.get("value") for p in (payload.get("metadata", {}).get("properties") or []) if isinstance(p, dict)}
     incomplete = str(props.get("khai:sbom_incomplete", "false")).lower() == "true"
     warnings = []
@@ -526,7 +531,7 @@ def main() -> int:
         text = json.dumps(report, indent=2)
         if args.report:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.report).write_text(text + "\n", encoding="utf-8")
+            _write_text_lf(Path(args.report), text + "\n")
         print(text)
         return 0
 
@@ -559,7 +564,7 @@ def main() -> int:
         if args.output:
             out = Path(args.output)
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text + "\n", encoding="utf-8")
+            _write_text_lf(out, text + "\n")
             print(f"Wrote PHI-free air-gap manifest ({manifest['file_count']} files) to {out}")
         else:
             print(text)
@@ -610,7 +615,7 @@ def main() -> int:
         if args.output:
             out = Path(args.output)
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text + ("\n" if args.format == "json" else ""), encoding="utf-8")
+            _write_text_lf(out, text + ("\n" if args.format == "json" else ""))
             print(f"Wrote PHI-free {args.format} RFP/RFI evidence matrix to {out}")
         else:
             print(text, end="" if args.format == "csv" else "\n")
@@ -643,7 +648,7 @@ def main() -> int:
         if args.output:
             out = Path(args.output)
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text + ("\n" if args.format == "json" else ""), encoding="utf-8")
+            _write_text_lf(out, text + ("\n" if args.format == "json" else ""))
             print(f"Wrote PHI-free draft {suffix} jurisdiction pack ({args.format}) to {out}")
         else:
             print(text, end="" if args.format == "csv" else "\n")
@@ -676,7 +681,7 @@ def main() -> int:
         if args.output:
             out = Path(args.output)
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text + "\n", encoding="utf-8")
+            _write_text_lf(out, text + "\n")
             print(f"Wrote PHI-free evidence-source validation report to {out}")
         else:
             print(text)
@@ -700,7 +705,7 @@ def main() -> int:
         if args.output:
             out = Path(args.output)
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text + ("\n" if args.format == "json" else ""), encoding="utf-8")
+            _write_text_lf(out, text + ("\n" if args.format == "json" else ""))
             print(f"Wrote PHI-free draft ACR/VPAT worksheet ({args.format}) to {out}")
         else:
             print(text, end="" if args.format == "csv" else "\n")
@@ -725,7 +730,7 @@ def main() -> int:
         if args.output:
             out = Path(args.output)
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text + "\n", encoding="utf-8")
+            _write_text_lf(out, text + "\n")
             print(f"Wrote PHI-free counsel review summary to {out}")
         else:
             print(text)
@@ -734,6 +739,39 @@ def main() -> int:
     p_cr = sub.add_parser("counsel-review-summary", help="Show PHI-free counsel/DPO review status for procurement/jurisdiction drafts")
     p_cr.add_argument("--output", default=None)
     p_cr.set_defaults(func=cmd_counsel_review_summary)
+
+    def cmd_committee_evidence(args: argparse.Namespace) -> int:
+        from .committee import committee_summary, decision_evidence_csv, list_decision_evidence
+
+        cfg = load_config()
+        conn = connect(cfg["DB_PATH"])
+        init_db(conn)
+        try:
+            summary = committee_summary(conn)
+            evidence = list_decision_evidence(conn, committee_uid=args.committee_uid or "", limit=args.limit)
+        finally:
+            conn.close()
+        if args.format == "csv":
+            text = decision_evidence_csv(evidence)
+            suffix = ""
+        else:
+            text = json.dumps({"summary": summary, "evidence": evidence}, indent=2)
+            suffix = "\n"
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            _write_text_lf(out, text + suffix)
+            print(f"Wrote PHI-free committee evidence export ({args.format}) to {out}")
+        else:
+            print(text, end=suffix)
+        return 0
+
+    p_ce = sub.add_parser("committee-evidence", help="Export PHI-free governance committee summary and decision review evidence (non-clinical)")
+    p_ce.add_argument("--committee-uid", default="")
+    p_ce.add_argument("--limit", type=int, default=100)
+    p_ce.add_argument("--format", choices=("json", "csv"), default="json")
+    p_ce.add_argument("--output", default=None)
+    p_ce.set_defaults(func=cmd_committee_evidence)
 
     args = parser.parse_args()
     return args.func(args)

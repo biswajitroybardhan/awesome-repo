@@ -4741,7 +4741,7 @@ class OnboardingAndTrainingTests(unittest.TestCase):
         manifest = build_installer_manifest(root)
         self.assertEqual(manifest["kind"], "khai_airgap_manifest_v1")
         self.assertGreater(manifest["file_count"], 30)
-        self.assertEqual(len(manifest["schema_versions"]), 20)
+        self.assertEqual(len(manifest["schema_versions"]), 21)
         self.assertIn("khai_hospital/app.py", {f["path"] for f in manifest["files"]})
         self.assertEqual(manifest["external_browser_fetches"], 0)
         self.assertIn("placeholders only", manifest["config_template"])
@@ -5026,7 +5026,7 @@ class ProcurementAndJurisdictionTests(unittest.TestCase):
         fp = matrix["fingerprint"]
         self.assertEqual(len(fp["build_sha256"]), 64)
         self.assertEqual(len(fp["config_sha256"]), 64)
-        self.assertEqual(fp["schema_applied_count"], 20)
+        self.assertEqual(fp["schema_applied_count"], 21)
         self.assertGreater(fp["source_file_count"], 45)
         self.assertTrue(fp["phi_free"])
         self.assertIn("Not a signed release attestation", fp["note"])
@@ -5909,7 +5909,8 @@ class GuardAndEvidenceSourceCoverageTests(unittest.TestCase):
             self.assertEqual(resolve.status_code, 200, resolve.get_data(as_text=True))
 
     def test_all_g21_g26_inspectable_sources_resolve_and_validator_fails_closed(self):
-        from khai_hospital.evidence_sources import validate_all_sources, validate_sources
+        from khai_hospital.accessibility import DRAFT_CRITERIA
+        from khai_hospital.evidence_sources import EXTRA_SURFACES, validate_all_sources, validate_sources
 
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app({
@@ -5924,6 +5925,10 @@ class GuardAndEvidenceSourceCoverageTests(unittest.TestCase):
             self.assertGreaterEqual(result["checked"], 44)
             self.assertEqual(result["g21_rows"], 13)
             self.assertEqual(result["g26_topics"], 12)
+            self.assertEqual(result["n03_criteria"], 13)
+            self.assertEqual(result["n03_criteria"], len(DRAFT_CRITERIA))
+            self.assertEqual(result["extra_surfaces"], len(EXTRA_SURFACES))
+            self.assertGreaterEqual(result["extra_surfaces"], 48)
             self.assertGreater(result["cli_command_count"], 20)
             self.assertTrue(result["phi_free"])
             self.assertTrue(result["kinds"].get("flask_route", 0) > 0)
@@ -5931,11 +5936,1319 @@ class GuardAndEvidenceSourceCoverageTests(unittest.TestCase):
             self.assertTrue(result["kinds"].get("cli_command", 0) > 0)
             self.assertNotIn("SGP01", json.dumps(result, ensure_ascii=False))
 
+            # Every N-03 criterion cites non-empty, individually resolving inspectable sources.
+            for crit in DRAFT_CRITERIA:
+                self.assertTrue(crit.get("inspectable_sources"), f"{crit.get('criterion_id')} has no sources")
+                sub = validate_sources(crit["inspectable_sources"], app=app)
+                self.assertEqual(sub["unresolved"], [], f"{crit.get('criterion_id')}: {sub['unresolved']}")
+
+            # Every EXTRA_SURFACES entry resolves individually, and every Flask entry is an exact rule string.
+            exact_rules = {str(r.rule) for r in app.url_map.iter_rules()}
+            for surface in EXTRA_SURFACES:
+                sub = validate_sources([surface], app=app)
+                self.assertEqual(sub["unresolved"], [], f"Extra surface did not resolve: {surface}")
+                self.assertEqual(sub["checked"], 1)
+                if surface.startswith("/"):
+                    self.assertIn(surface, exact_rules, f"Not an exact Flask rule: {surface}")
+
+            # Sub-action routes for G-25 and committee G-05/decision export are present in EXTRA_SURFACES.
+            self.assertIn("/api/admin/governance/incentives/requests/<request_uid>/review", EXTRA_SURFACES)
+            self.assertIn("/api/admin/governance/incentives/requests/<request_uid>/disbursement", EXTRA_SURFACES)
+            self.assertIn("/api/governance/committee/agenda-items/<agenda_item_uid>/coi-links", EXTRA_SURFACES)
+            self.assertIn("/api/governance/committee/decisions/<decision_uid>/independent-review", EXTRA_SURFACES)
+            self.assertIn("python -m khai_hospital.cli committee-evidence", EXTRA_SURFACES)
+            self.assertIn("docs/GOVERNANCE_COMMITTEE_MVP.md", EXTRA_SURFACES)
+
             negative = validate_sources(
-                ["docs/NOT_A_REAL_SOURCE.md", "GET /api/does-not-exist", "python -m khai_hospital.cli no-such-command", ""],
+                [
+                    "docs/NOT_A_REAL_SOURCE.md",
+                    "GET /api/does-not-exist",
+                    "python -m khai_hospital.cli no-such-command",
+                    "",
+                    "/api/admin/governance/incentives/requests/<request_uid>/not-a-real-action",
+                    "/api/admin/benchmark/not-a-real-subaction",
+                    "/api/governance/committee/agenda-items/<agenda_item_uid>/execute-clinical-action",
+                    "/api/governance/intended-use/revisions/delete-all",
+                    "python -m khai_hospital.cli acr-draft|no-such-command",
+                    "docs/GOVERNANCE_COMMITTEE_MVP_DOES_NOT_EXIST.md",
+                ],
                 app=app,
             )
-            self.assertEqual(len(negative["unresolved"]), 4)
+            self.assertEqual(len(negative["unresolved"]), 10)
+            self.assertEqual(negative["phi_free"], True)
+
+
+class GovernanceCommitteeTests(unittest.TestCase):
+    """G-01/G-02/G-03/G-05 human governance committee MVP (non-clinical records only)."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "committee.db")
+        self.app = create_app(
+            {
+                "DATA_DIR": self.tmpdir.name,
+                "DB_PATH": self.db_path,
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": "test-jwt-secret-for-unit-tests-only-32bytes",
+                "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": True,
+            }
+        )
+        self.client = self.app.test_client()
+        self._insert_user("indep.rao", "clinician", "Member Rao")
+        self._insert_user("indep.mgr", "coordinator", "Member Manager")
+        self.h = {
+            name: self._auth(self._login(name))
+            for name in ("admin", "coord.lin", "dr.chen", "pharm.tan", "rad.kumar", "indep.rao", "indep.mgr")
+        }
+
+    def tearDown(self):
+        import gc
+        gc.collect()
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str) -> str:
+        res = self.client.post(
+            "/api/auth/login",
+            json={"username": username, "password": DEFAULT_STAFF_PASSWORD},
+        )
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()["token"]
+
+    def _auth(self, token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def _insert_user(self, username: str, role: str, display_name: str) -> None:
+        conn = connect(self.db_path)
+        conn.execute(
+            """INSERT INTO users (username, display_name, role, department, password_hash, active, created_at, token_version)
+               VALUES (?, ?, ?, 'Clinical Governance', ?, 1, ?, 1)""",
+            (username, display_name, role, hash_password(DEFAULT_STAFF_PASSWORD), now_iso()),
+        )
+        conn.commit()
+        conn.close()
+
+    def _insert_disclosure(self, disclosure_id: str, username: str, relationship_type: str = "speaker_fee") -> None:
+        conn = connect(self.db_path)
+        conn.execute(
+            """INSERT INTO conflict_disclosures
+               (disclosure_id, username, role, company_name, relationship_type, description, amount_range, status, disclosed_at, expires_at, created_at)
+               VALUES (?, ?, 'clinician', 'VendorCo', ?, 'Test COI disclosure', '100-500', 'active', ?, '', ?)""",
+            (disclosure_id, username, relationship_type, now_iso(), now_iso()),
+        )
+        conn.commit()
+        conn.close()
+
+    def _insert_engagement(self, engagement_id: str, clinician_username: str) -> None:
+        conn = connect(self.db_path)
+        conn.execute(
+            """INSERT INTO mr_engagements
+               (engagement_id, mr_profile_id, company_name, clinician_username, requested_by, purpose, subject, details,
+                status, scheduled_at, outcome_notes, created_at, updated_at)
+               VALUES (?, 'mrp-test', 'VendorCo', ?, 'mr_user', 'education', 'General drug briefing', '',
+                       'completed', ?, '', ?, ?)""",
+            (engagement_id, clinician_username, now_iso(), now_iso(), now_iso()),
+        )
+        conn.commit()
+        conn.close()
+
+    def _insert_proposal(self, proposal_uid: str, code: str = "SGP01") -> None:
+        conn = connect(self.db_path)
+        conn.execute(
+            """INSERT INTO agent_proposals
+               (proposal_uid, code, agent_name, rule_version, category, priority, title, rationale, evidence_json,
+                confidence_note, requires_human_signoff, decision, decision_note, created_at,
+                review_rationale, review_basis, reviewer_name, reviewer_qualification, override_reason)
+               VALUES (?, ?, 'test_agent', '1.0', 'medication', 'high', 'Synthetic test proposal',
+                       'Synthetic agent rationale', ?, 'Test confidence note only', 1, 'pending', '', ?,
+                       '', '', '', '', '')""",
+            (proposal_uid, code, json.dumps({"patient_code": code, "drug": "Amoxicillin", "note": "synthetic"}), now_iso()),
+        )
+        conn.commit()
+        conn.close()
+
+    def _create_committee(self, quorum: int = 3) -> str:
+        r = self.client.post(
+            "/api/governance/committee",
+            headers=self.h["coord.lin"],
+            json={"name": "Clinical AI Governance Committee", "purpose": "Human oversight of decision-support boundaries"},
+        )
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        cuid = r.get_json()["committee_uid"]
+        ch = self.client.post(
+            f"/api/governance/committees/{cuid}/charters",
+            headers=self.h["coord.lin"],
+            json={
+                "charter_text": "Charter requiring structured human deliberation, independent review and recorded viewpoints before any governance conclusion.",
+                "quorum_members": quorum,
+                "independent_member_required": True,
+            },
+        )
+        self.assertEqual(ch.status_code, 201, ch.get_data(as_text=True))
+        ch_uid = ch.get_json()["charter_uid"]
+        rat = self.client.post(
+            f"/api/governance/committee/charters/{ch_uid}/ratify",
+            headers=self.h["admin"],
+            json={"attestation": True, "ratification_basis": "Hospital board resolution GOV-2026-01"},
+        )
+        self.assertEqual(rat.status_code, 200, rat.get_data(as_text=True))
+        return cuid
+
+    def _appoint(self, cuid: str, username: str, member_role: str = "member", *, independent: bool = False, by: str = "admin"):
+        payload = {
+            "username": username,
+            "member_role": member_role,
+            "qualification": "MBBS, clinical governance training",
+            "attestation": True,
+        }
+        if independent:
+            payload["is_independent"] = True
+            payload["independence_attestation"] = True
+        r = self.client.post(f"/api/governance/committees/{cuid}/members", headers=self.h[by], json=payload)
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()
+
+    def _open_meeting_with_item(self, cuid: str, **item_extra) -> tuple[str, str]:
+        m = self.client.post(
+            f"/api/governance/committees/{cuid}/meetings",
+            headers=self.h["coord.lin"],
+            json={"title": "Monthly governance review"},
+        )
+        self.assertEqual(m.status_code, 201, m.get_data(as_text=True))
+        muid = m.get_json()["meeting_uid"]
+        o = self.client.post(f"/api/governance/committee/meetings/{muid}/open", headers=self.h["coord.lin"], json={})
+        self.assertEqual(o.status_code, 200, o.get_data(as_text=True))
+        body = {"title": "Review intended-use and oversight boundaries", "meeting_uid": muid}
+        body.update(item_extra)
+        a = self.client.post(
+            f"/api/governance/committees/{cuid}/agenda-items", headers=self.h["coord.lin"], json=body
+        )
+        self.assertEqual(a.status_code, 201, a.get_data(as_text=True))
+        return muid, a.get_json()["agenda_item_uid"]
+
+    def _position(self, auid: str, who: str, position: str = "support", statement: str = "Reviewed evidence and scope limits.") -> dict:
+        r = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/positions",
+            headers=self.h[who],
+            json={"position": position, "statement": statement},
+        )
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        return r.get_json()
+
+    def _decide(self, auid: str, decision: str = "approved", who: str = "coord.lin", **extra):
+        payload = {
+            "decision": decision,
+            "rationale": "Committee reviewed intended-use boundaries and preserved human sign-off.",
+            "basis": "Charter v1 and oversight audit evidence",
+            "views_summary": "Members reviewed scope, oversight and dissent.",
+            "coi_review_confirmed": True,
+            "coi_review_note": "All linked COI records resolved by named humans before vote.",
+            "views_heard_confirmed": True,
+            "attestation": True,
+        }
+        payload.update(extra)
+        return self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/decisions", headers=self.h[who], json=payload
+        )
+
+    def _constituted_open(self, quorum: int = 3) -> tuple[str, str, str]:
+        cuid = self._create_committee(quorum=quorum)
+        self._appoint(cuid, "coord.lin", "chair", by="admin")
+        self._appoint(cuid, "dr.chen", "member", by="admin")
+        self._appoint(cuid, "pharm.tan", "member", by="admin")
+        self._appoint(cuid, "indep.rao", "independent_reviewer", independent=True, by="admin")
+        muid, auid = self._open_meeting_with_item(cuid)
+        return cuid, muid, auid
+
+    def test_default_state_unauthenticated_and_honest_not_constituted(self):
+        self.assertEqual(self.client.get("/api/governance/committee/summary").status_code, 401)
+        self.assertEqual(self.client.get("/api/governance/committee").status_code, 401)
+        self.assertEqual(self.client.post("/api/governance/committee", json={"name": "x"}).status_code, 401)
+        self.assertEqual(self.client.get("/api/governance/intended-use/revisions").status_code, 401)
+        self.assertEqual(
+            self.client.get("/api/governance/committee/decisions/nonexistent/evidence").status_code, 401
+        )
+
+        s = self.client.get("/api/governance/committee/summary", headers=self.h["dr.chen"])
+        self.assertEqual(s.status_code, 200, s.get_data(as_text=True))
+        data = s.get_json()
+        self.assertEqual(data["constitution_status"], "not_constituted")
+        self.assertEqual(data["committees"], 0)
+        self.assertEqual(data["ratified_charters"], 0)
+        self.assertEqual(data["active_members"], 0)
+        self.assertEqual(data["decisions_total"], 0)
+        self.assertFalse(data["local_committee_workflow_present"])
+        self.assertFalse(data["hospital_constituted_committee_verified"])
+        self.assertFalse(data["independent_committee_accreditation"])
+        self.assertFalse(data["regulatory_clearance"])
+        self.assertEqual(data["clinical_actions_executed"], 0)
+        self.assertTrue(data["phi_free"])
+
+        rev = self.client.get("/api/governance/intended-use/revisions", headers=self.h["dr.chen"]).get_json()
+        self.assertEqual(rev["revisions"], [])
+        self.assertEqual(rev["local_ratified_count"], 0)
+        self.assertTrue(rev["base_status_unchanged"])
+        self.assertFalse(rev["regulatory_clearance"])
+        self.assertEqual(rev["base_register"]["status"], "draft_for_clinical_governance_review")
+        self.assertTrue(all(f["origin"] == "static_baseline_draft" for f in rev["effective_local_view"]))
+
+        base = self.client.get("/api/governance/intended-use", headers=self.h["dr.chen"]).get_json()
+        self.assertEqual(base["version"], rev["base_register"]["version"])
+        self.assertEqual(base["status"], "draft_for_clinical_governance_review")
+
+    def test_rbac_charter_attestation_no_self_appointment_and_membership_end(self):
+        for who in ("dr.chen", "pharm.tan", "rad.kumar"):
+            r = self.client.post(
+                "/api/governance/committee", headers=self.h[who], json={"name": "X", "purpose": "Y"}
+            )
+            self.assertEqual(r.status_code, 403)
+
+        c = self.client.post(
+            "/api/governance/committee", headers=self.h["coord.lin"], json={"name": "Gov C", "purpose": "Oversight"}
+        )
+        self.assertEqual(c.status_code, 201, c.get_data(as_text=True))
+        cuid = c.get_json()["committee_uid"]
+
+        ch = self.client.post(
+            f"/api/governance/committees/{cuid}/charters",
+            headers=self.h["coord.lin"],
+            json={"charter_text": "Charter text long enough to be valid for committee review.", "quorum_members": 3},
+        )
+        self.assertEqual(ch.status_code, 201)
+        ch_uid = ch.get_json()["charter_uid"]
+        self.assertEqual(ch.get_json()["status"], "draft")
+
+        rat_url = f"/api/governance/committee/charters/{ch_uid}/ratify"
+        self.assertEqual(
+            self.client.post(rat_url, headers=self.h["coord.lin"], json={"attestation": True, "ratification_basis": "x"}).status_code,
+            403,
+        )
+        no_att = self.client.post(rat_url, headers=self.h["admin"], json={"ratification_basis": "Board ref 1"})
+        self.assertEqual(no_att.status_code, 403)
+        self.assertEqual(no_att.get_json()["error"], "attestation_required")
+        no_basis = self.client.post(rat_url, headers=self.h["admin"], json={"attestation": True})
+        self.assertEqual(no_basis.status_code, 400)
+        ok = self.client.post(rat_url, headers=self.h["admin"], json={"attestation": True, "ratification_basis": "Board ref 1"})
+        self.assertEqual(ok.status_code, 200, ok.get_data(as_text=True))
+        self.assertEqual(ok.get_json()["status"], "ratified")
+        again = self.client.post(rat_url, headers=self.h["admin"], json={"attestation": True, "ratification_basis": "Again"})
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(again.get_json()["error"], "charter_not_draft")
+
+        ch2 = self.client.post(
+            f"/api/governance/committees/{cuid}/charters",
+            headers=self.h["coord.lin"],
+            json={"charter_text": "Second version of charter text with revised quorum.", "quorum_members": 4},
+        ).get_json()
+        self.assertEqual(ch2["version"], 2)
+        detail_mid = self.client.get(f"/api/governance/committees/{cuid}", headers=self.h["coord.lin"]).get_json()
+        statuses = {c["version"]: c["status"] for c in detail_mid["charters"]}
+        self.assertEqual(statuses[1], "ratified")
+        self.assertEqual(statuses[2], "draft")
+        self.client.post(
+            f"/api/governance/committee/charters/{ch2['charter_uid']}/ratify",
+            headers=self.h["admin"],
+            json={"attestation": True, "ratification_basis": "Board ref 2"},
+        )
+        detail_after = self.client.get(f"/api/governance/committees/{cuid}", headers=self.h["coord.lin"]).get_json()
+        statuses_after = {c["version"]: c["status"] for c in detail_after["charters"]}
+        self.assertEqual(statuses_after, {1: "superseded", 2: "ratified"})
+
+        self_app = self.client.post(
+            f"/api/governance/committees/{cuid}/members",
+            headers=self.h["admin"],
+            json={"username": "admin", "member_role": "chair", "qualification": "MD", "attestation": True},
+        )
+        self.assertEqual(self_app.status_code, 403)
+        self.assertEqual(self_app.get_json()["error"], "self_appointment_not_allowed")
+        self_app2 = self.client.post(
+            f"/api/governance/committees/{cuid}/members",
+            headers=self.h["coord.lin"],
+            json={"username": "coord.lin", "member_role": "chair", "qualification": "MHA", "attestation": True},
+        )
+        self.assertEqual(self_app2.status_code, 403)
+
+        self.assertEqual(
+            self.client.post(
+                f"/api/governance/committees/{cuid}/members",
+                headers=self.h["dr.chen"],
+                json={"username": "pharm.tan", "qualification": "BPharm", "attestation": True},
+            ).status_code,
+            403,
+        )
+
+        ind_missing = self.client.post(
+            f"/api/governance/committees/{cuid}/members",
+            headers=self.h["admin"],
+            json={"username": "indep.rao", "qualification": "MBBS", "is_independent": True, "attestation": True},
+        )
+        self.assertEqual(ind_missing.status_code, 403)
+        self.assertEqual(ind_missing.get_json()["error"], "attestation_required")
+        no_att_m = self.client.post(
+            f"/api/governance/committees/{cuid}/members",
+            headers=self.h["admin"],
+            json={"username": "indep.rao", "qualification": "MBBS"},
+        )
+        self.assertEqual(no_att_m.status_code, 403)
+        unknown = self.client.post(
+            f"/api/governance/committees/{cuid}/members",
+            headers=self.h["admin"],
+            json={"username": "no.such.user", "qualification": "MBBS", "attestation": True},
+        )
+        self.assertEqual(unknown.status_code, 400)
+        phi_qual = self.client.post(
+            f"/api/governance/committees/{cuid}/members",
+            headers=self.h["admin"],
+            json={"username": "indep.rao", "qualification": "MBBS SGP01", "attestation": True},
+        )
+        self.assertEqual(phi_qual.status_code, 400)
+        self.assertEqual(phi_qual.get_json()["error"], "phi_not_allowed")
+
+        m1 = self._appoint(cuid, "indep.rao", "independent_reviewer", independent=True, by="admin")
+        dup = self.client.post(
+            f"/api/governance/committees/{cuid}/members",
+            headers=self.h["admin"],
+            json={"username": "indep.rao", "qualification": "MBBS", "attestation": True},
+        )
+        self.assertEqual(dup.status_code, 409)
+
+        _, auid = self._open_meeting_with_item(cuid)
+        self.assertEqual(
+            self.client.post(
+                f"/api/governance/committee/members/{m1['member_uid']}/end",
+                headers=self.h["admin"],
+                json={"attestation": True},
+            ).status_code,
+            400,
+        )
+        ended = self.client.post(
+            f"/api/governance/committee/members/{m1['member_uid']}/end",
+            headers=self.h["admin"],
+            json={"attestation": True, "reason": "Term ended by board resolution"},
+        )
+        self.assertEqual(ended.status_code, 200)
+        self.assertEqual(ended.get_json()["status"], "ended")
+        vote = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/positions",
+            headers=self.h["indep.rao"],
+            json={"position": "support", "statement": "Should be refused."},
+        )
+        self.assertEqual(vote.status_code, 403)
+        self.assertEqual(vote.get_json()["error"], "not_committee_member")
+
+    def test_minutes_immutability_and_agenda_link_validation(self):
+        cuid = self._create_committee()
+        m = self.client.post(
+            f"/api/governance/committees/{cuid}/meetings", headers=self.h["coord.lin"], json={"title": "M1"}
+        ).get_json()
+        muid = m["meeting_uid"]
+        early = self.client.post(
+            f"/api/governance/committee/meetings/{muid}/minutes",
+            headers=self.h["coord.lin"],
+            json={"minutes_text": "Draft minutes"},
+        )
+        self.assertEqual(early.status_code, 409)
+        self.assertEqual(early.get_json()["error"], "meeting_not_started")
+        self.client.post(f"/api/governance/committee/meetings/{muid}/open", headers=self.h["coord.lin"], json={})
+        draft = self.client.post(
+            f"/api/governance/committee/meetings/{muid}/minutes",
+            headers=self.h["coord.lin"],
+            json={"minutes_text": "Members A and B discussed; dissent noted from C."},
+        )
+        self.assertEqual(draft.get_json()["minutes_status"], "draft")
+        no_att = self.client.post(
+            f"/api/governance/committee/meetings/{muid}/minutes",
+            headers=self.h["coord.lin"],
+            json={"minutes_text": "Members A and B discussed.", "approve": True},
+        )
+        self.assertEqual(no_att.status_code, 403)
+        app = self.client.post(
+            f"/api/governance/committee/meetings/{muid}/minutes",
+            headers=self.h["coord.lin"],
+            json={"minutes_text": "Approved minutes recording all viewpoints.", "approve": True, "attestation": True},
+        )
+        self.assertEqual(app.get_json()["minutes_status"], "approved")
+        edit = self.client.post(
+            f"/api/governance/committee/meetings/{muid}/minutes",
+            headers=self.h["coord.lin"],
+            json={"minutes_text": "Trying to overwrite history.", "approve": True, "attestation": True},
+        )
+        self.assertEqual(edit.status_code, 409)
+        self.assertEqual(edit.get_json()["error"], "minutes_already_approved")
+
+        self.client.post(
+            f"/api/governance/committee/meetings/{muid}/close",
+            headers=self.h["coord.lin"],
+            json={"attestation": True},
+        )
+        closed_add = self.client.post(
+            f"/api/governance/committees/{cuid}/agenda-items",
+            headers=self.h["coord.lin"],
+            json={"title": "Late item", "meeting_uid": muid},
+        )
+        self.assertEqual(closed_add.status_code, 409)
+        self.assertEqual(closed_add.get_json()["error"], "meeting_closed")
+
+        m2 = self.client.post(
+            f"/api/governance/committees/{cuid}/meetings", headers=self.h["coord.lin"], json={"title": "M2"}
+        ).get_json()
+        self.client.post(f"/api/governance/committee/meetings/{m2['meeting_uid']}/open", headers=self.h["coord.lin"], json={})
+        self.assertEqual(
+            self.client.post(
+                f"/api/governance/committees/{cuid}/agenda-items",
+                headers=self.h["coord.lin"],
+                json={"title": "X", "meeting_uid": m2["meeting_uid"], "proposal_uid": "prop-does-not-exist"},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/governance/committees/{cuid}/agenda-items",
+                headers=self.h["coord.lin"],
+                json={"title": "X", "meeting_uid": m2["meeting_uid"], "intended_use_revision_uid": "iur-does-not-exist"},
+            ).status_code,
+            404,
+        )
+        phi_sum = self.client.post(
+            f"/api/governance/committees/{cuid}/agenda-items",
+            headers=self.h["coord.lin"],
+            json={"title": "Clean title", "summary": "References AUS03", "meeting_uid": m2["meeting_uid"]},
+        )
+        self.assertEqual(phi_sum.status_code, 400)
+        self.assertEqual(phi_sum.get_json()["error"], "phi_not_allowed")
+
+        other_c = self.client.post(
+            "/api/governance/committee", headers=self.h["coord.lin"], json={"name": "Other C", "purpose": "Other"}
+        ).get_json()["committee_uid"]
+        cross = self.client.post(
+            f"/api/governance/committees/{other_c}/agenda-items",
+            headers=self.h["coord.lin"],
+            json={"title": "Cross", "meeting_uid": m2["meeting_uid"]},
+        )
+        self.assertEqual(cross.status_code, 400)
+        self.assertEqual(cross.get_json()["error"], "meeting_committee_mismatch")
+
+    def test_decision_quorum_chair_independent_and_dissent_rules(self):
+        cuid = self.client.post(
+            "/api/governance/committee", headers=self.h["coord.lin"], json={"name": "C", "purpose": "P"}
+        ).get_json()["committee_uid"]
+        ch_uid = self.client.post(
+            f"/api/governance/committees/{cuid}/charters",
+            headers=self.h["coord.lin"],
+            json={"charter_text": "Charter text for governance deliberation and review.", "quorum_members": 4, "independent_member_required": True},
+        ).get_json()["charter_uid"]
+        self._appoint(cuid, "coord.lin", "chair")
+        self._appoint(cuid, "dr.chen", "member")
+        self._appoint(cuid, "pharm.tan", "member")
+        self._appoint(cuid, "admin", "member", by="coord.lin")
+        self._appoint(cuid, "indep.rao", "independent_reviewer", independent=True)
+        muid, auid = self._open_meeting_with_item(cuid)
+
+        early_dec = self._decide(auid)
+        self.assertEqual(early_dec.status_code, 409)
+        self.assertEqual(early_dec.get_json()["error"], "charter_not_ratified")
+
+        self.client.post(
+            f"/api/governance/committee/charters/{ch_uid}/ratify",
+            headers=self.h["admin"],
+            json={"attestation": True, "ratification_basis": "Board ratification"},
+        )
+
+        self.assertEqual(self._decide(auid, who="dr.chen").status_code, 403)
+        admin_not_chair = self._decide(auid, who="admin")
+        self.assertEqual(admin_not_chair.status_code, 403)
+        self.assertEqual(admin_not_chair.get_json()["error"], "chair_role_required")
+
+        proxy = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/positions",
+            headers=self.h["dr.chen"],
+            json={"username": "pharm.tan", "position": "support", "statement": "Proxy"},
+        )
+        self.assertEqual(proxy.status_code, 400)
+        self.assertEqual(proxy.get_json()["error"], "cannot_record_for_another_member")
+        non_member = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/positions",
+            headers=self.h["rad.kumar"],
+            json={"position": "support", "statement": "Not a member"},
+        )
+        self.assertEqual(non_member.status_code, 403)
+        self.assertEqual(non_member.get_json()["error"], "not_committee_member")
+
+        self._position(auid, "coord.lin", "support")
+        self._position(auid, "dr.chen", "support")
+        self._position(auid, "admin", "support")
+        q_short = self._decide(auid)
+        self.assertEqual(q_short.status_code, 409)
+        self.assertEqual(q_short.get_json()["error"], "quorum_not_met")
+
+        self._position(auid, "indep.rao", "right_to_refuse", "I refuse to endorse this scope without local safety data.")
+        no_minority = self._decide(auid, minority_views="")
+        self.assertEqual(no_minority.status_code, 400)
+        self.assertEqual(no_minority.get_json()["error"], "dissent_summary_required")
+
+        no_views_ack = self._decide(auid, views_heard_confirmed=False, minority_views="Refusal recorded from independent member")
+        self.assertEqual(no_views_ack.status_code, 403)
+        self.assertEqual(no_views_ack.get_json()["error"], "attestation_required")
+        no_coi_ack = self._decide(auid, coi_review_confirmed=False, minority_views="Refusal recorded from independent member")
+        self.assertEqual(no_coi_ack.status_code, 403)
+        self.assertEqual(no_coi_ack.get_json()["error"], "attestation_required")
+
+        phi_rat = self._decide(auid, rationale="Decision citing IND04 directly", minority_views="Refusal noted")
+        self.assertEqual(phi_rat.status_code, 400)
+        self.assertEqual(phi_rat.get_json()["error"], "phi_not_allowed")
+
+        self.client.post(f"/api/governance/committee/meetings/{muid}/close", headers=self.h["coord.lin"], json={"attestation": True})
+        closed_dec = self._decide(auid, minority_views="Refusal recorded from independent member")
+        self.assertEqual(closed_dec.status_code, 409)
+        self.assertEqual(closed_dec.get_json()["error"], "meeting_not_open")
+        self.client.post(f"/api/governance/committee/meetings/{muid}/open", headers=self.h["coord.lin"], json={})
+
+        ok = self._decide(
+            auid, decision="deferred", rationale="Deferred pending local safety data requested by independent member.",
+            minority_views="indep.rao exercised right-to-refuse until local safety data is tabled.",
+        )
+        self.assertEqual(ok.status_code, 201, ok.get_data(as_text=True))
+        d = ok.get_json()
+        self.assertEqual(d["decision"], "deferred")
+        self.assertEqual(d["right_to_refuse_count"], 1)
+        self.assertEqual(d["support_count"], 3)
+        self.assertEqual(d["quorum_present"], 4)
+        self.assertFalse(d["clinical_action_executed"])
+        self.assertIn("never", d["notice"].lower())
+
+        dup_dec = self._decide(auid, minority_views="x")
+        self.assertEqual(dup_dec.status_code, 409)
+        self.assertEqual(dup_dec.get_json()["error"], "decision_already_recorded")
+        late_pos = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/positions",
+            headers=self.h["dr.chen"],
+            json={"position": "support", "statement": "Late vote"},
+        )
+        self.assertEqual(late_pos.status_code, 409)
+        self.assertEqual(late_pos.get_json()["error"], "item_already_decided")
+
+    def test_independent_member_presence_requirement(self):
+        cuid = self._create_committee(quorum=2)
+        self._appoint(cuid, "coord.lin", "chair")
+        self._appoint(cuid, "dr.chen", "member")
+        self._appoint(cuid, "indep.rao", "independent_reviewer", independent=True)
+        _, auid = self._open_meeting_with_item(cuid)
+        self._position(auid, "coord.lin", "support")
+        self._position(auid, "dr.chen", "support")
+        r = self._decide(auid)
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.get_json()["error"], "independent_member_absent")
+
+    def test_coi_links_recusal_gates_and_reviewer_conflict_summary(self):
+        cuid, muid, auid = self._constituted_open(quorum=3)
+        self._insert_disclosure("cd-chen-1", "dr.chen", "speaker_fee")
+        self._insert_disclosure("cd-tan-1", "pharm.tan", "advisory")
+        self._insert_engagement("eng-chen-1", "dr.chen")
+
+        nm = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/coi-links",
+            headers=self.h["coord.lin"],
+            json={"subject_username": "rad.kumar", "link_kind": "disclosure", "disclosure_id": "cd-chen-1", "attestation": True},
+        )
+        self.assertEqual(nm.status_code, 400)
+        self.assertEqual(nm.get_json()["error"], "not_committee_member")
+
+        mm = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/coi-links",
+            headers=self.h["coord.lin"],
+            json={"subject_username": "dr.chen", "link_kind": "disclosure", "disclosure_id": "cd-tan-1", "attestation": True},
+        )
+        self.assertEqual(mm.status_code, 400)
+        self.assertEqual(mm.get_json()["error"], "disclosure_subject_mismatch")
+
+        l1 = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/coi-links",
+            headers=self.h["coord.lin"],
+            json={"subject_username": "dr.chen", "link_kind": "disclosure", "disclosure_id": "cd-chen-1", "attestation": True, "rationale": "Check speaker fee relevance"},
+        )
+        self.assertEqual(l1.status_code, 201, l1.get_data(as_text=True))
+        l1_uid = l1.get_json()["link_uid"]
+        self.assertEqual(l1.get_json()["recusal_status"], "under_review")
+
+        other_rec = self.client.post(
+            f"/api/governance/committee/coi-links/{l1_uid}/recusal",
+            headers=self.h["pharm.tan"],
+            json={"recusal_status": "recused", "rationale": "Proxy recusal", "attestation": True},
+        )
+        self.assertEqual(other_rec.status_code, 403)
+
+        self.assertEqual(
+            self.client.post(
+                f"/api/governance/committee/coi-links/{l1_uid}/recusal",
+                headers=self.h["dr.chen"],
+                json={"recusal_status": "recused", "rationale": "Conflict"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/governance/committee/coi-links/{l1_uid}/recusal",
+                headers=self.h["dr.chen"],
+                json={"recusal_status": "maybe", "rationale": "Conflict", "attestation": True},
+            ).status_code,
+            400,
+        )
+
+        l2 = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/coi-links",
+            headers=self.h["coord.lin"],
+            json={"subject_username": "pharm.tan", "link_kind": "engagement", "engagement_id": "eng-chen-1", "attestation": True},
+        )
+        self.assertEqual(l2.status_code, 400)
+        self.assertEqual(l2.get_json()["error"], "engagement_subject_mismatch")
+        l2 = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/coi-links",
+            headers=self.h["coord.lin"],
+            json={"subject_username": "dr.chen", "link_kind": "engagement", "engagement_id": "eng-chen-1", "attestation": True},
+        )
+        self.assertEqual(l2.status_code, 201)
+
+        self.client.post(
+            f"/api/governance/committee/coi-links/{l1_uid}/recusal",
+            headers=self.h["dr.chen"],
+            json={"recusal_status": "recused", "rationale": "Recusing myself from speaker-fee item discussion.", "attestation": True},
+        )
+
+        rec_vote = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/positions",
+            headers=self.h["dr.chen"],
+            json={"position": "support", "statement": "Trying to vote while recused"},
+        )
+        self.assertEqual(rec_vote.status_code, 403)
+        self.assertEqual(rec_vote.get_json()["error"], "member_recused")
+
+        self._position(auid, "coord.lin", "support")
+        self._position(auid, "pharm.tan", "support")
+        self._position(auid, "indep.rao", "support")
+
+        blocked = self._decide(auid)
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.get_json()["error"], "unresolved_coi_review")
+
+        l2_uid = l2.get_json()["link_uid"]
+        res2 = self.client.post(
+            f"/api/governance/committee/coi-links/{l2_uid}/recusal",
+            headers=self.h["admin"],
+            json={"recusal_status": "no_recusal_required", "rationale": "Reviewed generic engagement; l1 recusal already covers dr.chen.", "attestation": True},
+        )
+        self.assertEqual(res2.status_code, 200)
+
+        self.assertEqual(
+            self.client.get(f"/api/governance/committee/agenda-items/{auid}/conflicts", headers=self.h["dr.chen"]).status_code,
+            403,
+        )
+        conf = self.client.get(f"/api/governance/committee/agenda-items/{auid}/conflicts", headers=self.h["admin"])
+        self.assertEqual(conf.status_code, 200)
+        conf_body = conf.get_json()
+        self.assertTrue(conf_body["phi_free"])
+        self.assertGreaterEqual(conf_body["recused_member_count"], 1)
+        self.assertIn("disclosure_count", conf_body["member_conflict_summaries"][0])
+        self.assertNotIn("General drug briefing", json.dumps(conf_body))
+
+        ok = self._decide(auid, decision="approved")
+        self.assertEqual(ok.status_code, 201, ok.get_data(as_text=True))
+        self.assertEqual(ok.get_json()["quorum_present"], 3)
+
+        # Recused independent member (pharm.tan is not independent, indep.rao not recused; verify recused independent blocked via indep check on member_recused path):
+        rev_non_ind = self.client.post(
+            f"/api/governance/committee/decisions/{ok.get_json()['decision_uid']}/independent-review",
+            headers=self.h["dr.chen"],
+            json={"review_outcome": "concurs", "cited_basis": "x", "review_rationale": "x", "attestation": True},
+        )
+        self.assertEqual(rev_non_ind.status_code, 403)
+        self.assertEqual(rev_non_ind.get_json()["error"], "not_independent_reviewer")
+
+    def test_independent_review_segregation_override_rationale_and_evidence_export(self):
+        cuid, muid, auid = self._constituted_open(quorum=3)
+        for who in ("coord.lin", "dr.chen", "indep.rao"):
+            self._position(auid, who, "support")
+        dec = self._decide(auid)
+        self.assertEqual(dec.status_code, 201, dec.get_data(as_text=True))
+        duid = dec.get_json()["decision_uid"]
+        rev_url = f"/api/governance/committee/decisions/{duid}/independent-review"
+
+        spoof = self.client.post(
+            rev_url, headers=self.h["indep.rao"],
+            json={"reviewer_username": "pharm.tan", "review_outcome": "concurs", "cited_basis": "Charter", "review_rationale": "OK", "attestation": True},
+        )
+        self.assertEqual(spoof.status_code, 400)
+        self.assertEqual(spoof.get_json()["error"], "reviewer_spoofing")
+
+        non_ind = self.client.post(
+            rev_url, headers=self.h["dr.chen"],
+            json={"review_outcome": "concurs", "cited_basis": "Charter", "review_rationale": "OK", "attestation": True},
+        )
+        self.assertEqual(non_ind.status_code, 403)
+        self.assertEqual(non_ind.get_json()["error"], "not_independent_reviewer")
+
+        no_override = self.client.post(
+            rev_url, headers=self.h["indep.rao"],
+            json={"review_outcome": "non_concurrence_override", "cited_basis": "Charter", "review_rationale": "Non-concurrence", "attestation": True},
+        )
+        self.assertEqual(no_override.status_code, 400)
+        self.assertEqual(no_override.get_json()["error"], "override_rationale_required")
+
+        self._insert_disclosure("cd-rao-1", "indep.rao", "advisory")
+        l_rao = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/coi-links",
+            headers=self.h["coord.lin"],
+            json={"subject_username": "indep.rao", "link_kind": "disclosure", "disclosure_id": "cd-rao-1", "attestation": True},
+        )
+        self.assertEqual(l_rao.status_code, 201)
+        coi_block = self.client.post(
+            rev_url, headers=self.h["indep.rao"],
+            json={"review_outcome": "concurs", "cited_basis": "Charter", "review_rationale": "OK", "attestation": True},
+        )
+        self.assertEqual(coi_block.status_code, 409)
+        self.assertEqual(coi_block.get_json()["error"], "reviewer_coi_under_review")
+        self.client.post(
+            f"/api/governance/committee/coi-links/{l_rao.get_json()['link_uid']}/recusal",
+            headers=self.h["indep.rao"],
+            json={"recusal_status": "no_recusal_required", "rationale": "Reviewed disclosure scope; unrelated to agenda topic.", "attestation": True},
+        )
+
+        ok = self.client.post(
+            rev_url, headers=self.h["indep.rao"],
+            json={
+                "review_outcome": "non_concurrence_override",
+                "reviewer_qualification": "Clinical governance fellow, MBBS",
+                "cited_basis": "Local oversight SOP v3 and charter section 4",
+                "review_rationale": "Committee rationale did not adequately weigh minority refusal.",
+                "override_rationale": "Non-concurrence recorded: require supplementary local safety review before scope expansion.",
+                "attestation": True,
+            },
+        )
+        self.assertEqual(ok.status_code, 201, ok.get_data(as_text=True))
+        self.assertEqual(ok.get_json()["reviewer_username"], "indep.rao")
+        self.assertEqual(ok.get_json()["reviewer_account_role"], "clinician")
+        self.assertEqual(ok.get_json()["member_role"], "independent_reviewer")
+
+        ev = self.client.get(f"/api/governance/committee/decisions/{duid}/evidence", headers=self.h["dr.chen"])
+        self.assertEqual(ev.status_code, 200)
+        evb = ev.get_json()
+        self.assertTrue(evb["independent_review"])
+        self.assertTrue(evb["independent_review_recorded"])
+        self.assertTrue(evb["phi_free"])
+        self.assertFalse(evb["clinical_action_executed"])
+        self.assertEqual(evb["independent_reviews"][0]["review_outcome"], "non_concurrence_override")
+        self.assertIn("non-concurrence", evb["independent_reviews"][0]["override_rationale"].lower())
+        self.assertEqual(
+            evb["independent_reviews"][0]["conflict_context_summary"]["reviewer_recusal_status"],
+            "no_recusal_required",
+        )
+        self.assertIsInstance(evb["independent_reviews"][0]["reviewer_conflict_review_required"], bool)
+        self.assertEqual(evb["independent_reviews"][0]["conflict_context_summary"]["disclosure_count"], 1)
+        # Free-text company_name / subject is not in the PHI-free summary
+        self.assertNotIn("VendorCo", json.dumps(evb["independent_reviews"][0]["conflict_context_summary"]))
+
+        csv_res = self.client.get(f"/api/governance/committee/decisions/{duid}/evidence.csv", headers=self.h["dr.chen"])
+        self.assertEqual(csv_res.status_code, 200)
+        csv_text = csv_res.get_data(as_text=True)
+        self.assertNotIn("\r\n", csv_text)
+        self.assertIn("independent_review", csv_text.splitlines()[0])
+        self.assertIn("non_concurrence_override", csv_text)
+        self.assertIn("reviewer_account_role", csv_text.splitlines()[0])
+
+        # Author of intended-use revision cannot independently review a decision linked to it.
+        iu = self.client.post(
+            "/api/governance/intended-use/revisions",
+            headers=self.h["indep.mgr"],
+            json={
+                "function_id": "medication_safety_loop",
+                "name": "Medication safety loop draft revision",
+                "intended_use": "Support pharmacist and clinician review of medication safety drafts only.",
+                "not_intended_for": "Autonomous prescribing or dispensing.",
+                "human_oversight": "Named pharmacist and clinician review and sign-off required.",
+            },
+        )
+        self.assertEqual(iu.status_code, 201, iu.get_data(as_text=True))
+        self._appoint(cuid, "indep.mgr", "independent_reviewer", independent=True, by="admin")
+        _, auid2 = self._open_meeting_with_item(cuid, intended_use_revision_uid=iu.get_json()["revision_uid"])
+        for who in ("coord.lin", "dr.chen", "pharm.tan", "indep.rao"):
+            self._position(auid2, who, "support")
+        dec2_not_chair = self._decide(auid2, who="indep.mgr")
+        self.assertEqual(dec2_not_chair.status_code, 403)
+        self.assertEqual(dec2_not_chair.get_json()["error"], "chair_role_required")
+        dec2 = self._decide(auid2, who="coord.lin")
+        self.assertEqual(dec2.status_code, 201, dec2.get_data(as_text=True))
+
+        ev2_before = self.client.get(f"/api/governance/committee/decisions/{dec2.get_json()['decision_uid']}/evidence", headers=self.h["admin"]).get_json()
+        self.assertFalse(ev2_before["independent_review"])
+        self.assertFalse(ev2_before["independent_review_recorded"])
+
+        author_review = self.client.post(
+            f"/api/governance/committee/decisions/{dec2.get_json()['decision_uid']}/independent-review",
+            headers=self.h["indep.mgr"],
+            json={"review_outcome": "concurs", "cited_basis": "Charter", "review_rationale": "Self-authored IU review attempt", "attestation": True},
+        )
+        self.assertEqual(author_review.status_code, 403)
+        self.assertEqual(author_review.get_json()["error"], "reviewer_not_independent")
+
+        # Linked proposal decider exclusion: proposal decided_by = indep.rao on a new linked proposal item.
+        self._insert_proposal("prop-ind-test-1", "CHN02")
+        conn = connect(self.db_path)
+        conn.execute("UPDATE agent_proposals SET decided_by = 'indep.rao' WHERE proposal_uid = 'prop-ind-test-1'")
+        conn.commit()
+        conn.close()
+        _, auid3 = self._open_meeting_with_item(cuid, proposal_uid="prop-ind-test-1")
+        for who in ("coord.lin", "dr.chen", "pharm.tan", "indep.rao"):
+            self._position(auid3, who, "support")
+        dec3 = self._decide(auid3, who="coord.lin")
+        self.assertEqual(dec3.status_code, 201, dec3.get_data(as_text=True))
+        pdec_rev = self.client.post(
+            f"/api/governance/committee/decisions/{dec3.get_json()['decision_uid']}/independent-review",
+            headers=self.h["indep.rao"],
+            json={"review_outcome": "concurs", "cited_basis": "Charter", "review_rationale": "Already decided linked proposal", "attestation": True},
+        )
+        self.assertEqual(pdec_rev.status_code, 403)
+        self.assertEqual(pdec_rev.get_json()["error"], "reviewer_not_independent")
+
+        # Recused independent reviewer cannot record independent review.
+        self._insert_disclosure("cd-rao-2", "indep.rao", "speaker_fee")
+        # Use a fresh agenda item so recusal link on it marks indep.rao recused
+        _, auid4 = self._open_meeting_with_item(cuid)
+        l_rec = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid4}/coi-links",
+            headers=self.h["coord.lin"],
+            json={"subject_username": "indep.rao", "link_kind": "disclosure", "disclosure_id": "cd-rao-2", "attestation": True},
+        ).get_json()
+        self.client.post(
+            f"/api/governance/committee/coi-links/{l_rec['link_uid']}/recusal",
+            headers=self.h["indep.rao"],
+            json={"recusal_status": "recused", "rationale": "Recused from reviewing this item.", "attestation": True},
+        )
+        # Record decision via other members (quorum=3 needs 3 non-recused voters: coord.lin, dr.chen, pharm.tan)
+        for who in ("coord.lin", "dr.chen", "pharm.tan"):
+            self._position(auid4, who, "support")
+        # Independent member recused -> if charter requires independent member, quorum present excludes recused independent member
+        d4_resp = self._decide(auid4, who="coord.lin")
+        self.assertEqual(d4_resp.status_code, 409)
+        self.assertEqual(d4_resp.get_json()["error"], "independent_member_absent")
+
+    def test_reconsideration_preserves_history_and_blocks_self_review(self):
+        cuid, muid, auid = self._constituted_open(quorum=3)
+        for who in ("coord.lin", "dr.chen", "indep.rao"):
+            self._position(auid, who, "support")
+        first = self._decide(auid, rationale="Original rationale retained immutably.")
+        self.assertEqual(first.status_code, 201, first.get_data(as_text=True))
+        d1 = first.get_json()["decision_uid"]
+        self.assertEqual(first.get_json()["support_count"], 3)
+
+        req_url = f"/api/governance/committee/decisions/{d1}/reconsideration-requests"
+        self.assertEqual(
+            self.client.post(req_url, headers=self.h["dr.chen"], json={"reason": "New data", "new_evidence_basis": "Audit"}).status_code,
+            403,
+        )
+        # Requested by coord.lin (a coordinator) so self-review reaches the self-review gate (not just route RBAC).
+        rr = self.client.post(
+            req_url, headers=self.h["coord.lin"],
+            json={"reason": "New local audit evidence indicates higher override rate.", "new_evidence_basis": "Oversight export batch 2", "attestation": True},
+        )
+        self.assertEqual(rr.status_code, 201, rr.get_data(as_text=True))
+        ruid = rr.get_json()["request_uid"]
+        self.assertEqual(rr.get_json()["status"], "pending")
+
+        self_rev = self.client.post(
+            f"/api/governance/committee/reconsideration-requests/{ruid}/review",
+            headers=self.h["coord.lin"],
+            json={"review_decision": "accepted_for_reconsideration", "review_rationale": "Self review", "attestation": True},
+        )
+        self.assertEqual(self_rev.status_code, 403)
+        self.assertEqual(self_rev.get_json()["error"], "self_review_not_allowed")
+
+        self.assertEqual(
+            self.client.post(
+                req_url, headers=self.h["pharm.tan"],
+                json={"reason": "Duplicate", "new_evidence_basis": "Same", "attestation": True},
+            ).status_code,
+            409,
+        )
+
+        acc = self.client.post(
+            f"/api/governance/committee/reconsideration-requests/{ruid}/review",
+            headers=self.h["admin"],
+            json={"review_decision": "accepted_for_reconsideration", "review_rationale": "New evidence merits reconsideration.", "attestation": True},
+        )
+        self.assertEqual(acc.status_code, 200, acc.get_data(as_text=True))
+
+        self._position(auid, "coord.lin", "support", "Maintains support with revised conditions.")
+        self._position(auid, "dr.chen", "oppose", "Revised: new override data requires deferral.")
+
+        no_recon_of = self._decide(auid)
+        self.assertEqual(no_recon_of.status_code, 409)
+        self.assertEqual(no_recon_of.get_json()["error"], "decision_already_recorded")
+
+        second = self._decide(
+            auid, decision="deferred", reconsideration_of=d1,
+            rationale="Reconsidered and deferred pending override review.",
+            minority_views="dr.chen opposed based on new override data.",
+        )
+        self.assertEqual(second.status_code, 201, second.get_data(as_text=True))
+        d2 = second.get_json()["decision_uid"]
+        self.assertNotEqual(d1, d2)
+        self.assertEqual(second.get_json()["reconsideration_of"], d1)
+        self.assertEqual(second.get_json()["superseded_by"], "")
+
+        detail = self.client.get(f"/api/governance/committee/agenda-items/{auid}", headers=self.h["admin"]).get_json()
+        decisions = {x["decision_uid"]: x for x in detail["decisions"]}
+        self.assertEqual(len(decisions), 2)
+        self.assertEqual(decisions[d1]["decision"], "approved")
+        self.assertEqual(decisions[d1]["rationale"], "Original rationale retained immutably.")
+        self.assertEqual(decisions[d1]["support_count"], 3)
+        self.assertEqual(decisions[d1]["superseded_by"], d2)
+        self.assertEqual(decisions[d2]["support_count"], 2)
+        self.assertEqual(decisions[d2]["oppose_count"], 1)
+        self.assertEqual(decisions[d2]["superseded_by"], "")
+        self.assertEqual(decisions[d2]["decision"], "deferred")
+
+        ev_old = self.client.get(f"/api/governance/committee/decisions/{d1}/evidence", headers=self.h["admin"]).get_json()
+        self.assertEqual(ev_old["decision"]["superseded_by"], d2)
+        self.assertEqual(ev_old["reconsideration_requests"][0]["status"], "consumed")
+        self.assertEqual(ev_old["reconsideration_requests"][0]["consumed_by_decision_uid"], d2)
+
+        third = self._decide(auid, reconsideration_of=d2, minority_views="x")
+        self.assertEqual(third.status_code, 409)
+        self.assertEqual(third.get_json()["error"], "reconsideration_not_accepted")
+
+    def test_reconsideration_declined_path(self):
+        cuid, muid, auid = self._constituted_open(quorum=3)
+        for who in ("coord.lin", "dr.chen", "indep.rao"):
+            self._position(auid, who, "support")
+        d = self._decide(auid)
+        self.assertEqual(d.status_code, 201)
+        duid = d.get_json()["decision_uid"]
+        rr = self.client.post(
+            f"/api/governance/committee/decisions/{duid}/reconsideration-requests",
+            headers=self.h["pharm.tan"],
+            json={"reason": "Request review", "new_evidence_basis": "Claimed new basis", "attestation": True},
+        ).get_json()
+        self.assertEqual(
+            self.client.post(
+                f"/api/governance/committee/reconsideration-requests/{rr['request_uid']}/review",
+                headers=self.h["indep.mgr"],
+                json={"review_decision": "declined", "review_rationale": "Basis insufficient", "attestation": True},
+            ).status_code,
+            200,
+        )
+        still_blocked = self._decide(auid, reconsideration_of=duid)
+        self.assertEqual(still_blocked.status_code, 409)
+        self.assertEqual(still_blocked.get_json()["error"], "reconsideration_not_accepted")
+
+    def test_intended_use_revision_ratification_lifecycle(self):
+        from khai_hospital.intended_use import INTENDED_USE_VERSION, get_intended_use_register
+
+        base_before = self.client.get("/api/governance/intended-use", headers=self.h["dr.chen"]).get_json()
+        self.assertEqual(base_before, get_intended_use_register())
+
+        bad_fn = self.client.post(
+            "/api/governance/intended-use/revisions", headers=self.h["coord.lin"],
+            json={"function_id": "Bad Function!", "name": "X", "intended_use": "Y", "not_intended_for": "Z", "human_oversight": "H"},
+        )
+        self.assertEqual(bad_fn.status_code, 400)
+        missing = self.client.post(
+            "/api/governance/intended-use/revisions", headers=self.h["coord.lin"],
+            json={"function_id": "medication_safety_loop", "name": "X"},
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(
+            self.client.post(
+                "/api/governance/intended-use/revisions", headers=self.h["dr.chen"],
+                json={"function_id": "medication_safety_loop", "name": "X", "intended_use": "Y", "not_intended_for": "Z", "human_oversight": "H"},
+            ).status_code,
+            403,
+        )
+
+        cuid = self._create_committee(quorum=3)
+        self._appoint(cuid, "coord.lin", "chair")
+        self._appoint(cuid, "dr.chen", "member")
+        self._appoint(cuid, "indep.rao", "independent_reviewer", independent=True)
+        muid = self.client.post(
+            f"/api/governance/committees/{cuid}/meetings", headers=self.h["coord.lin"], json={"title": "IU meeting"}
+        ).get_json()["meeting_uid"]
+        self.client.post(f"/api/governance/committee/meetings/{muid}/open", headers=self.h["coord.lin"], json={})
+
+        def make_rev(label: str):
+            r = self.client.post(
+                "/api/governance/intended-use/revisions",
+                headers=self.h["coord.lin"],
+                json={
+                    "function_id": "medication_safety_loop",
+                    "version_label": label,
+                    "name": "Medication safety loop (local draft)",
+                    "intended_use": "Surface medication safety drafts to a named pharmacist and clinician for review only.",
+                    "not_intended_for": "Autonomous prescribing, dispensing, diagnosis or booking.",
+                    "human_oversight": "Named pharmacist and clinician review and explicit sign-off; audit log review.",
+                },
+            )
+            self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+            self.assertEqual(r.get_json()["status"], "draft")
+            self.assertEqual(r.get_json()["supersedes_version"], INTENDED_USE_VERSION)
+            return r.get_json()["revision_uid"]
+
+        def vote_item(title: str, rev_uid: str, decision_kind: str) -> dict:
+            a = self.client.post(
+                f"/api/governance/committees/{cuid}/agenda-items",
+                headers=self.h["coord.lin"],
+                json={"title": title, "intended_use_revision_uid": rev_uid, "meeting_uid": muid},
+            )
+            self.assertEqual(a.status_code, 201, a.get_data(as_text=True))
+            auid = a.get_json()["agenda_item_uid"]
+            self.assertEqual(a.get_json()["topic_kind"], "intended_use")
+            for who in ("coord.lin", "dr.chen", "indep.rao"):
+                self._position(auid, who, "support" if decision_kind == "approved" else "oppose", f"Vote on {title}")
+            kw = {} if decision_kind == "approved" else {"minority_views": "Majority rejected revision text."}
+            d = self._decide(auid, decision=decision_kind, **kw)
+            self.assertEqual(d.status_code, 201, d.get_data(as_text=True))
+            return d.get_json()
+
+        rev_rej = make_rev("2026-12-29.local.reject1")
+        vote_item("Reject first IU draft", rev_rej, "rejected")
+        rev1_row = self.client.get("/api/governance/intended-use/revisions", headers=self.h["admin"]).get_json()
+        row_rej = next(x for x in rev1_row["revisions"] if x["revision_uid"] == rev_rej)
+        self.assertEqual(row_rej["status"], "rejected")
+        self.assertEqual(rev1_row["local_ratified_count"], 0)
+
+        rev_ok = make_rev("2026-12-29.local.ratified1")
+        d_ok = vote_item("Approve second IU draft", rev_ok, "approved")
+        view = self.client.get("/api/governance/intended-use/revisions", headers=self.h["dr.chen"]).get_json()
+        self.assertEqual(view["local_ratified_count"], 1)
+        self.assertTrue(view["base_status_unchanged"])
+        row_ok = next(x for x in view["revisions"] if x["revision_uid"] == rev_ok)
+        self.assertEqual(row_ok["status"], "ratified")
+        self.assertEqual(row_ok["ratified_decision_uid"], d_ok["decision_uid"])
+        self.assertEqual(row_ok["ratified_by"], "coord.lin")
+        self.assertTrue(row_ok["ratified_at"])
+        self.assertTrue(row_ok["attestation"])
+        eff = next(x for x in view["effective_local_view"] if x["function_id"] == "medication_safety_loop")
+        self.assertEqual(eff["origin"], "local_committee_ratified_revision")
+        self.assertEqual(eff["version_label"], "2026-12-29.local.ratified1")
+        for other in view["effective_local_view"]:
+            if other["function_id"] != "medication_safety_loop":
+                self.assertEqual(other["origin"], "static_baseline_draft")
+
+        m2 = self.client.post(
+            f"/api/governance/committees/{cuid}/meetings", headers=self.h["coord.lin"], json={"title": "IU meeting 2"}
+        ).get_json()["meeting_uid"]
+        self.client.post(f"/api/governance/committee/meetings/{m2}/open", headers=self.h["coord.lin"], json={})
+        again = self.client.post(
+            f"/api/governance/committees/{cuid}/agenda-items",
+            headers=self.h["coord.lin"],
+            json={"title": "Re-add ratified", "intended_use_revision_uid": rev_ok, "meeting_uid": m2},
+        )
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(again.get_json()["error"], "iu_revision_not_draft")
+
+        # A new ratified revision supersedes the previous ratified revision for the same function.
+        rev_v2 = make_rev("2026-12-29.local.ratified2")
+        vote_item("Approve third IU draft", rev_v2, "approved")
+        view2 = self.client.get("/api/governance/intended-use/revisions", headers=self.h["admin"]).get_json()
+        r_old = next(x for x in view2["revisions"] if x["revision_uid"] == rev_ok)
+        r_new = next(x for x in view2["revisions"] if x["revision_uid"] == rev_v2)
+        self.assertEqual(r_old["status"], "superseded")
+        self.assertEqual(r_new["status"], "ratified")
+        self.assertEqual(view2["local_ratified_count"], 1)
+
+        base_after = self.client.get("/api/governance/intended-use", headers=self.h["dr.chen"]).get_json()
+        self.assertEqual(base_after, base_before)
+        self.assertIn("not fda clearance", r_new["notice"].lower())
+
+    def test_phi_guard_no_patient_phi_in_exports_and_audit_and_no_clinical_mutation(self):
+        cuid, muid, auid = self._constituted_open(quorum=3)
+        base_conn = connect(self.db_path)
+        med_orders_before = base_conn.execute("SELECT COUNT(*) FROM med_orders WHERE code = 'SGP01'").fetchone()[0]
+        base_conn.close()
+        self._insert_proposal("prop-phi-committee-1", "SGP01")
+
+        phi_title = self.client.post(
+            f"/api/governance/committees/{cuid}/agenda-items",
+            headers=self.h["coord.lin"],
+            json={"title": "Review SGP01 medication plan", "meeting_uid": muid},
+        )
+        self.assertEqual(phi_title.status_code, 400)
+        self.assertEqual(phi_title.get_json()["error"], "phi_not_allowed")
+        for code in ("CHN02", "AUS03", "IND04", "SGP01"):
+            r = self.client.post(
+                f"/api/governance/committee/agenda-items/{auid}/positions",
+                headers=self.h["dr.chen"],
+                json={"position": "support", "statement": f"Position referencing {code}"},
+            )
+            self.assertEqual(r.status_code, 400, code)
+            self.assertEqual(r.get_json()["error"], "phi_not_allowed")
+
+        _, auid_phi = self._open_meeting_with_item(
+            cuid,
+            title="Governance review of proposal process",
+            proposal_uid="prop-phi-committee-1",
+            summary="Process review only; no patient data.",
+            patient_code="SGP01",
+            patient_id="SGP01",
+            mrn="SGP01",
+        )
+        marker = "UniqueRationaleMarkerText789"
+        for who in ("coord.lin", "dr.chen", "pharm.tan"):
+            self._position(auid_phi, who, "support")
+        self._position(auid_phi, "indep.rao", "oppose", "Independent member records dissent on governance scope.")
+        dec = self._decide(
+            auid_phi, decision="amendment_requested", rationale=f"{marker} governance wording amendment only.",
+            minority_views="indep.rao dissent on governance scope recorded.",
+            extra_patient_code="SGP01",
+        )
+        self.assertEqual(dec.status_code, 201, dec.get_data(as_text=True))
+        duid = dec.get_json()["decision_uid"]
+        self.assertEqual(dec.get_json()["oppose_count"], 1)
+        self.assertFalse(dec.get_json()["clinical_action_executed"])
+
+        rev = self.client.post(
+            f"/api/governance/committee/decisions/{duid}/independent-review",
+            headers=self.h["indep.rao"],
+            json={
+                "review_outcome": "concurs_with_conditions",
+                "reviewer_qualification": "Clinical governance fellow",
+                "cited_basis": "Charter v1 section 2",
+                "review_rationale": "Concur with governance wording amendment condition.",
+                "override_rationale": "Condition: amend governance template wording before next review.",
+                "attestation": True,
+            },
+        )
+        self.assertEqual(rev.status_code, 201, rev.get_data(as_text=True))
+
+        # Linked agent_proposals row untouched (decision still pending, no clinical action).
+        conn = connect(self.db_path)
+        try:
+            prop = conn.execute(
+                "SELECT decision, code FROM agent_proposals WHERE proposal_uid = 'prop-phi-committee-1'"
+            ).fetchone()
+            med_orders_after = conn.execute("SELECT COUNT(*) FROM med_orders WHERE code = 'SGP01'").fetchone()[0]
+            audit_rows = [
+                dict(r) for r in conn.execute(
+                    "SELECT action, detail_json FROM audit_log WHERE action LIKE 'governance_%'"
+                ).fetchall()
+            ]
+            chain_valid = verify_audit_chain(conn)["valid"]
+        finally:
+            conn.close()
+        self.assertEqual(prop["decision"], "pending")
+        self.assertEqual(prop["code"], "SGP01")
+        # No new prescriptions/med orders created for the linked patient by committee actions
+        self.assertEqual(med_orders_after, med_orders_before)
+
+        ev_json = self.client.get(f"/api/governance/committee/decisions/{duid}/evidence", headers=self.h["admin"])
+        self.assertEqual(ev_json.status_code, 200)
+        ev_txt = ev_json.get_data(as_text=True)
+        ev = json.loads(ev_txt)
+        self.assertTrue(ev["independent_review"])
+        self.assertEqual(ev["decision"]["rationale"], f"{marker} governance wording amendment only.")
+        self.assertEqual(len(ev["dissent_and_refusal_positions"]), 1)
+        self.assertIn("dissent on governance scope", ev["dissent_and_refusal_positions"][0]["statement"])
+        for forbidden in ("SGP01", "CHN02", "AUS03", "IND04", "Amoxicillin", "Metformin", "Dr. A. Chen"):
+            self.assertNotIn(forbidden, ev_txt, f"{forbidden} leaked into decision evidence JSON")
+
+        bulk_json = self.client.get("/api/governance/committee/evidence-export", headers=self.h["dr.chen"])
+        self.assertEqual(bulk_json.status_code, 200)
+        self.assertEqual(bulk_json.get_json()["count"], 1)
+        bulk_csv = self.client.get("/api/governance/committee/evidence-export.csv", headers=self.h["dr.chen"])
+        self.assertEqual(bulk_csv.status_code, 200)
+        self.assertNotIn("\r\n", bulk_csv.get_data(as_text=True))
+        for forbidden in ("SGP01", "CHN02", "AUS03", "IND04", "Amoxicillin", "Metformin", "Dr. A. Chen"):
+            self.assertNotIn(forbidden, bulk_csv.get_data(as_text=True))
+
+        self.assertGreater(len(audit_rows), 10)
+        for row in audit_rows:
+            self.assertNotIn("SGP01", row["detail_json"], row["action"])
+            self.assertNotIn("CHN02", row["detail_json"], row["action"])
+            self.assertNotIn("Dr. A. Chen", row["detail_json"], row["action"])
+            self.assertNotIn(marker, row["detail_json"], row["action"])
+            self.assertNotIn("indep.rao", row["detail_json"], row["action"])
+        self.assertTrue(chain_valid)
+
+    def test_radiologist_mdt_member_can_vote_and_staff_read_routes(self):
+        cuid = self._create_committee(quorum=3)
+        self._appoint(cuid, "coord.lin", "chair")
+        self._appoint(cuid, "rad.kumar", "member")  # role radiologist_mdt
+        self._appoint(cuid, "indep.rao", "independent_reviewer", independent=True)
+        muid, auid = self._open_meeting_with_item(cuid)
+
+        r = self.client.post(
+            f"/api/governance/committee/agenda-items/{auid}/positions",
+            headers=self.h["rad.kumar"],
+            json={"position": "support", "statement": "Radiology review supports oversight boundary."},
+        )
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self._position(auid, "coord.lin", "support")
+        self._position(auid, "indep.rao", "support")
+        d = self._decide(auid)
+        self.assertEqual(d.status_code, 201, d.get_data(as_text=True))
+        duid = d.get_json()["decision_uid"]
+
+        for path in (
+            "/api/governance/committee",
+            f"/api/governance/committees/{cuid}",
+            "/api/governance/committee/summary",
+            f"/api/governance/committee/agenda-items/{auid}",
+            f"/api/governance/committee/decisions/{duid}/evidence",
+            "/api/governance/intended-use/revisions",
+        ):
+            res = self.client.get(path, headers=self.h["rad.kumar"])
+            self.assertEqual(res.status_code, 200, f"{path}: {res.get_data(as_text=True)}")
+            self.assertTrue(res.get_json()["phi_free"])
+
+        self.assertEqual(
+            self.client.post(f"/api/governance/committee/meetings/{muid}/close", headers=self.h["dr.chen"], json={"attestation": True}).status_code,
+            403,
+        )
+
+    def test_committee_evidence_cli_json_and_csv_phi_free_and_lf(self):
+        from khai_hospital import cli
+
+        self._insert_proposal("prop-cli-1", "IND04")
+        cuid = self._create_committee(quorum=3)
+        self._appoint(cuid, "coord.lin", "chair")
+        self._appoint(cuid, "dr.chen", "member")
+        self._appoint(cuid, "indep.rao", "independent_reviewer", independent=True)
+        _, auid = self._open_meeting_with_item(cuid, proposal_uid="prop-cli-1")
+        for who in ("coord.lin", "dr.chen", "indep.rao"):
+            self._position(auid, who, "support")
+        d = self._decide(auid)
+        self.assertEqual(d.status_code, 201, d.get_data(as_text=True))
+
+        # Also verify default unconstituted export via a second empty database path
+        out_json = os.path.join(self.tmpdir.name, "committee-cli.json")
+        out_csv = os.path.join(self.tmpdir.name, "committee-cli.csv")
+        env = {
+            "KHAI_DB_PATH": self.db_path,
+            "KHAI_DATA_DIR": self.tmpdir.name,
+            "KHAI_DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "KHAI_ENV": "development",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch("sys.argv", ["prog", "committee-evidence", "--format", "json", "--output", out_json]):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli.main(), 0)
+            with patch("sys.argv", ["prog", "committee-evidence", "--format", "csv", "--output", out_csv]):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli.main(), 0)
+
+        jtxt = Path(out_json).read_text(encoding="utf-8")
+        ctxt = Path(out_csv).read_text(encoding="utf-8")
+        j = json.loads(jtxt)
+        self.assertTrue(j["summary"]["phi_free"])
+        self.assertEqual(j["summary"]["clinical_actions_executed"], 0)
+        self.assertFalse(j["summary"]["hospital_constituted_committee_verified"])
+        self.assertFalse(j["summary"]["regulatory_clearance"])
+        self.assertEqual(j["evidence"]["count"], 1)
+        self.assertNotIn("\r\n", ctxt)
+        for forbidden in ("SGP01", "CHN02", "AUS01", "IND04", "IND01", "Amoxicillin", "Metformin", "Dr. A. Chen"):
+            self.assertNotIn(forbidden, jtxt)
+            self.assertNotIn(forbidden, ctxt)
+        self.assertIn("prop-cli-1", jtxt)
+
+
 
 
 if __name__ == "__main__":

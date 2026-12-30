@@ -58,6 +58,8 @@ jobs:
           python -m khai_hospital.cli evidence-sources --output "${RUNNER_TEMP}/evidence-sources.json"
           python -m khai_hospital.cli acr-draft --output "${RUNNER_TEMP}/acr-draft.json"
           python -m khai_hospital.cli counsel-review-summary --output "${RUNNER_TEMP}/counsel-review-summary.json"
+          python -m khai_hospital.cli committee-evidence --format json --output "${RUNNER_TEMP}/committee-evidence.json"
+          python -m khai_hospital.cli committee-evidence --format csv --output "${RUNNER_TEMP}/committee-evidence.csv"
 
       - name: Verify generated reports stay PHI-free and CSV uses LF endings
         run: python tools/ci_check_reports.py "${RUNNER_TEMP}"

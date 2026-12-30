@@ -113,7 +113,7 @@ DRAFT_CRITERIA: list[dict[str, str]] = [
         "surface": "Emergency Card PDF + printable reports",
         "rating": "Does Not Support (Not Evaluated)",
         "observation": "Tagged-PDF / PDF-UA status has not been assessed; do not claim accessible PDFs.",
-        "inspectable_sources": ["docs/EMERGENCY_CARD_AND_PORTABLE_RECORD.md"],
+        "inspectable_sources": ["docs/PATIENT_PORTAL_ENGAGEMENT.md", "tests/test_ui_e2e.py"],
     },
     {
         "id": "NHS-DTAC", "criterion": "NHS DTAC usability & accessibility domain", "level": "Procurement",
