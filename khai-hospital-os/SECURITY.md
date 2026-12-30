@@ -23,6 +23,10 @@ This is not a retrospective-reporting instruction for exploitation known before 
 
 **No certification claim:** this policy is an operational baseline, not a declaration of CRA conformity, CE marking, NIS2 compliance, or third-party security assurance.
 
+## Implemented in-product hardening
+
+See [`docs/SECURITY_HARDENING.md`](docs/SECURITY_HARDENING.md) for the current control baseline (scrypt password hashing with legacy PBKDF2 upgrade, scope-bound staff JWTs, per-IP/per-account login throttling and failed-login audit, password-rotation session revocation, append-only audit triggers, bounded request size, production demo-seed refusal, and native signed payment webhooks). These are in-product controls, not independent assurance.
+
 ## Supported versions / patches
 
 Support periods and security patch SLAs must be declared per deployment contract/release record. Before production, generate a release SBOM:

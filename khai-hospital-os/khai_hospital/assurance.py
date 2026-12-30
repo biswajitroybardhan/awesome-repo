@@ -77,19 +77,20 @@ CONTROL_CATALOGUE: tuple[dict[str, Any], ...] = (
             "tests/test_hospital_os.py (RBAC and consent tests)",
         ],
         "status": "implemented_in_app",
-        "limitations": "Local PBKDF2 passwords; no MFA or external IdP federation (see C-12).",
+        "limitations": "Local scrypt passwords (legacy PBKDF2 upgrade path) and scope-bound self-issued JWT; no MFA or external IdP federation (see C-12).",
     },
     {
         "id": "C-05",
         "domain": "Auditability",
-        "control": "Append-only SHA-256 hash-chained audit log",
-        "implementation": "khai_hospital/security.py (append_audit, verify_audit_chain)",
+        "control": "Append-only SHA-256 hash-chained audit log with SQLite UPDATE/DELETE triggers",
+        "implementation": "khai_hospital/security.py (append_audit, verify_audit_chain), khai_hospital/db.py (0022_append_only_audit_triggers)",
         "evidence": [
             "GET /api/audit",
             "GET /api/audit/verify",
-            "GET /api/admin/readiness (readiness_checks: audit_chain)",
+            "GET /api/admin/readiness (readiness_checks: audit_chain, audit_append_only_triggers)",
         ],
         "status": "implemented_in_app",
+        "check_ids": ["audit_chain", "audit_append_only_triggers"],
         "limitations": "Local appliance log; no WORM storage or independent log escrow.",
     },
     {
@@ -127,7 +128,7 @@ CONTROL_CATALOGUE: tuple[dict[str, Any], ...] = (
             "PRODUCTION_CHECKLIST.md",
         ],
         "status": "config_dependent",
-        "check_ids": ["https_hsts", "cors_locked", "rate_limit"],
+        "check_ids": ["https_hsts", "cors_locked", "rate_limit", "rate_limit_storage_shared"],
         "limitations": "TLS termination, DNS and certificates are operator-provisioned.",
     },
     {

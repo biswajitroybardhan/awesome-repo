@@ -1556,6 +1556,24 @@ def _m_0021_governance_committee(conn: sqlite3.Connection) -> None:
     )
 
 
+def _m_0022_append_only_audit_triggers(_conn: sqlite3.Connection) -> None:
+    """Enforce append-only audit_log at the SQLite layer (defense in depth)."""
+    _conn.executescript(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update
+        BEFORE UPDATE ON audit_log
+        BEGIN
+            SELECT RAISE(ABORT, 'audit_log is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
+        BEFORE DELETE ON audit_log
+        BEGIN
+            SELECT RAISE(ABORT, 'audit_log is append-only');
+        END;
+        """
+    )
+
+
 MIGRATIONS: list[tuple[str, str, object]] = [
     ("0001_initial_schema", "Baseline SQLite WAL tables and indexes", _m_0001_initial_schema),
     ("0002_med_orders_drug_ref", "Link medication orders to reference catalog", _m_0002_med_orders_drug_ref),
@@ -1578,6 +1596,7 @@ MIGRATIONS: list[tuple[str, str, object]] = [
     ("0019_incentive_approval_workflow", "G-25 human approval and segregated disbursement bookkeeping", _m_0019_incentive_approval_workflow),
     ("0020_federated_benchmark", "N-07 local-only PHI-free aggregate benchmark submissions", _m_0020_federated_benchmark),
     ("0021_governance_committee", "G-01/G-02/G-03/G-05 human governance committee records (non-clinical)", _m_0021_governance_committee),
+    ("0022_append_only_audit_triggers", "SQLite triggers forbidding UPDATE/DELETE on append-only audit_log", _m_0022_append_only_audit_triggers),
 ]
 
 

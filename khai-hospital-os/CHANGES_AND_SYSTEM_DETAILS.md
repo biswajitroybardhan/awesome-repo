@@ -36,7 +36,7 @@
 | `khai_hospital/__init__.py` | 138 | Package export (`create_app`). |
 | `khai_hospital/config.py` | 5,415 | Runtime config loader (`KHAI_ENV=production` enforces secrets and defaults `KHAI_SEED_DEMO=0`). |
 | `khai_hospital/db.py` | 23,958 | SQLite WAL schema including clinical records, billing/storefront, adherence, ABDM, bedside toolkit, `patient_caregivers`, `patient_credits`, and `consumer_portal_provisions`. |
-| `khai_hospital/security.py` | 7,892 | `CryptoBox` (Fernet AES-128-CBC + HMAC-SHA256), PBKDF2 password hashing, HS256 JWT, RBAC (`require_roles`), `khai-sync-v2` bearer auth, SHA-256 hash-chained audit log. |
+| `khai_hospital/security.py` | 7,892 | `CryptoBox` (Fernet AES-128-CBC + HMAC-SHA256), scrypt password hashing with legacy PBKDF2-SHA256 verification/upgrade, issuer/audience/scope-bound HS256 JWT, RBAC (`require_roles`), `khai-sync-v2` bearer auth, SHA-256 hash-chained audit log with append-only SQLite triggers. |
 | `khai_hospital/regions.py` | 6,381 | 6 regional compliance profiles (`CN`, `SG`, `AU`, `IN`, `EU`, `US`). |
 | `khai_hospital/i18n.py` | 12,948 | 12-language UI registry with `reviewed` markers and RTL support (`ar`). |
 | `khai_hospital/interoperability.py` | 35,285 | HL7 v2 (`ADT`/`ORU`/`ORM`, MLLP + UTF-8/GB18030), FHIR R4 Bundle/`$everything`, `khai-sync-v2`, DICOMweb/Orthanc ingest, national rail validator. |

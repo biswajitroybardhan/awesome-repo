@@ -365,6 +365,7 @@ from .security import (
     decode_jwt,
     hash_password,
     issue_jwt,
+    needs_password_rehash,
     require_roles,
     require_staff_or_service,
     sha256_hex,
@@ -512,7 +513,13 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         resp.headers["X-Permitted-Cross-Domain-Policies"] = "none"
-        resp.headers["Cache-Control"] = "no-store" if request.path.startswith(("/api/", "/fhir/")) else resp.headers.get("Cache-Control", "no-cache")
+        resp.headers["X-DNS-Prefetch-Control"] = "off"
+        resp.headers["Origin-Agent-Cluster"] = "?1"
+        resp.headers["Cache-Control"] = (
+            "no-store"
+            if request.path.startswith(("/api/", "/fhir/", "/portal"))
+            else resp.headers.get("Cache-Control", "no-cache")
+        )
         resp.headers["Content-Security-Policy"] = (
             "default-src 'self'; base-uri 'self'; form-action 'self'; "
             "script-src 'self'; style-src 'self'; "
@@ -813,23 +820,17 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
 
     # ── Authentication & Site Configuration ───────────────────────────────────
 
-    @app.post("/api/auth/login")
-    @limiter.limit("10 per minute")
-    def login():
+    def _login_account_key() -> str:
+        """Per-account throttle key so brute force is bounded across source IPs.
+
+        Hash the supplied username so raw (possibly PHI-like) login guesses are
+        never persisted in a shared rate-limit backend.
+        """
         body = request.get_json(silent=True) or {}
-        username = (body.get("username") or "").strip()
-        password = body.get("password") or ""
-        user = g.db.execute("SELECT * FROM users WHERE username = ? AND active = 1", (username,)).fetchone()
-        if not user or not verify_password(password, user["password_hash"]):
-            return jsonify({"error": "invalid_credentials", "message": "Invalid username or password"}), 401
-        user_dict = {
-            "username": user["username"],
-            "display_name": user["display_name"],
-            "role": user["role"],
-            "department": user["department"],
-            "token_version": int(user["token_version"] or 1),
-        }
-        token = issue_jwt(user_dict, cfg["JWT_SECRET"])
+        username = str(body.get("username") or "").strip().lower()[:120]
+        return f"account:{sha256_hex(username)}" if username else f"ip:{get_remote_address()}"
+
+    def _audit_auth_event(conn, *, actor: str, role: str, action: str, detail: dict[str, Any]) -> None:
         if cfg.get("SHADOW_MODE"):
             # Keep the clinical DB byte-for-byte untouched in observe-only mode;
             # authentication evidence goes to the isolated shadow audit chain.
@@ -839,28 +840,72 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             try:
                 append_shadow_audit(
                     sconn,
-                    actor=user["username"],
-                    role=user["role"],
-                    action="staff_login",
+                    actor=actor,
+                    role=role,
+                    action=action,
                     resource_type="session",
-                    resource_id=user["username"],
-                    detail={"department": user["department"], "shadow_mode": True},
+                    resource_id=actor,
+                    detail={"shadow_mode": True, **detail},
                 )
                 sconn.commit()
             finally:
                 sconn.close()
         else:
             append_audit(
-                g.db,
-                actor=user["username"],
-                role=user["role"],
-                action="staff_login",
+                conn,
+                actor=actor,
+                role=role,
+                action=action,
                 resource_type="session",
-                resource_id=user["username"],
-                region_code=active_region_code(g.db),
-                detail={"department": user["department"]},
+                resource_id=actor,
+                region_code=active_region_code(conn),
+                detail=detail,
             )
-            g.db.commit()
+            conn.commit()
+
+    @app.post("/api/auth/login")
+    @limiter.limit("10 per minute")
+    @limiter.limit("10 per minute", key_func=_login_account_key)
+    def login():
+        body = request.get_json(silent=True) or {}
+        username = (body.get("username") or "").strip()
+        password = body.get("password") or ""
+        user = g.db.execute("SELECT * FROM users WHERE username = ? AND active = 1", (username,)).fetchone()
+        # verify_password performs constant-work scrypt on unknown/inactive/IdP-managed
+        # hashes too, reducing timing-based staff account enumeration.
+        if not (user and verify_password(password, user["password_hash"])):
+            _audit_auth_event(
+                g.db,
+                # Unknown username is never written verbatim into the audit log,
+                # keeping failed-login evidence PHI-free.
+                actor=user["username"] if user else "unknown",
+                role=user["role"] if user else "unknown",
+                action="staff_login_failed",
+                detail={"reason": "invalid_credentials"},
+            )
+            return jsonify({"error": "invalid_credentials", "message": "Invalid username or password"}), 401
+        upgraded = False
+        if not cfg.get("SHADOW_MODE") and needs_password_rehash(user["password_hash"]):
+            g.db.execute(
+                "UPDATE users SET password_hash = ? WHERE username = ?",
+                (hash_password(password), user["username"]),
+            )
+            upgraded = True
+        user_dict = {
+            "username": user["username"],
+            "display_name": user["display_name"],
+            "role": user["role"],
+            "department": user["department"],
+            "token_version": int(user["token_version"] or 1),
+        }
+        token = issue_jwt(user_dict, cfg["JWT_SECRET"])
+        _audit_auth_event(
+            g.db,
+            actor=user["username"],
+            role=user["role"],
+            action="staff_login",
+            detail={"department": user["department"], **({"password_hash_upgraded": True} if upgraded else {})},
+        )
         return jsonify({"token": token, "user": user_dict})
 
     # ── Bedside Toolkit & Clinical Learning (staff) ───────────────────────────
@@ -1717,12 +1762,21 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         body = request.get_json(silent=True) or {}
         cur_pw = body.get("current_password") or ""
         new_pw = body.get("new_password") or ""
-        if len(new_pw) < 12:
-            return jsonify({"error": "weak_password", "message": "New password must be at least 12 characters"}), 400
-        row = g.db.execute("SELECT password_hash FROM users WHERE username = ?", (g.user["username"],)).fetchone()
-        if not row or not verify_password(cur_pw, row["password_hash"]):
+        if len(new_pw) < 12 or len(new_pw.encode("utf-8")) > 1024:
+            return jsonify({"error": "weak_password", "message": "New password must be 12-1024 characters"}), 400
+        row = g.db.execute(
+            "SELECT password_hash, display_name, role, department, token_version FROM users WHERE username = ?",
+            (g.user["username"],),
+        ).fetchone()
+        if not row or row["password_hash"] == "idp_managed_no_local_password":
+            return jsonify({"error": "idp_managed_account", "message": "Password rotation is not available for IdP-managed accounts"}), 403
+        if not verify_password(cur_pw, row["password_hash"]):
             return jsonify({"error": "invalid_credentials", "message": "Current password is incorrect"}), 401
-        g.db.execute("UPDATE users SET password_hash = ? WHERE username = ?", (hash_password(new_pw), g.user["username"]))
+        new_version = int(row["token_version"] or 1) + 1
+        g.db.execute(
+            "UPDATE users SET password_hash = ?, token_version = ? WHERE username = ?",
+            (hash_password(new_pw), new_version, g.user["username"]),
+        )
         append_audit(
             g.db,
             actor=g.user["username"],
@@ -1731,9 +1785,20 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             resource_type="user",
             resource_id=g.user["username"],
             region_code=active_region_code(g.db),
+            detail={"other_sessions_revoked": True},
         )
         g.db.commit()
-        return jsonify({"ok": True})
+        token = issue_jwt(
+            {
+                "username": g.user["username"],
+                "display_name": row["display_name"],
+                "role": row["role"],
+                "department": row["department"],
+                "token_version": new_version,
+            },
+            cfg["JWT_SECRET"],
+        )
+        return jsonify({"ok": True, "token": token, "other_sessions_revoked": True})
 
     @app.get("/api/admin/users")
     @require_roles("admin")
@@ -1755,23 +1820,33 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         role = (body.get("role") or "").strip()
         dept = (body.get("department") or "General Medicine").strip()
         pw = body.get("password") or ""
-        if not uname or not dname or role not in ROLES or len(pw) < 12:
+        if not uname or not dname or role not in ROLES or len(pw) < 12 or len(pw.encode("utf-8")) > 1024:
             return (
                 jsonify(
                     {
                         "error": "invalid_user",
-                        "message": f"username, display_name, valid role {sorted(ROLES)}, and 12+ char password required",
+                        "message": f"username, display_name, valid role {sorted(ROLES)}, and 12-1024 char password required",
                     }
                 ),
                 400,
             )
+        try:
+            pw_hash = hash_password(pw)
+        except ValueError:
+            return jsonify({"error": "invalid_user", "message": "Password must be 12-1024 characters"}), 400
+        existing = g.db.execute(
+            "SELECT username, token_version, password_hash FROM users WHERE username = ?",
+            (uname,),
+        ).fetchone()
+        next_tv = int(existing["token_version"] or 1) + 1 if existing else 1
         g.db.execute(
-            """INSERT INTO users (username, display_name, role, department, password_hash, active, created_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?)
+            """INSERT INTO users (username, display_name, role, department, password_hash, active, created_at, token_version)
+               VALUES (?, ?, ?, ?, ?, 1, ?, ?)
                ON CONFLICT(username) DO UPDATE SET
                display_name = excluded.display_name, role = excluded.role,
-               department = excluded.department, password_hash = excluded.password_hash, active = 1""",
-            (uname, dname, role, dept, hash_password(pw), now_iso()),
+               department = excluded.department, password_hash = excluded.password_hash,
+               active = 1, token_version = ?""",
+            (uname, dname, role, dept, pw_hash, now_iso(), next_tv, next_tv),
         )
         if body.get("site_codes"):
             try:
@@ -1800,7 +1875,13 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             resource_type="user",
             resource_id=uname,
             region_code=active_region_code(g.db),
-            detail={"assigned_role": role, "department": dept, "site_codes": assigned_sites},
+            detail={
+                "assigned_role": role,
+                "department": dept,
+                "site_codes": assigned_sites,
+                "rotated_existing": bool(existing),
+                "other_sessions_revoked": bool(existing),
+            },
         )
         g.db.commit()
         return jsonify({"ok": True, "username": uname, "role": role, "site_codes": assigned_sites}), 201

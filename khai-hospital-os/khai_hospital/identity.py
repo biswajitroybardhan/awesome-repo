@@ -468,9 +468,12 @@ def compute_identity_evidence(cfg: dict[str, Any], conn: sqlite3.Connection) -> 
     checks = [
         {
             "id": "identity_local_auth_available",
-            "label": "Local PBKDF2 staff authentication remains available",
+            "label": "Local scrypt staff authentication remains available",
             "ok": True,
-            "detail": "Local password login and JWT session issuance remain the default fallback; no external IdP is required to operate.",
+            "detail": (
+                "Local scrypt password login (upgrading legacy PBKDF2 hashes on sign-in) and scope-bound "
+                "JWT session issuance remain the default fallback; no external IdP is required to operate."
+            ),
         },
         {
             "id": "identity_session_revocation",

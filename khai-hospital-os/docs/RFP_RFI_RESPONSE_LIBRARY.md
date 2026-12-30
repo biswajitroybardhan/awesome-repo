@@ -32,7 +32,7 @@
 | RFI-03 | Shadow mode, zero clinical actions | in-product controls | 30–60 days site acceptance/override data and named sign-off external |
 | RFI-04 | No PHI in sales/CRM/board exports, encryption, consent | `audit_chain` | Signed DPIA/BAA/DPA and local legal review external |
 | RFI-05 | Strict CSP, no inline/external fetches, RBAC, rate limits | `cors_locked` | Not a penetration-test result |
-| RFI-06 | HL7 v2 / FHIR R4 / DICOMweb, 21 migrations, fixtures | `terminology_conformance` gap | Draft CapabilityStatement; not US Core/SMART/ABDM certified |
+| RFI-06 | HL7 v2 / FHIR R4 / DICOMweb, 22 migrations, fixtures | `terminology_conformance` gap | Draft CapabilityStatement; not US Core/SMART/ABDM certified |
 | RFI-07 | Enterprise SSO / MFA / SCIM 2.0 | `sso_scim` gap | Planning flags do not enable federation |
 | RFI-08 | Org→chain→site→ward hierarchy + PHI-free rollup | `site_tenancy` caveat | Single SQLite appliance; not cryptographic tenant isolation |
 | RFI-09 | VAPT, SOC 2 / ISO 27001, DPIA, SBOM, subprocessor list | `third_party_assurance` gap + `security_contact` | Self-checks/SBOM are not independent assurance |
@@ -45,7 +45,7 @@
 
 1. **Does KHAI autonomously prescribe, dispense, approve refills, diagnose, or book appointments?** No. Proposals, drafts and suggested slots require named human review/sign-off; appointment slots require explicit patient confirmation. `tools/poc_harness.py` checks the control set on synthetic data; that is not a clinical study.
 2. **Is patient data sold, used for advertising, or sent to third-party image/AI services?** No. Sales/CRM/board/pilot exports are business-contact or aggregate only; the browser has `connect-src 'self'` and no external fetches; images are not transmitted to external services. Signed DPA and local legal review remain external.
-3. **How is PHI protected?** Fernet field encryption, PBKDF2-SHA256 password hashes, RBAC deny-by-default, per-caregiver consent scopes, append-only SHA-256 hash-chained audit, strict self-only CSP. Not a substitute for VAPT, SOC 2/ISO 27001, or a signed DPIA (`third_party_assurance` is `not_yet_evidenced`).
+3. **How is PHI protected?** Fernet field encryption, scrypt password hashes (legacy PBKDF2-SHA256 hashes upgraded on login), scope-bound staff JWT, RBAC deny-by-default, per-caregiver consent scopes, append-only SHA-256 hash-chained audit enforced by SQLite triggers, strict self-only CSP. Not a substitute for VAPT, SOC 2/ISO 27001, or a signed DPIA (`third_party_assurance` is `not_yet_evidenced`).
 4. **Do you support enterprise SSO/MFA/SCIM?** Not yet. `KHAI_SSO_ENABLED` / `KHAI_SCIM_ENABLED` are planning labels; live OIDC/SAML/MFA/SCIM 2.0 integration is not implemented (`sso_scim` is `not_yet_evidenced`).
 5. **Is the platform certified for HL7/FHIR/US Core/SMART/ABDM or a terminology server?** No. Adapters, synthetic fixtures and a `draft`/`experimental` `GET /fhir/metadata` CapabilityStatement are structural groundwork only (`terminology_conformance` is `not_yet_evidenced`).
 6. **What is your DR posture?** Operator-run WAL-safe backup, staged integrity-checked restore drill, and PHI-free paper-fallback markers with mandatory human reconciliation; no auto-replay, HA, or failover. `ha_dr` is evidenced only after operator-declared RPO/RTO plus a recorded passing drill.

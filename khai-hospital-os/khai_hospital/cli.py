@@ -43,17 +43,29 @@ def _write_text_lf(path: Path, content: str) -> None:
 
 def cmd_create_admin(args: argparse.Namespace) -> int:
     cfg = load_config()
-    if len(args.password) < 12:
-        print("Error: password must be at least 12 characters", file=sys.stderr)
+    pw = args.password or ""
+    if len(pw) < 12 or len(pw.encode("utf-8")) > 1024:
+        print("Error: password must be 12-1024 characters", file=sys.stderr)
         return 1
     conn = connect(cfg["DB_PATH"])
     init_db(conn)
     ts = now_iso()
+    existing = conn.execute(
+        "SELECT username, token_version FROM users WHERE username = ?",
+        (args.username,),
+    ).fetchone()
+    next_tv = int(existing["token_version"] or 1) + 1 if existing else 1
+    try:
+        pw_hash = hash_password(pw)
+    except ValueError:
+        print("Error: password must be 12-1024 characters", file=sys.stderr)
+        conn.close()
+        return 1
     conn.execute(
-        """INSERT INTO users (username, display_name, role, department, password_hash, active, created_at)
-           VALUES (?, ?, 'admin', 'Digital Health IT', ?, 1, ?)
-           ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash, active = 1""",
-        (args.username, args.display_name, hash_password(args.password), ts),
+        """INSERT INTO users (username, display_name, role, department, password_hash, active, created_at, token_version)
+           VALUES (?, ?, 'admin', 'Digital Health IT', ?, 1, ?, ?)
+           ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash, active = 1, token_version = ?""",
+        (args.username, args.display_name, pw_hash, ts, next_tv, next_tv),
     )
     append_audit(
         conn,
@@ -63,6 +75,7 @@ def cmd_create_admin(args: argparse.Namespace) -> int:
         resource_type="user",
         resource_id=args.username,
         region_code=cfg["DEFAULT_REGION"],
+        detail={"rotated_existing": bool(existing), "other_sessions_revoked": bool(existing)},
     )
     conn.commit()
     conn.close()

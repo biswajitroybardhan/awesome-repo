@@ -314,7 +314,7 @@ Closing line:
 
 - RBAC: admin, coordinator, clinician, pharmacist, radiologist_mdt.
 - Envelope encryption for sensitive fields.
-- PBKDF2-HMAC-SHA256 authentication.
+- scrypt (N=16384, r=8, p=1) authentication with legacy PBKDF2-HMAC-SHA256 upgrade on login and scope-bound HS256 staff JWTs.
 - SHA-256 hash-chained audit log.
 - Strict self-only CSP; no inline scripts/styles; no external fetches.
 - Secret-free `/api/admin/readiness`.

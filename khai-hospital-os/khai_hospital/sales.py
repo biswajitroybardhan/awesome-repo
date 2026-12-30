@@ -214,6 +214,14 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
     """Procurement/due-diligence snapshot. Exposes posture, never secrets."""
     audit = verify_audit_chain(conn)
     audit_ok = bool(audit.get("valid", audit.get("ok")))
+    audit_triggers = {
+        r["name"]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' "
+            "AND name IN ('trg_audit_log_no_update', 'trg_audit_log_no_delete')"
+        ).fetchall()
+    }
+    append_only_ok = audit_triggers == {"trg_audit_log_no_update", "trg_audit_log_no_delete"}
     active_sub = conn.execute(
         "SELECT sub_uid, plan_code, status, region_code, billing_cycle FROM subscriptions WHERE active = 1 ORDER BY updated_at DESC LIMIT 1"
     ).fetchone()
@@ -258,10 +266,25 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
             "detail": f"Entries checked: {audit.get('checked', audit.get('entries', 0))}.",
         },
         {
+            "id": "audit_append_only_triggers",
+            "label": "Append-only audit_log UPDATE/DELETE triggers installed",
+            "ok": append_only_ok and audit_ok,
+            "detail": "SQLite triggers forbid in-DB modification/deletion of audit_log; independent hash-chain verification also passes.",
+        },
+        {
             "id": "rate_limit",
             "label": "Rate limiting configured",
             "ok": bool(cfg.get("RATE_LIMIT_DEFAULT")),
             "detail": str(cfg.get("RATE_LIMIT_DEFAULT") or ""),
+        },
+        {
+            "id": "rate_limit_storage_shared",
+            "label": "Rate-limit storage shared across workers (production)",
+            "ok": (not is_prod) or bool(cfg.get("RATE_LIMIT_STORAGE_URI")),
+            "detail": (
+                "Production should set KHAI_RATE_LIMIT_STORAGE_URI to a shared backend (e.g. Redis); "
+                "memory:// is per-process only."
+            ),
         },
         {
             "id": "abdm_token",
@@ -309,7 +332,7 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
             "label": "Enterprise SSO / SCIM",
             "status": "not_yet_evidenced",
             "detail": (
-                "Local PBKDF2 passwords and self-issued JWT remain the authentication path. In-app IGA lifecycle hooks "
+                "Local scrypt passwords (legacy PBKDF2 hashes upgraded on login) and self-issued scope-bound JWT remain the authentication path. In-app IGA lifecycle hooks "
                 "(group→role mapping, provision/deprovision, session revocation, identity audit CSV) and scoped, expiring "
                 "service identities are implemented, but OIDC/SAML federation, MFA enforcement, SCIM 2.0 endpoints, and a "
                 "live IdP integration test are not. See /api/admin/identity/evidence and docs/ENTERPRISE_IDENTITY_AND_SERVICE_IDENTITIES.md."
@@ -372,9 +395,11 @@ def compute_buyer_readiness(conn: sqlite3.Connection, cfg: dict[str, Any]) -> di
         },
         "security_controls": {
             "csp": "strict self-only (no unsafe-inline/eval)",
-            "password_hashing": "PBKDF2-SHA256",
+            "password_hashing": "scrypt (N=16384, r=8, p=1; legacy PBKDF2-SHA256 hashes upgraded on login)",
+            "staff_jwt": "HS256 bound to issuer/audience/scope with token_version revocation",
+            "login_protection": "per-IP and per-account throttling, constant-work unknown-user verification, failed-login audit",
             "field_encryption": "Fernet (AES-128-CBC + HMAC-SHA256)",
-            "audit_log": "append-only hash chain",
+            "audit_log": "append-only hash chain enforced by SQLite UPDATE/DELETE triggers",
             "rbac": "role-based API enforcement",
             "patient_portal": "scoped token + consent/entitlement checks",
         },

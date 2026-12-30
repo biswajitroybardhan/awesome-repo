@@ -21,6 +21,14 @@ def _int_setting(overrides: dict, key: str, env_key: str) -> int:
         return 0
 
 
+def _restrict_dev_secret_file(path: Path) -> None:
+    """Best-effort owner-only permissions for auto-generated local dev secrets."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass  # Windows POSIX-mode bits are not enforced by os.chmod
+
+
 def _bool_setting(overrides: dict, key: str, env_key: str) -> bool:
     raw = overrides.get(key)
     if raw is None:
@@ -65,9 +73,11 @@ def load_config(overrides: dict | None = None) -> dict:
         dev_key_file = data_dir / ".dev_fernet.key"
         if dev_key_file.exists():
             raw_data_key = dev_key_file.read_text(encoding="ascii").strip()
+            _restrict_dev_secret_file(dev_key_file)
         else:
             raw_data_key = Fernet.generate_key().decode("ascii")
             dev_key_file.write_text(raw_data_key, encoding="ascii")
+            _restrict_dev_secret_file(dev_key_file)
         key_source = "local-dev-file"
 
     raw_jwt_secret = (overrides.get("JWT_SECRET") or os.environ.get("KHAI_JWT_SECRET", "")).strip()
@@ -78,9 +88,11 @@ def load_config(overrides: dict | None = None) -> dict:
         dev_jwt_file = data_dir / ".dev_jwt.secret"
         if dev_jwt_file.exists():
             raw_jwt_secret = dev_jwt_file.read_text(encoding="ascii").strip()
+            _restrict_dev_secret_file(dev_jwt_file)
         else:
             raw_jwt_secret = secrets.token_urlsafe(48)
             dev_jwt_file.write_text(raw_jwt_secret, encoding="ascii")
+            _restrict_dev_secret_file(dev_jwt_file)
         jwt_source = "local-dev-file"
 
     webhook_secret = (
@@ -138,6 +150,12 @@ def load_config(overrides: dict | None = None) -> dict:
             raise RuntimeError("RAZORPAY_WEBHOOK_SECRET must be at least 16 bytes in production")
 
     default_seed = "0" if is_prod else "1"
+    raw_seed = overrides.get("SEED_DEMO")
+    if raw_seed is None:
+        raw_seed = os.environ.get("KHAI_SEED_DEMO", default_seed)
+    seed_demo = str(raw_seed).strip().lower() in {"1", "true", "yes", "on"}
+    if is_prod and seed_demo:
+        raise RuntimeError("SEED_DEMO must be disabled when KHAI_ENV=production (demo credentials must never ship live)")
 
     # --- Security / transport knobs (P0 hardening) ---
     hsts_enabled = str(
@@ -169,10 +187,10 @@ def load_config(overrides: dict | None = None) -> dict:
     try:
         max_content_length = int(
             overrides.get("MAX_CONTENT_LENGTH_BYTES")
-            or os.environ.get("KHAI_MAX_CONTENT_LENGTH_BYTES", str(512 * 1024 * 1024))
+            or os.environ.get("KHAI_MAX_CONTENT_LENGTH_BYTES", str(64 * 1024 * 1024))
         )
     except (TypeError, ValueError):
-        max_content_length = 512 * 1024 * 1024
+        max_content_length = 64 * 1024 * 1024
     if max_content_length < 2567:
         max_content_length = 2567
     # Allow up to a very large maximum (effectively maximum practical request size)
@@ -257,7 +275,7 @@ def load_config(overrides: dict | None = None) -> dict:
             or "http://127.0.0.1:8080"
         ).rstrip("/"),
         "DEFAULT_REGION": os.environ.get("KHAI_DEFAULT_REGION", "SG").upper(),
-        "SEED_DEMO": os.environ.get("KHAI_SEED_DEMO", default_seed) == "1",
+        "SEED_DEMO": seed_demo,
         "PATIENT_PORTAL_SESSION_HOURS": int(os.environ.get("KHAI_PORTAL_SESSION_HOURS", "2")),
         "PATIENT_PORTAL_INVITE_HOURS": int(os.environ.get("KHAI_PORTAL_INVITE_HOURS", "72")),
         "ABDM_ENABLED": abdm_enabled,

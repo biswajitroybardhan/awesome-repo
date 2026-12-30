@@ -54,7 +54,7 @@ GET /api/admin/readiness
 Returns a due-diligence snapshot with:
 
 - Deployment posture (demo seed state, HSTS/CORS/rate limit/ABDM config, max body size, region).
-- Security controls (self-only CSP, PBKDF2 password hashing, Fernet field encryption, append-only hash-chain audit, RBAC, consent-scoped portal).
+- Security controls (self-only CSP, scrypt password hashing with legacy PBKDF2 upgrade, scope-bound staff JWT, Fernet field encryption, append-only hash-chain audit enforced by SQLite triggers, RBAC, consent-scoped portal).
 - Readiness checks: production-safe flags, audit chain verification, rate limits, ABDM callback token (if enabled).
 - Readiness score (`passed/total/percent`) — labelled **controls ready**, not overall product readiness.
 - `evidence_gaps`: an explicit list of buyer capabilities (`sso_scim`, `site_tenancy`, `third_party_assurance`, `ha_dr`, `terminology_conformance`), each with a plain-language detail and `status`. `evidence_summary` counts `evidenced` vs `not_yet_evidenced`. `ha_dr` can become `evidenced` only when the operator declares RPO/RTO targets and records a passing staged restore drill (`docs/DR_DRILL_EVIDENCE.md`); it still does not imply HA/failover or independent assurance. `sso_scim` describes the in-app IGA/service-identity baseline (`enterprise_identity` in readiness; `docs/ENTERPRISE_IDENTITY_AND_SERVICE_IDENTITIES.md`) while remaining `not_yet_evidenced` until live OIDC/SAML/MFA/SCIM 2.0 are integrated and tested.

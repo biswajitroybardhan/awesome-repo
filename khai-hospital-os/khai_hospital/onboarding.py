@@ -435,6 +435,7 @@ def confirm_onboarding_step(
 MANIFEST_FILES: tuple[str, ...] = (
     "run.py", "wsgi.py", "requirements.txt", "Dockerfile", "docker-compose.yml",
     ".env.example", "deploy/nginx-tls.conf.example", "PRODUCTION_CHECKLIST.md", "SECURITY.md",
+    "docs/SECURITY_HARDENING.md",
 )
 
 

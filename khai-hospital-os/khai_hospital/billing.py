@@ -566,19 +566,23 @@ def verify_stripe_signature(
     Rejects stale timestamps to limit replay windows; compares every advertised v1
     signature in constant time against HMAC-SHA256(t + "." + raw_body).
     """
-    if not header_sig or not secret:
+    if not header_sig or not secret or len(str(header_sig)) > 2048:
         return False
     ts: int | None = None
     v1_values: list[str] = []
     for part in str(header_sig).split(","):
         key, _, value = part.strip().partition("=")
         if key == "t":
+            if ts is not None:
+                return False
             try:
                 ts = int(value)
             except ValueError:
                 return False
         elif key == "v1":
             v1_values.append(value.strip())
+            if len(v1_values) > 16:
+                return False
     if ts is None or not v1_values:
         return False
     current = int(time.time()) if now_ts is None else int(now_ts)
@@ -587,7 +591,12 @@ def verify_stripe_signature(
     expected = hmac.new(
         secret.encode("utf-8"), f"{ts}.".encode("utf-8") + raw_body, hashlib.sha256
     ).hexdigest()
-    return any(hmac.compare_digest(expected, candidate) for candidate in v1_values)
+    # Compare every advertised v1 value without short-circuiting on first match.
+    matched = False
+    for candidate in v1_values:
+        if hmac.compare_digest(expected, candidate):
+            matched = True
+    return matched
 
 
 def verify_razorpay_signature(raw_body: bytes, header_sig: str, secret: str) -> bool:

@@ -8,12 +8,12 @@
    ```powershell
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
-   Set `KHAI_ENV=production`, `KHAI_SEED_DEMO=0`, `KHAI_DATA_KEY`, `KHAI_JWT_SECRET`, and `KHAI_PAYMENT_WEBHOOK_SECRET`.
+   Set `KHAI_ENV=production`, `KHAI_SEED_DEMO=0`, `KHAI_DATA_KEY`, `KHAI_JWT_SECRET`, and `KHAI_PAYMENT_WEBHOOK_SECRET`. `KHAI_ENV=production` now fails closed if `KHAI_SEED_DEMO=1` is set, so demo credentials cannot be seeded live.
 2. Provision the initial production administrator:
    ```powershell
    python -m khai_hospital.cli create-admin --username hosp.admin --password "<12+ char strong password>"
    ```
-3. Run via Docker (`Dockerfile` uses non-root user + `waitress-serve` + `/readyz` healthcheck) behind `deploy/nginx-tls.conf.example` with HTTPS/TLS 1.2+. The app sets security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, strict CSP); configure **HSTS** and TLS at the reverse proxy/load balancer (not set by the app).
+3. Run via Docker (`Dockerfile` uses non-root user + `waitress-serve` + `/readyz` healthcheck) behind `deploy/nginx-tls.conf.example` with HTTPS/TLS 1.2+. The app sets security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-DNS-Prefetch-Control`, `Origin-Agent-Cluster`, strict CSP); configure **HSTS** and TLS at the reverse proxy/load balancer (not set by the app). See [`SECURITY_HARDENING.md`](SECURITY_HARDENING.md) for the in-product control baseline and operator checklist (scrypt hashing, scope-bound staff JWTs, login/account throttling, append-only audit triggers, shared rate-limit store).
 4. Schedule daily WAL-safe encrypted database snapshots:
    ```powershell
    python -m khai_hospital.cli backup-db --output /backups/khai-$(date +%F).db

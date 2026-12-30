@@ -99,7 +99,7 @@ REQUIREMENT_MATRIX: list[dict[str, Any]] = [
         "sources": ["GET /api/admin/identity/evidence", "docs/ENTERPRISE_IDENTITY_AND_SERVICE_IDENTITIES.md"],
         "check_id": None,
         "gap_id": "sso_scim",
-        "answer": "Partial: local PBKDF2 + self-issued JWT, IGA lifecycle hooks, group→role mapping, JWT session revocation and scoped service identities; live SSO/MFA/SCIM not implemented.",
+        "answer": "Partial: local scrypt (legacy PBKDF2 upgrade) + scope-bound self-issued JWT, IGA lifecycle hooks, group→role mapping, JWT session revocation and scoped service identities; live SSO/MFA/SCIM not implemented.",
         "claim_limit": "sso_scim remains not_yet_evidenced; planning flags do not enable federation.",
     },
     {

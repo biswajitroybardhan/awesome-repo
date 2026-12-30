@@ -27,7 +27,7 @@ KHAI Hospital OS implements an open, clinician-in-the-loop smart-hospital middle
    - 12-language UI registry (`en`, `zh-CN`, `zh-SG`, `hi`, `ms`, `ta`, `ar` RTL, `fr`, `de`, `ja`, `ko`, `id`) with explicit `Clinically Reviewed` vs `Draft Translation` indicators.
 4. **Security, Privacy, & Tamper-Evident Audit (`khai_hospital/security.py`)**
    - Envelope encryption at rest (`Fernet` AES-128-CBC + HMAC-SHA256) for patient day logs, HL7 raw messages, and external MRNs.
-   - PBKDF2-HMAC-SHA256 authentication + HS256 JWT + strict RBAC (`admin`, `coordinator`, `clinician`, `pharmacist`, `radiologist_mdt`).
+   - scrypt (N=16384, r=8, p=1) password hashing with legacy PBKDF2-SHA256 upgrade on login, scope-bound HS256 staff JWT, per-IP/per-account login throttling, failed-login audit, and strict RBAC (`admin`, `coordinator`, `clinician`, `pharmacist`, `radiologist_mdt`).
    - Consent-gated MRN/National-ID linking with one-click revocation.
    - SHA-256 hash-chained `audit_log` verifiable via `/api/audit/verify`.
 5. **Clinician One-Page PDF & Grounded Guide (`khai_hospital/reports.py`)**

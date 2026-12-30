@@ -6,11 +6,13 @@ from datetime import date, datetime, timedelta, timezone
 
 import argparse
 import hashlib
+import hmac
 import io
 from contextlib import redirect_stderr, redirect_stdout
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -170,8 +172,16 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(r_verify.status_code, 200)
         self.assertTrue(r_verify.get_json()["valid"])
 
-        # Tampering detection check
+        # Append-only SQLite triggers must block in-DB UPDATE/DELETE tampering.
         conn = connect(self.db_path)
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("UPDATE audit_log SET action = 'tampered_action' WHERE id = 1")
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM audit_log WHERE id = 1")
+        # Simulate out-of-band/raw-file tampering by removing the triggers and
+        # confirm the hash chain independently detects the altered row.
+        conn.execute("DROP TRIGGER trg_audit_log_no_update")
+        conn.execute("DROP TRIGGER trg_audit_log_no_delete")
         conn.execute("UPDATE audit_log SET action = 'tampered_action' WHERE id = 1")
         conn.commit()
         conn.close()
@@ -4741,7 +4751,7 @@ class OnboardingAndTrainingTests(unittest.TestCase):
         manifest = build_installer_manifest(root)
         self.assertEqual(manifest["kind"], "khai_airgap_manifest_v1")
         self.assertGreater(manifest["file_count"], 30)
-        self.assertEqual(len(manifest["schema_versions"]), 21)
+        self.assertEqual(len(manifest["schema_versions"]), 22)
         self.assertIn("khai_hospital/app.py", {f["path"] for f in manifest["files"]})
         self.assertEqual(manifest["external_browser_fetches"], 0)
         self.assertIn("placeholders only", manifest["config_template"])
@@ -5026,7 +5036,7 @@ class ProcurementAndJurisdictionTests(unittest.TestCase):
         fp = matrix["fingerprint"]
         self.assertEqual(len(fp["build_sha256"]), 64)
         self.assertEqual(len(fp["config_sha256"]), 64)
-        self.assertEqual(fp["schema_applied_count"], 21)
+        self.assertEqual(fp["schema_applied_count"], 22)
         self.assertGreater(fp["source_file_count"], 45)
         self.assertTrue(fp["phi_free"])
         self.assertIn("Not a signed release attestation", fp["note"])
@@ -7650,6 +7660,233 @@ class PaymentGatewayIntegrationTests(unittest.TestCase):
             }
         )
         self.assertEqual(ok_r["RAZORPAY_WEBHOOK_SECRET"], "rzp_live_webhook_secret")
+
+
+class SecurityHardeningTests(unittest.TestCase):
+    """In-product security hardening: password storage, JWT binding, throttling, audit triggers."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "security.db")
+        self.jwt_secret = "test-jwt-secret-for-unit-tests-only-32bytes"
+        self.app = create_app(
+            {
+                "DATA_DIR": self.tmpdir.name,
+                "DB_PATH": self.db_path,
+                "DATA_KEY": Fernet.generate_key().decode("ascii"),
+                "JWT_SECRET": self.jwt_secret,
+                "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret-32-bytes",
+                "DEFAULT_REGION": "SG",
+                "SEED_DEMO": True,
+            }
+        )
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _login(self, username: str, password: str = DEFAULT_STAFF_PASSWORD, remote_addr: str = "127.0.0.1"):
+        return self.client.post(
+            "/api/auth/login",
+            json={"username": username, "password": password},
+            environ_base={"REMOTE_ADDR": remote_addr},
+        )
+
+    def test_scrypt_hashing_legacy_upgrade_and_constant_work(self):
+        from khai_hospital.security import hash_password, needs_password_rehash, verify_password
+
+        stored = hash_password("correct horse battery staple")
+        self.assertTrue(stored.startswith("scrypt$16384$8$1$"))
+        self.assertTrue(verify_password("correct horse battery staple", stored))
+        self.assertFalse(verify_password("wrong password", stored))
+        self.assertFalse(needs_password_rehash(stored))
+        # Unknown / malformed / IdP-managed hashes take the constant-work path.
+        self.assertFalse(verify_password("anything", ""))
+        self.assertFalse(verify_password("anything", "idp_managed_no_local_password"))
+        # Oversized credentials are rejected rather than silently truncated or allowed
+        # to consume unbounded hashing work.
+        long_pw = "A" * 4096
+        with self.assertRaises(ValueError):
+            hash_password(long_pw)
+        self.assertFalse(verify_password(long_pw, stored))
+
+        # A legacy PBKDF2 hash verifies and is transparently upgraded on login.
+        salt = os.urandom(16)
+        legacy_dk = hashlib.pbkdf2_hmac("sha256", b"legacy-passphrase-123", salt, 200_000).hex()
+        legacy_hash = f"pbkdf2_sha256$200000${salt.hex()}${legacy_dk}"
+        conn = connect(self.db_path)
+        conn.execute("UPDATE users SET password_hash = ? WHERE username = 'admin'", (legacy_hash,))
+        conn.commit()
+        conn.close()
+        self.assertTrue(needs_password_rehash(legacy_hash))
+        r = self._login("admin", "legacy-passphrase-123")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        conn = connect(self.db_path)
+        new_hash = conn.execute("SELECT password_hash FROM users WHERE username = 'admin'").fetchone()[0]
+        conn.close()
+        self.assertTrue(new_hash.startswith("scrypt$"))
+        self.assertTrue(verify_password("legacy-passphrase-123", new_hash))
+
+    def test_staff_jwt_binding_rejects_portal_and_forged_tokens(self):
+        import jwt as pyjwt
+
+        from khai_hospital.patient_portal import issue_session
+        from khai_hospital.security import (
+            JWT_AUDIENCE,
+            JWT_ISSUER,
+            STAFF_TOKEN_SCOPE,
+            decode_jwt,
+            issue_jwt,
+        )
+
+        staff = self._login("admin").get_json()["token"]
+        self.assertEqual(decode_jwt(staff, self.jwt_secret)["scope"], STAFF_TOKEN_SCOPE)
+        self.assertEqual(self.client.get("/api/dashboard", headers={"Authorization": f"Bearer {staff}"}).status_code, 200)
+
+        portal = issue_session("SGP01", "tok_demo", self.jwt_secret)
+        self.assertIsNone(decode_jwt(portal, self.jwt_secret))
+        self.assertEqual(self.client.get("/api/dashboard", headers={"Authorization": f"Bearer {portal}"}).status_code, 401)
+
+        base = decode_jwt(staff, self.jwt_secret)
+        for field, bad_value in (
+            ("iss", "wrong-issuer"),
+            ("aud", "wrong-audience"),
+            ("scope", "patient_portal"),
+        ):
+            forged = dict(base)
+            forged[field] = bad_value
+            token = pyjwt.encode(forged, self.jwt_secret, algorithm="HS256")
+            self.assertIsNone(decode_jwt(token, self.jwt_secret), field)
+            self.assertEqual(self.client.get("/api/dashboard", headers={"Authorization": f"Bearer {token}"}).status_code, 401)
+        no_tv = {k: v for k, v in base.items() if k != "tv"}
+        token = pyjwt.encode(no_tv, self.jwt_secret, algorithm="HS256")
+        self.assertIsNone(decode_jwt(token, self.jwt_secret))
+        # Valid claims are explicitly bound to this installation.
+        self.assertEqual(JWT_ISSUER, "khai-hospital-os")
+        self.assertEqual(JWT_AUDIENCE, "khai-hospital-os-staff")
+
+    def test_failed_login_audit_and_per_account_throttle_across_ips(self):
+        statuses = [
+            self._login("ghost.user", "wrong-password-123", f"10.19.0.{i}").status_code
+            for i in range(1, 12)
+        ]
+        self.assertEqual(statuses[:10], [401] * 10)
+        self.assertEqual(statuses[10], 429)
+        conn = connect(self.db_path)
+        failures = conn.execute(
+            "SELECT COUNT(*) AS c FROM audit_log WHERE action = 'staff_login_failed' AND actor = 'unknown'"
+        ).fetchone()["c"]
+        conn.close()
+        self.assertEqual(failures, 10)
+        conn.close()
+        conn = connect(self.db_path)
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_password_rotation_revokes_other_sessions(self):
+        old_token = self._login("admin").get_json()["token"]
+        headers = {"Authorization": f"Bearer {old_token}"}
+        r = self.client.post(
+            "/api/auth/change-password",
+            headers=headers,
+            json={"current_password": DEFAULT_STAFF_PASSWORD, "new_password": "rotated-strong-passphrase-2026"},
+        )
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertTrue(body["ok"] and body["other_sessions_revoked"])
+        new_token = body["token"]
+        old_check = self.client.get("/api/admin/readiness", headers=headers)
+        self.assertEqual(old_check.status_code, 401)
+        self.assertEqual(old_check.get_json()["error"], "session_revoked")
+        self.assertEqual(
+            self.client.get("/api/admin/readiness", headers={"Authorization": f"Bearer {new_token}"}).status_code,
+            200,
+        )
+        self.assertEqual(self._login("admin", DEFAULT_STAFF_PASSWORD, "10.19.1.5").status_code, 401)
+        self.assertEqual(self._login("admin", "rotated-strong-passphrase-2026", "10.19.1.6").status_code, 200)
+        conn = connect(self.db_path)
+        self.assertGreaterEqual(
+            conn.execute("SELECT COUNT(*) AS c FROM audit_log WHERE action = 'password_rotated'").fetchone()["c"], 1
+        )
+        self.assertTrue(verify_audit_chain(conn)["valid"])
+        conn.close()
+
+    def test_shadow_audit_triggers_enforce_append_only(self):
+        from khai_hospital.shadow import append_shadow_audit, connect_shadow_db, verify_shadow_audit_chain
+
+        shadow_path = os.path.join(self.tmpdir.name, "shadow.db")
+        sconn = connect_shadow_db(shadow_path)
+        append_shadow_audit(
+            sconn, actor="reviewer", role="admin", action="shadow_proposal_review",
+            resource_type="proposal", resource_id="p1",
+        )
+        sconn.commit()
+        with self.assertRaises(sqlite3.IntegrityError):
+            sconn.execute("UPDATE shadow_audit SET action = 'tampered' WHERE id = 1")
+        with self.assertRaises(sqlite3.IntegrityError):
+            sconn.execute("DELETE FROM shadow_audit WHERE id = 1")
+        self.assertTrue(verify_shadow_audit_chain(sconn)["valid"])
+        sconn.close()
+
+    def test_production_refuses_demo_seed_and_extra_security_headers(self):
+        base = {
+            "ENV": "production",
+            "DATA_DIR": self.tmpdir.name,
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "production-test-jwt-secret-at-least-32-bytes",
+            "PAYMENT_WEBHOOK_SECRET": "production-webhook-secret-at-least-32-bytes",
+        }
+        with self.assertRaises(RuntimeError):
+            load_config({**base, "SEED_DEMO": True})
+        # Override must be honored (not ignored in favor of env/default).
+        self.assertFalse(load_config({**base, "SEED_DEMO": False})["SEED_DEMO"])
+        self.assertFalse(load_config(base)["SEED_DEMO"])
+        for path in ("/", "/api/meta", "/portal"):
+            resp = self.client.get(path)
+            resp.get_data()
+            resp.close()  # release file-backed responses
+            self.assertEqual(resp.headers.get("X-DNS-Prefetch-Control"), "off")
+            self.assertEqual(resp.headers.get("Origin-Agent-Cluster"), "?1")
+            self.assertIn("style-src 'self'", resp.headers.get("Content-Security-Policy", ""))
+            if path in ("/api/meta", "/portal"):
+                self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+    def test_admin_user_rotation_revokes_existing_sessions(self):
+        old = self._login("admin").get_json()["token"]
+        admin = {"Authorization": f"Bearer {old}"}
+        r = self.client.post(
+            "/api/admin/users",
+            headers=admin,
+            json={
+                "username": "admin",
+                "display_name": "System Admin",
+                "role": "admin",
+                "department": "Digital Health IT",
+                "password": "rotated-by-admin-2026-strong",
+            },
+        )
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        # Old token is revoked by token_version bump.
+        old_check = self.client.get("/api/admin/readiness", headers=admin)
+        self.assertEqual(old_check.status_code, 401)
+        self.assertEqual(old_check.get_json()["error"], "session_revoked")
+        # New password works.
+        self.assertEqual(self._login("admin", "rotated-by-admin-2026-strong").status_code, 200)
+        self.assertEqual(self._login("admin", DEFAULT_STAFF_PASSWORD).status_code, 401)
+
+    def test_stripe_signature_rejects_malformed_headers(self):
+        from khai_hospital.billing import verify_stripe_signature
+
+        body = b'{"id":"evt_1"}'
+        secret = "whsec_test_stripe_signing_secret_32b"
+        ts = 1_700_000_000
+        sig = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("utf-8") + body, hashlib.sha256).hexdigest()
+        header = f"t={ts},v1={sig}"
+        self.assertTrue(verify_stripe_signature(body, header, secret, now_ts=ts))
+        self.assertTrue(verify_stripe_signature(body, f"t={ts},v1=bad,v1={sig}", secret, now_ts=ts))
+        self.assertFalse(verify_stripe_signature(body, f"t={ts},t={ts + 1},v1={sig}", secret, now_ts=ts))
+        self.assertFalse(verify_stripe_signature(body, "t=" + ts.__str__() + ",v1=" + ",".join(["bad"] * 17), secret, now_ts=ts))
+        self.assertFalse(verify_stripe_signature(body, header + ",x=" + "A" * 2048, secret, now_ts=ts))
 
 
 if __name__ == "__main__":

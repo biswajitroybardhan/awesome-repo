@@ -79,6 +79,7 @@ EXTRA_SURFACES = [
     "docs/EXTERNAL_ASSURANCE_AND_PILOT_HANDOFF.md",
     "docs/CAPABILITY_GAP_REGISTER.md",
     "docs/PAYMENT_GATEWAY_INTEGRATIONS.md",
+    "docs/SECURITY_HARDENING.md",
 ]
 
 _CLI_CMD_RE = re.compile(r'add_parser\(\s*["\']([A-Za-z0-9_-]+)["\']')

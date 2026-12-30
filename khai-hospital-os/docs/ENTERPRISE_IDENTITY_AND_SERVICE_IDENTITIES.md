@@ -1,6 +1,6 @@
 # G-15 / G-17: Enterprise Identity Hooks & Scoped Service Identities
 
-> **Honesty notice:** This is an **in-app enterprise-identity baseline**, not live enterprise SSO or SCIM 2.0. Local PBKDF2 staff passwords and self-issued HS256 JWTs remain the authentication path. No OIDC/SAML protocol exchange, MFA enforcement, live SCIM 2.0 endpoint, external IdP call, or independent IGA/VAPT assurance is implemented. Consequently `sso_scim` remains `not_yet_evidenced` in `/api/admin/readiness` even when planning flags are set. Browser CSP (`style-src 'self'`, no inline scripts/styles, `connect-src 'self'`) and all clinical safety boundaries are unchanged.
+> **Honesty notice:** This is an **in-app enterprise-identity baseline**, not live enterprise SSO or SCIM 2.0. Local scrypt staff passwords (legacy PBKDF2 upgrade path) and scope-bound self-issued HS256 staff JWTs remain the authentication path. No OIDC/SAML protocol exchange, MFA enforcement, live SCIM 2.0 endpoint, external IdP call, or independent IGA/VAPT assurance is implemented. Consequently `sso_scim` remains `not_yet_evidenced` in `/api/admin/readiness` even when planning flags are set. Browser CSP (`style-src 'self'`, no inline scripts/styles, `connect-src 'self'`) and all clinical safety boundaries are unchanged.
 
 ## Shipped components
 

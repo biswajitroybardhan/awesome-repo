@@ -137,6 +137,17 @@ def init_shadow_db(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_shadow_proposals_run ON shadow_proposals(run_uid);
         CREATE INDEX IF NOT EXISTS idx_shadow_proposals_status ON shadow_proposals(review_status);
+
+        CREATE TRIGGER IF NOT EXISTS trg_shadow_audit_no_update
+        BEFORE UPDATE ON shadow_audit
+        BEGIN
+            SELECT RAISE(ABORT, 'shadow_audit is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_shadow_audit_no_delete
+        BEFORE DELETE ON shadow_audit
+        BEGIN
+            SELECT RAISE(ABORT, 'shadow_audit is append-only');
+        END;
         """
     )
     conn.commit()
