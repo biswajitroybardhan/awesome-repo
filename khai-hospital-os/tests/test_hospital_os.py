@@ -7539,6 +7539,50 @@ class PaymentGatewayIntegrationTests(unittest.TestCase):
         self.assertTrue(verify_audit_chain(conn)["valid"])
         conn.close()
 
+        # A validly signed event must also match the stored order and checkout session.
+        swapped = {
+            "id": "evt_stripe_swapped_session",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_other_session",
+                    "amount_total": int(round(order["total_amount"] * 100)),
+                    "currency": order["currency"].lower(),
+                    "metadata": {"invoice_uid": order["invoice_uid"], "order_uid": order["order_uid"]},
+                }
+            },
+        }
+        sbody = json.dumps(swapped).encode("utf-8")
+        r3 = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=sbody,
+            headers={"Content-Type": "application/json", "Stripe-Signature": self._stripe_sig(sbody, self.STRIPE_WEBHOOK_SECRET)},
+        )
+        self.assertEqual(r3.status_code, 400)
+        self.assertEqual(r3.get_json()["message"], "webhook_session_mismatch")
+
+        wrong_order = json.dumps(
+            {
+                "id": "evt_stripe_swapped_order",
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "id": "cs_test_live_1",
+                        "amount_total": int(round(order["total_amount"] * 100)),
+                        "currency": order["currency"].lower(),
+                        "metadata": {"invoice_uid": order["invoice_uid"], "order_uid": "ORD-OTHER"},
+                    }
+                },
+            }
+        ).encode("utf-8")
+        r4 = self.client.post(
+            "/api/billing/webhooks/payment",
+            data=wrong_order,
+            headers={"Content-Type": "application/json", "Stripe-Signature": self._stripe_sig(wrong_order, self.STRIPE_WEBHOOK_SECRET)},
+        )
+        self.assertEqual(r4.status_code, 400)
+        self.assertEqual(r4.get_json()["message"], "webhook_order_mismatch")
+
     def test_admin_gateway_reconciliation_is_read_only_and_rbac_gated(self):
         sandbox_order, _ = self._create_live_order(payment_method="stripe_card")
         # Sandbox/no-key fallback path: force provider_mode to sandbox in DB.

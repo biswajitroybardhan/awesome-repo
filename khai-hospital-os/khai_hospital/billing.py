@@ -775,12 +775,24 @@ def process_payment_webhook(
                 raise
             raise ValueError("webhook_amount_invalid") from exc
 
+    order_row = conn.execute(
+        "SELECT order_uid, provider_mode, provider_session_id FROM consumer_orders WHERE invoice_uid = ?",
+        (invoice_uid,),
+    ).fetchone()
     if provider in ("stripe", "razorpay"):
-        order_row = conn.execute(
-            "SELECT provider_mode FROM consumer_orders WHERE invoice_uid = ?", (invoice_uid,)
-        ).fetchone()
         if order_row and order_row["provider_mode"] not in ("sandbox", f"{provider}_live"):
             raise ValueError("webhook_provider_mismatch")
+    if order_row:
+        payload_order_uid = str(payload.get("order_uid") or "").strip()
+        if payload_order_uid and payload_order_uid != str(order_row["order_uid"]):
+            raise ValueError("webhook_order_mismatch")
+        payload_session = str(payload.get("provider_session_id") or "").strip()
+        stored_session = str(order_row["provider_session_id"] or "").strip()
+        # Only compare when the payload carries the same checkout/link object kind we store.
+        # (Stripe invoices/subscriptions and some Razorpay entities use different IDs.)
+        comparable_session = payload_session.startswith(("cs_", "plink_"))
+        if comparable_session and stored_session and payload_session != stored_session:
+            raise ValueError("webhook_session_mismatch")
 
     ts = now_iso()
     conn.execute(
