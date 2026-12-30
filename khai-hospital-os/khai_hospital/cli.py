@@ -336,6 +336,68 @@ def cmd_dr_readiness(args: argparse.Namespace) -> int:
     return 0 if result["evidence_gap"]["status"] == "evidenced" else 2
 
 
+def cmd_go_live_status(args: argparse.Namespace) -> int:
+    """PHI-free operator go-live bundle: readiness + DR + security.txt + webhook config status."""
+    from .assurance import compute_control_evidence_map
+    from .sales import compute_buyer_readiness
+
+    cfg = load_config()
+    conn = connect(cfg["DB_PATH"])
+    init_db(conn)
+    try:
+        readiness = compute_buyer_readiness(conn, cfg)
+        control = compute_control_evidence_map(readiness["readiness_checks"], readiness["evidence_gaps"])
+    finally:
+        conn.close()
+    dr = evaluate_dr_readiness(cfg)
+    contact = str(cfg.get("SECURITY_CONTACT") or "").strip()
+    base = str(cfg.get("PUBLIC_BASE_URL") or "").strip()
+    payload = {
+        "kind": "khai_go_live_status_v1",
+        "generated_at": now_iso(),
+        "phi_free": True,
+        "app": {"name": cfg.get("APP_NAME"), "version": cfg.get("VERSION"), "env": cfg.get("ENV")},
+        "readiness": {
+            "score": readiness.get("readiness_score", {}),
+            "failed_checks": [c["id"] for c in readiness.get("readiness_checks", []) if not c.get("ok")],
+            "evidence_gaps": [{"id": g["id"], "status": g["status"]} for g in readiness.get("evidence_gaps", [])],
+        },
+        "control_evidence": {
+            "status_counts": control.get("status_counts", {}),
+            "not_ready_controls": [
+                {"id": c["id"], "status": c["status"]} for c in control.get("controls", []) if c.get("status") not in ("implemented_in_app", "implemented_config_verified")
+            ],
+        },
+        "dr_drill": {
+            "status": (dr.get("evidence_gap") or {}).get("status"),
+            "ok": dr.get("ok"),
+            "report_path_configured": bool(str(cfg.get("DR_DRILL_REPORT_PATH") or "").strip()),
+            "targets_configured": bool(cfg.get("DR_RPO_MINUTES") and cfg.get("DR_RTO_MINUTES")),
+        },
+        "security_txt": {
+            "contact_configured": bool(contact) and contact != "mailto:security@example.invalid",
+            "public_https_base_url": base.lower().startswith("https://") and not base.lower().startswith(("https://127.0.0.1", "https://localhost")),
+            "policy_configured": bool(str(cfg.get("SECURITY_POLICY_URL") or "").strip()),
+        },
+        "webhooks": {
+            "generic_webhook_secret_configured": bool(str(cfg.get("PAYMENT_WEBHOOK_SECRET") or "").strip())
+            and str(cfg.get("PAYMENT_WEBHOOK_SECRET") or "") != "dev-webhook-secret-change-in-prod",
+            "stripe_configured": bool(cfg.get("STRIPE_SECRET_KEY")) and bool(cfg.get("STRIPE_WEBHOOK_SECRET")),
+            "razorpay_configured": bool(cfg.get("RAZORPAY_KEY_ID")) and bool(cfg.get("RAZORPAY_KEY_SECRET")) and bool(cfg.get("RAZORPAY_WEBHOOK_SECRET")),
+        },
+        "limits": "Configuration/readiness snapshot only. Not external assurance, not HA/failover proof, and not clinical/regulatory clearance.",
+    }
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        _write_text_lf(out, json.dumps(payload, indent=2, sort_keys=False) + "\n")
+        print(f"Wrote PHI-free go-live status to {out}")
+    else:
+        print(json.dumps(payload, indent=2, sort_keys=False))
+    score = payload["readiness"]["score"]
+    return 0 if score.get("passed") == score.get("total") and score.get("total") else 2
+
+
 def cmd_sbom(args: argparse.Namespace) -> int:
     cfg = load_config()
     out = Path(args.output)
@@ -460,6 +522,10 @@ def main() -> int:
     p_dr = sub.add_parser("dr-readiness", help="Evaluate RPO/RTO targets and latest recorded restore drill")
     p_dr.add_argument("--report", default=None, help="Override drill report JSON path")
     p_dr.set_defaults(func=cmd_dr_readiness)
+
+    p_golive = sub.add_parser("go-live-status", help="PHI-free go-live bundle (readiness, DR drill, security.txt, webhook config)")
+    p_golive.add_argument("--output", default=None, help="Optional JSON output path")
+    p_golive.set_defaults(func=cmd_go_live_status)
 
     p_sbom = sub.add_parser("sbom", help="Export a CycloneDX JSON SBOM (Python deps) for CRA/NIS2 procurement")
     p_sbom.add_argument("--output", required=True, help="Output JSON path")
