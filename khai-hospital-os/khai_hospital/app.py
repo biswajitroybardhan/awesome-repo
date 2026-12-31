@@ -382,6 +382,12 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     app = Flask(__name__, static_folder=static_dir, static_url_path="/static")
     app.config["JSON_SORT_KEYS"] = False
     app.config["MAX_CONTENT_LENGTH"] = cfg.get("MAX_CONTENT_LENGTH", 2 * 1024 * 1024)
+    # No browser sessions/cookies are used (JWT bearer auth), but set a stable
+    # secret so Flask's session/signing surfaces are never left at default.
+    app.config["SECRET_KEY"] = cfg.get("JWT_SECRET") or os.urandom(32).hex()
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["SESSION_COOKIE_SECURE"] = bool(cfg.get("ENV") == "production")
 
     limiter = Limiter(
         app=app,
@@ -399,6 +405,11 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.errorhandler(429)
     def _rate_limited(e):
         return jsonify({"error": "rate_limited", "message": "Too many requests, try again later."}), 429
+
+    @app.errorhandler(500)
+    def _internal_error(_e):
+        # Never leak stack traces or internal exception details to clients.
+        return jsonify({"error": "internal_error", "message": "An internal error occurred."}), 500
 
     crypto = CryptoBox(cfg["DATA_KEY"])
 
@@ -515,9 +526,10 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         resp.headers["X-Permitted-Cross-Domain-Policies"] = "none"
         resp.headers["X-DNS-Prefetch-Control"] = "off"
         resp.headers["Origin-Agent-Cluster"] = "?1"
+        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
         resp.headers["Cache-Control"] = (
             "no-store"
-            if request.path.startswith(("/api/", "/fhir/", "/portal"))
+            if request.path.startswith(("/api/", "/fhir/", "/portal", "/metrics", "/readyz", "/healthz"))
             else resp.headers.get("Cache-Control", "no-cache")
         )
         resp.headers["Content-Security-Policy"] = (
@@ -772,10 +784,11 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         try:
             g.db.execute("SELECT 1").fetchone()
             token = g.crypto.encrypt_text("probe")
-            assert g.crypto.decrypt_text(token) == "probe"
-            return jsonify({"ready": True, "env": cfg["ENV"]})
-        except Exception as exc:
-            return jsonify({"ready": False, "error": str(exc)}), 503
+            if g.crypto.decrypt_text(token) != "probe":
+                return jsonify({"ready": False}), 503
+            return jsonify({"ready": True})
+        except Exception:
+            return jsonify({"ready": False}), 503
 
     @app.get("/metrics")
     def metrics():

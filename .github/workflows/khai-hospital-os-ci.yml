@@ -92,11 +92,23 @@ jobs:
 
       - name: Install dependencies
         if: needs.changes.outputs.code_changed == 'true'
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt pip-audit
+
+      - name: Dependency vulnerability scan (pip-audit)
+        if: needs.changes.outputs.code_changed == 'true'
+        run: |
+          # CVE-2026-137940 (pillow ImageMath INT32_MIN DoS): no upstream fix version
+          # published at scan time; this app does not evaluate ImageMath on untrusted
+          # mode-I images. Remove ignore once an upstream fix is released.
+          python -m pip_audit -r requirements.txt --progress-spinner off --ignore-vuln CVE-2026-137940
 
       - name: Compile check
         if: needs.changes.outputs.code_changed == 'true'
         run: python -m compileall -q khai_hospital tests
+
+      - name: Static security lint (bandit, high severity/confidence)
+        if: needs.changes.outputs.code_changed == 'true'
+        run: python -m pip install bandit && python -m bandit -r khai_hospital -lll -iii -q
 
       - name: Unit/API tests (no Playwright E2E)
         if: needs.changes.outputs.code_changed == 'true'
@@ -130,7 +142,15 @@ jobs:
 
       - name: Install dependencies
         if: needs.changes.outputs.code_changed == 'true'
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt pip-audit
+
+      - name: Dependency vulnerability scan (pip-audit)
+        if: needs.changes.outputs.code_changed == 'true'
+        run: |
+          # CVE-2026-137940 (pillow ImageMath INT32_MIN DoS): no upstream fix version
+          # published at scan time; this app does not evaluate ImageMath on untrusted
+          # mode-I images. Remove ignore once an upstream fix is released.
+          python -m pip_audit -r requirements.txt --progress-spinner off --ignore-vuln CVE-2026-137940
 
       - name: Install Playwright Python package
         if: needs.changes.outputs.code_changed == 'true'
@@ -143,6 +163,10 @@ jobs:
       - name: Compile check
         if: needs.changes.outputs.code_changed == 'true'
         run: python -m compileall -q khai_hospital tests
+
+      - name: Static security lint (bandit, high severity/confidence)
+        if: needs.changes.outputs.code_changed == 'true'
+        run: python -m pip install bandit && python -m bandit -r khai_hospital -lll -iii -q
 
       - name: Playwright UI E2E
         if: needs.changes.outputs.code_changed == 'true'

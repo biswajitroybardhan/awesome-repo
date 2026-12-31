@@ -7878,6 +7878,37 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertEqual(self._login("admin", "rotated-by-admin-2026-strong").status_code, 200)
         self.assertEqual(self._login("admin", DEFAULT_STAFF_PASSWORD).status_code, 401)
 
+    def test_error_handling_and_hardened_response_headers(self):
+        # Unexpected exceptions never leak tracebacks or internal messages.
+        @self.app.get("/api/_security_test_boom")
+        def _boom():
+            raise RuntimeError("internal-secret-do-not-leak")
+
+        r = self.client.get("/readyz")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json(), {"ready": True})
+        self.assertEqual(r.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(r.headers.get("X-Robots-Tag"), "noindex, nofollow")
+        self.assertEqual(self.client.get("/healthz").headers.get("Cache-Control"), "no-store")
+        self.assertEqual(self.client.get("/metrics").headers.get("Cache-Control"), "no-store")
+
+        app_cfg = self.app.config.copy()
+        app_cfg["TESTING"] = False
+        app_cfg["PROPAGATE_EXCEPTIONS"] = False
+        original = self.app.config.copy()
+        try:
+            self.app.config.update(app_cfg)
+            err = self.client.get("/api/_security_test_boom")
+            self.assertEqual(err.status_code, 500)
+            self.assertEqual(err.get_json(), {"error": "internal_error", "message": "An internal error occurred."})
+            self.assertNotIn("internal-secret-do-not-leak", err.get_data(as_text=True))
+        finally:
+            self.app.config.clear()
+            self.app.config.update(original)
+        self.assertEqual(self.app.config["SECRET_KEY"], self.jwt_secret)
+        self.assertTrue(self.app.config["SESSION_COOKIE_HTTPONLY"])
+        self.assertTrue(self.app.config["SESSION_COOKIE_SECURE"] is False)
+
     def test_go_live_status_cli_is_phi_free_and_honest(self):
         import argparse
         from khai_hospital.cli import cmd_go_live_status

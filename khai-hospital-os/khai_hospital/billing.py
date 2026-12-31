@@ -1087,8 +1087,11 @@ def _create_stripe_checkout_session(
         for idx, method_type in enumerate(_stripe_payment_methods(payment_method, currency)):
             fields[f"payment_method_types[{idx}]"] = method_type
     form = urllib.parse.urlencode(fields).encode("utf-8")
+    stripe_url = "https://api.stripe.com/v1/checkout/sessions"
+    if urllib.parse.urlparse(stripe_url).scheme != "https":
+        raise ValueError("provider_url_must_be_https")
     req = urllib.request.Request(
-        "https://api.stripe.com/v1/checkout/sessions",
+        stripe_url,
         data=form,
         headers={
             "Authorization": f"Bearer {stripe_key}",
@@ -1098,7 +1101,7 @@ def _create_stripe_checkout_session(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
         data = json.loads(resp.read().decode("utf-8"))
         return data["id"], data["url"]
 
@@ -1125,13 +1128,16 @@ def _create_razorpay_payment_link(
             "notes": {"order_uid": order_uid, "invoice_uid": invoice_uid},
         }
     ).encode("utf-8")
+    rz_url = "https://api.razorpay.com/v1/payment_links"
+    if urllib.parse.urlparse(rz_url).scheme != "https":
+        raise ValueError("provider_url_must_be_https")
     req = urllib.request.Request(
-        "https://api.razorpay.com/v1/payment_links",
+        rz_url,
         data=payload,
         headers={"Authorization": f"Basic {auth_token}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
         data = json.loads(resp.read().decode("utf-8"))
         return str(data["id"]), str(data.get("short_url") or "")
 
@@ -1370,8 +1376,10 @@ def reconcile_gateway_order(cfg: dict[str, Any], order: dict[str, Any]) -> dict[
         status_fields = ("status",)
         amount_fields = ("amount",)
 
+    if urllib.parse.urlparse(url).scheme != "https":
+        raise ValueError("provider_url_must_be_https")
     req = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
         data = json.loads(resp.read().decode("utf-8"))
     result["remote_checked"] = True
     result["remote_status"] = next((str(data[k]) for k in status_fields if data.get(k)), "unknown")

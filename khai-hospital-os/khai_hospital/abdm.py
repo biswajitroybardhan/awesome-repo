@@ -1400,7 +1400,14 @@ def mark_outbox_sent(conn: sqlite3.Connection, message_id: str, *, success: bool
 # ── Status and conformance ───────────────────────────────────────────────────
 
 
+_COUNT_TABLES = {
+    "abdm_identities", "abdm_patient_links", "abdm_consents", "abdm_care_contexts",
+    "abdm_transactions", "abdm_data_transfers", "abdm_fetch_events", "abdm_outbox",
+}
+
 def _count(conn: sqlite3.Connection, table: str, where: str = "", params: tuple[Any, ...] = ()) -> int:
+    if table not in _COUNT_TABLES:
+        raise ValueError("unsupported_table")
     row = conn.execute(f"SELECT COUNT(*) AS c FROM {table} {where}", params).fetchone()
     return int(row["c"]) if row else 0
 

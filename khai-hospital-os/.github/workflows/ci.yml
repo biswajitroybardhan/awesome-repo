@@ -37,6 +37,11 @@ jobs:
       - name: Bytecode compile check
         run: python -m compileall -q khai_hospital tests tools
 
+      - name: Static security lint (bandit, high severity/confidence)
+        run: |
+          python -m pip install bandit
+          python -m bandit -r khai_hospital -lll -iii -q
+
       - name: Dependency vulnerability scan (pip-audit)
         run: |
           # CVE-2026-137940 (pillow ImageMath INT32_MIN DoS): no upstream fix version
