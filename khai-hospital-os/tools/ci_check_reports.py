@@ -60,7 +60,8 @@ def main() -> int:
 
     for name in ("poc-report.json", "conformance-report.json", "manifest.json", "rfp-matrix.json",
                  "rfp-matrix.csv", "jurisdictions-all.json", "jurisdictions-sg.csv", "evidence-sources.json",
-                 "acr-draft.json", "counsel-review-summary.json", "committee-evidence.json", "committee-evidence.csv"):
+                 "acr-draft.json", "counsel-review-summary.json", "committee-evidence.json", "committee-evidence.csv",
+                 "go-live-status.json"):
         text = (d / name).read_text(encoding="utf-8")
         for forbidden in FORBIDDEN:
             check(forbidden not in text, f"Potential PHI '{forbidden}' in {name}")
@@ -79,6 +80,12 @@ def main() -> int:
     csum = committee.get("summary", {})
     check(csum.get("phi_free") is True and committee.get("evidence", {}).get("phi_free") is True,
           "Committee evidence report not marked PHI-free")
+
+    golive = _load(d, "go-live-status.json")
+    check(golive.get("kind") == "khai_go_live_status_v1", "Unexpected go-live status kind")
+    check(golive.get("phi_free") is True, "Go-live status not marked PHI-free")
+    check(isinstance(golive.get("readiness", {}).get("score", {}).get("total"), int), "Go-live readiness score missing")
+    check("dr_drill" in golive and "webhooks" in golive and "security_txt" in golive, "Go-live status incomplete")
     check(csum.get("constitution_status") == "not_constituted" and csum.get("committees") == 0,
           "Default committee state must be not_constituted (no seeded committees)")
     check(csum.get("hospital_constituted_committee_verified") is False
@@ -91,7 +98,7 @@ def main() -> int:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(json.dumps({"ok": True, "checked_reports": 12, "phi_free": True}, indent=2))
+    print(json.dumps({"ok": True, "checked_reports": 13, "phi_free": True}, indent=2))
     return 0
 
 
