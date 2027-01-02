@@ -21,6 +21,12 @@
 5. Connect Mirth Connect / Rhapsody to `POST /api/hl7/ingest` (accepts raw MLLP + UTF-8/GB18030 and returns standard HL7 `ACK`) and Orthanc/PACS to `POST /api/dicomweb/studies`.
 6. Point Stripe webhooks (`Stripe-Signature`, `STRIPE_WEBHOOK_SECRET`) and Razorpay webhooks (`X-Razorpay-Signature`, `RAZORPAY_WEBHOOK_SECRET`) to `POST /api/billing/webhooks/payment`; generic relays may use `X-Khai-Signature` (HMAC-SHA256 with `KHAI_PAYMENT_WEBHOOK_SECRET`). See `docs/PAYMENT_GATEWAY_INTEGRATIONS.md`.
 
+## Go-live bundle (operator, PHI-free)
+- Run `python -m khai_hospital.cli go-live-status --output go-live-status.json` and review failed checks / control gaps (no PHI, no secrets).
+- Run `python -m khai_hospital.cli backup-db --output <secure-backup>` then `python -m khai_hospital.cli drill-restore --source <secure-backup> --target <isolated-restore-db> --report dr_drill_report.json`.
+- Run `python -m khai_hospital.cli dr-readiness --report dr_drill_report.json` and confirm the report is stored as staged drill evidence only (not HA/failover/independent assurance).
+- Confirm signed Stripe/Razorpay webhooks and live charge/refund/bank-settlement reconciliation; keep admin reconcile read-only.
+
 ## B. External Real-World Actions Required From Your Team / Partners
 
 These cannot be automated in source code and must be completed before onboarding real patients:
