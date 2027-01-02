@@ -45,13 +45,13 @@ All artefacts below are reproducible from source, synthetic or PHI-free, and mak
 
 | Artefact | Command / endpoint | What it proves — and what it does **not** prove |
 |---|---|---|
-| CI control + PHI + LF gate | `python tools/ci_check_reports.py <dir>` | Verifies 12 generated JSON/CSV reports are passing, PHI-free and LF-only (`checked_reports: 12`, `ok: true`, `phi_free: true`). Does not verify external assurance. |
+| CI control + PHI + LF gate | `python tools/ci_check_reports.py <dir>` | Verifies 13 generated JSON/CSV reports are passing, PHI-free and LF-only (`checked_reports: 13`, `ok: true`, `phi_free: true`). Does not verify external assurance. |
 | Software POC harness | `python tools/poc_harness.py --json poc-report.json` | In-repo safety/config controls pass on harness fixtures (`status: pass`, `phi_free: true`). Not a site clinical POC (G-11). |
 | Synthetic conformance fixtures | `python tools/validate_conformance_fixtures.py --json conformance-report.json` | Bundled N-09 synthetic fixtures validate structurally. Not terminology/US Core/ABDM certification (G-07/G-08). |
-| Air-gap manifest + verifier | `installer-manifest` / `installer-verify` | SHA-256 integrity of repo files and 22 schema migrations listed (`file_count` > 50). Not a code-signed binary or third-party build attestation. |
+| Air-gap manifest + verifier | `installer-manifest` / `installer-verify` | SHA-256 integrity of repo files and 23 schema migrations listed (`file_count` > 50). Not a code-signed binary or third-party build attestation. |
 | RFP / RFI matrix | `rfp-matrix --format json/csv` | 13 requirement rows with `live_evidence` schema fingerprint, explicit status (`external_not_yet_evidenced`, `partial`, etc.) and `claim_limit`. |
 | Jurisdiction packs | `jurisdiction-pack --region ALL/SG` | Engineering draft CN/SG/AU compliance cross-walks marked PHI-free and non-legal-advice. Not counsel sign-off. |
-| Evidence-source validator | `evidence-sources` | `unresolved: []`, `checked: 101`, `n03_criteria: 13`, `extra_surfaces: 52` — cited inspectable files/routes/CLI commands exist. Existence of surface ≠ external evidence. |
+| Evidence-source validator | `evidence-sources` | `unresolved: []`, `checked: 102`, `n03_criteria: 13`, `extra_surfaces: 53` — cited inspectable files/routes/CLI commands exist. Existence of surface ≠ external evidence. |
 | ACR draft worksheet | `acr-draft` | `conformance_status: draft_not_conformance`, `independent_assessment: false`, `assistive_technology_user_testing: false`. Not an ACR/VPAT. |
 | Counsel review summary | `counsel-review-summary` | Default `reviewed_scopes: 0` — honestly shows zero legal reviews recorded. |
 | Committee summary + decision evidence | `committee-evidence --format json/csv` or `/api/governance/committee/evidence-export` | Default `constitution_status: "not_constituted"`, `committees: 0`, `clinical_actions_executed: 0`, `regulatory_clearance: false`. Per-decision exports show positions, dissent/refusal, COI/recusal summary and independent review evidence when humans record them — never executes clinical actions. |

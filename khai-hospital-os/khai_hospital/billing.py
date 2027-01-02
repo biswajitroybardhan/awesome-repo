@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import re
+import secrets
 import sqlite3
 import time
 import urllib.parse
@@ -1197,9 +1198,12 @@ def create_consumer_checkout(
     total_amount = round(subtotal + tax_amount, 2)
     line_items.append({"item": pricing["tax_name"], "amount": tax_amount})
 
-    order_uid = f"ORD-{uuid.uuid4().hex[:8].upper()}"
-    inv_uid = f"INV-{uuid.uuid4().hex[:8].upper()}"
-    sub_uid = f"SUB-{uuid.uuid4().hex[:8].upper()}"
+    # 128-bit IDs + a 256-bit per-order capability token: public order polling,
+    # receipt downloads, and sandbox confirmation cannot be guessed by ID alone.
+    order_uid = f"ORD-{uuid.uuid4().hex.upper()}"
+    inv_uid = f"INV-{uuid.uuid4().hex.upper()}"
+    sub_uid = f"SUB-{uuid.uuid4().hex.upper()}"
+    order_access_token = secrets.token_urlsafe(32)
     ts = now_iso()
 
     conn.execute(
@@ -1255,8 +1259,8 @@ def create_consumer_checkout(
     pre_pcode = target_participant_code.upper() if target_participant_code else ""
     conn.execute(
         """INSERT INTO consumer_orders
-           (order_uid, invoice_uid, buyer_name, buyer_email, audience, plan_code, billing_cycle, region_code, currency, subtotal, tax_amount, total_amount, payment_method, provider_mode, provider_session_id, checkout_url, status, participant_code, accepted_terms_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           (order_uid, invoice_uid, buyer_name, buyer_email, audience, plan_code, billing_cycle, region_code, currency, subtotal, tax_amount, total_amount, payment_method, provider_mode, provider_session_id, checkout_url, status, participant_code, order_access_token, accepted_terms_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             order_uid,
             inv_uid,
@@ -1276,6 +1280,7 @@ def create_consumer_checkout(
             checkout_url,
             "active" if total_amount == 0 else "pending_payment",
             pre_pcode,
+            order_access_token,
             ts,
             ts,
         ),

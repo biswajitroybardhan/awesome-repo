@@ -92,7 +92,7 @@ class HospitalOSTestCase(unittest.TestCase):
     def test_health_meta_and_metrics(self):
         r1 = self.client.get("/healthz")
         self.assertEqual(r1.status_code, 200)
-        self.assertEqual(r1.get_json()["active_region"], "SG")
+        self.assertEqual(r1.get_json(), {"status": "ok"})
 
         r2 = self.client.get("/api/meta")
         self.assertEqual(r2.status_code, 200)
@@ -101,6 +101,8 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertEqual(codes, {"CN", "SG", "AU", "IN", "EU", "US"})
         self.assertIn("zh-CN", meta["i18n"])
         self.assertIn("ar", meta["i18n"])
+        self.assertNotIn("owner", meta)
+        self.assertNotIn("demo_seeded", meta)
 
         r3 = self.client.get("/metrics")
         self.assertEqual(r3.status_code, 200)
@@ -1086,13 +1088,57 @@ class HospitalOSTestCase(unittest.TestCase):
         self.assertAlmostEqual(ord_data["subtotal"], 499.0)
         self.assertAlmostEqual(ord_data["tax_amount"], round(499 * 0.18, 2))
 
-        r_conf = self.client.post(f"/api/store/checkout/{ord_data['order_uid']}/confirm-sandbox", json={})
+        token = ord_data["order_access_token"]
+        self.assertGreaterEqual(len(token), 40)
+        self.assertGreaterEqual(len(ord_data["order_uid"]), 32)
+        # Public order endpoints require the unguessable per-order capability token.
+        self.assertEqual(
+            self.client.post(f"/api/store/checkout/{ord_data['order_uid']}/confirm-sandbox", json={}).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/store/checkout/{ord_data['order_uid']}/confirm-sandbox",
+                json={},
+                headers={"X-Order-Access-Token": "wrong-token"},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/store/orders/{ord_data['order_uid']}").status_code, 404
+        )
+        self.assertEqual(
+            self.client.get(f"/api/store/orders/{ord_data['order_uid']}/receipt.pdf").status_code, 404
+        )
+
+        r_conf = self.client.post(
+            f"/api/store/checkout/{ord_data['order_uid']}/confirm-sandbox",
+            json={},
+            headers={"X-Order-Access-Token": token},
+        )
         self.assertEqual(r_conf.status_code, 200)
         act_ord = r_conf.get_json()["order"]
         self.assertEqual(act_ord["status"], "active")
         self.assertTrue(act_ord["license_key"].startswith("KHAI-"))
 
-        r_pdf = self.client.get(f"/api/store/orders/{ord_data['order_uid']}/receipt.pdf")
+        r_status = self.client.get(
+            f"/api/store/orders/{ord_data['order_uid']}",
+            headers={"X-Order-Access-Token": token},
+        )
+        self.assertEqual(r_status.status_code, 200)
+        self.assertNotIn("order_access_token", r_status.get_json()["order"])
+        self.assertNotIn("device_sync_token", r_status.get_json()["order"])
+
+        self.assertEqual(
+            self.client.get(
+                f"/api/store/orders/{ord_data['order_uid']}/receipt.pdf?access_token={token}"
+            ).status_code,
+            404,
+        )
+        r_pdf = self.client.get(
+            f"/api/store/orders/{ord_data['order_uid']}/receipt.pdf",
+            headers={"X-Order-Access-Token": token},
+        )
         self.assertEqual(r_pdf.status_code, 200)
         self.assertEqual(r_pdf.mimetype, "application/pdf")
         self.assertTrue(r_pdf.data.startswith(b"%PDF-"))
@@ -1850,7 +1896,11 @@ class HospitalOSTestCase(unittest.TestCase):
         )
         self.assertEqual(r_co.status_code, 201)
         ord_uid = r_co.get_json()["order"]["order_uid"]
-        r_conf = self.client.post(f"/api/store/checkout/{ord_uid}/confirm-sandbox", json={})
+        r_conf = self.client.post(
+            f"/api/store/checkout/{ord_uid}/confirm-sandbox",
+            json={},
+            headers={"X-Order-Access-Token": r_co.get_json()["order"]["order_access_token"]},
+        )
         self.assertEqual(r_conf.status_code, 200)
         act = r_conf.get_json()["order"]
         self.assertEqual(act["teleconsult_credits"], 6)
@@ -4751,7 +4801,7 @@ class OnboardingAndTrainingTests(unittest.TestCase):
         manifest = build_installer_manifest(root)
         self.assertEqual(manifest["kind"], "khai_airgap_manifest_v1")
         self.assertGreater(manifest["file_count"], 30)
-        self.assertEqual(len(manifest["schema_versions"]), 22)
+        self.assertEqual(len(manifest["schema_versions"]), 23)
         self.assertIn("khai_hospital/app.py", {f["path"] for f in manifest["files"]})
         self.assertEqual(manifest["external_browser_fetches"], 0)
         self.assertIn("placeholders only", manifest["config_template"])
@@ -5036,7 +5086,7 @@ class ProcurementAndJurisdictionTests(unittest.TestCase):
         fp = matrix["fingerprint"]
         self.assertEqual(len(fp["build_sha256"]), 64)
         self.assertEqual(len(fp["config_sha256"]), 64)
-        self.assertEqual(fp["schema_applied_count"], 22)
+        self.assertEqual(fp["schema_applied_count"], 23)
         self.assertGreater(fp["source_file_count"], 45)
         self.assertTrue(fp["phi_free"])
         self.assertIn("Not a signed release attestation", fp["note"])
@@ -7850,6 +7900,50 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertIn("style-src 'self'", resp.headers.get("Content-Security-Policy", ""))
             if path in ("/api/meta", "/portal"):
                 self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+    def test_production_metrics_gate_and_non_loopback_demo_meta_suppression(self):
+        base = {
+            "ENV": "production",
+            "HOST": "0.0.0.0",
+            "DATA_DIR": self.tmpdir.name,
+            "DB_PATH": os.path.join(self.tmpdir.name, "prod-gate.db"),
+            "DATA_KEY": Fernet.generate_key().decode("ascii"),
+            "JWT_SECRET": "production-test-jwt-secret-at-least-32-bytes",
+            "PAYMENT_WEBHOOK_SECRET": "production-webhook-secret-at-least-32-bytes",
+            "SEED_DEMO": False,
+            "METRICS_ACCESS_TOKEN": "prometheus-scraper-token-at-least-32-bytes",
+        }
+        prod = create_app(base)
+        pc = prod.test_client()
+        self.assertEqual(pc.get("/healthz").get_json(), {"status": "ok"})
+        self.assertEqual(pc.get("/metrics").status_code, 404)
+        self.assertEqual(
+            pc.get("/metrics", headers={"Authorization": "Bearer wrong-token"}).status_code, 404
+        )
+        self.assertEqual(
+            pc.get("/metrics", headers={"Authorization": "Bearer prometheus-scraper-token-at-least-32-bytes"}).status_code,
+            200,
+        )
+        self.assertIsNone(pc.get("/api/portal/meta").get_json()["demo"])
+
+        # Even if a demo token exists in DB, a non-loopback host never advertises credentials.
+        from khai_hospital.patient_portal import DEMO_PORTAL_CODE, DEMO_PORTAL_PIN
+        from khai_hospital.security import sha256_hex
+
+        conn = sqlite3.connect(base["DB_PATH"])
+        conn.execute(
+            """INSERT INTO patient_portal_tokens
+               (token_uid, code, token_digest, pin_hash, label, status, expires_at, created_by, created_at)
+               VALUES ('PPT-DEMO-SGP01', 'SGP01', ?, ?, 'Demo patient portal', 'active', '2099-01-01T00:00:00+00:00', 'system_seed', ?)""",
+            (sha256_hex(DEMO_PORTAL_CODE), hash_password(DEMO_PORTAL_PIN), now_iso()),
+        )
+        conn.commit()
+        conn.close()
+        self.assertIsNone(pc.get("/api/portal/meta").get_json()["demo"])
+        # Explicit scraper IP allowlist is an alternative to the bearer token.
+        ip_app = create_app({**base, "DB_PATH": os.path.join(self.tmpdir.name, "prod-ip.db"), "METRICS_ACCESS_TOKEN": "", "METRICS_ALLOWED_IPS": ["127.0.0.1"]})
+        self.assertEqual(ip_app.test_client().get("/metrics").status_code, 200)
+        self.assertEqual(create_app({**base, "DB_PATH": os.path.join(self.tmpdir.name, "prod-closed.db"), "METRICS_ACCESS_TOKEN": "", "METRICS_ALLOWED_IPS": []}).test_client().get("/metrics").status_code, 404)
 
     def test_admin_user_rotation_revokes_existing_sessions(self):
         old = self._login("admin").get_json()["token"]

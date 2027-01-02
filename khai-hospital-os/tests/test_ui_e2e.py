@@ -99,8 +99,10 @@ class HospitalUIE2ETest(unittest.TestCase):
             self.assertGreaterEqual(page.locator("#kpi-grid .kpi-card").count(), 6)
             page.click("#btn-run-sweep")
             page.wait_for_function("() => document.getElementById('toast').textContent.includes('Sweep complete')")
-            # Wait for the sweep's dashboard re-render to settle before editing a proposal,
-            # so a late re-render cannot clear the rationale input mid-click.
+            # Wait for the sweep's cascading refreshAll() calls to settle before editing
+            # a proposal, so a late re-render cannot clear the rationale input mid-click.
+            page.wait_for_load_state("networkidle")
+            page.wait_for_timeout(1500)
             page.wait_for_load_state("networkidle")
 
             # 1b. Human-only proposal sign-off requires an auditable rationale.

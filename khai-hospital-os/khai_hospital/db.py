@@ -603,6 +603,7 @@ CREATE TABLE IF NOT EXISTS consumer_orders (
     license_key TEXT NOT NULL DEFAULT '',
     participant_code TEXT NOT NULL DEFAULT '',
     device_sync_token TEXT NOT NULL DEFAULT '',
+    order_access_token TEXT NOT NULL DEFAULT '',
     accepted_terms_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
     paid_at TEXT
@@ -1574,6 +1575,13 @@ def _m_0022_append_only_audit_triggers(_conn: sqlite3.Connection) -> None:
     )
 
 
+def _m_0023_consumer_order_access_token(conn: sqlite3.Connection) -> None:
+    """Add a per-order capability token so public order reads/settlement are not guessable by ID."""
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(consumer_orders)").fetchall()}
+    if "order_access_token" not in cols:
+        conn.execute("ALTER TABLE consumer_orders ADD COLUMN order_access_token TEXT NOT NULL DEFAULT ''")
+
+
 MIGRATIONS: list[tuple[str, str, object]] = [
     ("0001_initial_schema", "Baseline SQLite WAL tables and indexes", _m_0001_initial_schema),
     ("0002_med_orders_drug_ref", "Link medication orders to reference catalog", _m_0002_med_orders_drug_ref),
@@ -1597,6 +1605,7 @@ MIGRATIONS: list[tuple[str, str, object]] = [
     ("0020_federated_benchmark", "N-07 local-only PHI-free aggregate benchmark submissions", _m_0020_federated_benchmark),
     ("0021_governance_committee", "G-01/G-02/G-03/G-05 human governance committee records (non-clinical)", _m_0021_governance_committee),
     ("0022_append_only_audit_triggers", "SQLite triggers forbidding UPDATE/DELETE on append-only audit_log", _m_0022_append_only_audit_triggers),
+    ("0023_consumer_order_access_token", "Per-order capability token for public storefront order endpoints", _m_0023_consumer_order_access_token),
 ]
 
 

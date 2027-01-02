@@ -766,18 +766,8 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
 
     @app.get("/healthz")
     def healthz():
-        reg = active_region_code(g.db)
-        return jsonify(
-            {
-                "status": "ok",
-                "app": cfg["APP_NAME"],
-                "version": cfg["VERSION"],
-                "env": cfg["ENV"],
-                "owner": cfg["OWNER"],
-                "active_region": reg,
-                "data_key_source": cfg["DATA_KEY_SOURCE"],
-            }
-        )
+        # Deliberately minimal: liveness only, no config/version/key-source disclosure.
+        return jsonify({"status": "ok"})
 
     @app.get("/readyz")
     def readyz():
@@ -792,6 +782,17 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
 
     @app.get("/metrics")
     def metrics():
+        # In production, Prometheus scraping requires a dedicated bearer token or
+        # an explicit scraper IP allowlist; fail closed when neither is configured.
+        if cfg.get("ENV") == "production":
+            metrics_token = str(cfg.get("METRICS_ACCESS_TOKEN") or "")
+            allowed_ips = set(cfg.get("METRICS_ALLOWED_IPS") or [])
+            auth_hdr = request.headers.get("Authorization", "")
+            supplied = auth_hdr[7:] if auth_hdr.startswith("Bearer ") else ""
+            token_ok = bool(metrics_token) and hmac.compare_digest(metrics_token, supplied)
+            ip_ok = bool(allowed_ips) and (request.remote_addr or "") in allowed_ips
+            if not (token_ok or ip_ok):
+                return jsonify({"error": "not_found"}), 404
         m = compute_ops_qc_metrics(g.db)
         registry = CollectorRegistry()
         Gauge("khai_patients_total", "Total registered patients", registry=registry).set(m["patients_total"])
@@ -823,11 +824,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
             {
                 "app": cfg["APP_NAME"],
                 "version": cfg["VERSION"],
-                "owner": cfg["OWNER"],
                 "active_region": get_region(reg_code),
                 "regions": list_regions(),
                 "i18n": get_i18n_bundle(),
-                "demo_seeded": cfg.get("SEED_DEMO", True),
             }
         )
 
@@ -1049,7 +1048,9 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
     @app.get("/api/portal/meta")
     def portal_meta():
         demo = None
-        if cfg.get("SEED_DEMO"):
+        # Seeded demo credentials are advertised only for loopback development;
+        # production forbids SEED_DEMO and non-loopback dev hosts never publish them.
+        if cfg.get("SEED_DEMO") and cfg.get("HOST", "127.0.0.1") in ("127.0.0.1", "localhost", "::1"):
             row = g.db.execute(
                 "SELECT token_uid, code FROM patient_portal_tokens WHERE token_digest = ? AND status = 'active'",
                 (sha256_hex(DEMO_PORTAL_CODE),),
@@ -3236,6 +3237,7 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         return jsonify({"ok": True, "messages": msgs})
 
     @app.post("/api/guide")
+    @limiter.limit("60 per minute")
     def grounded_guide():
         body = request.get_json(silent=True) or {}
         return jsonify(answer_grounded_guide(body.get("question", ""), body.get("lang", "en")))
@@ -4757,13 +4759,31 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
 
     # ── Public Consumer & Self-Serve Storefront ───────────────────────────────
 
+    def _require_order_access_token(row) -> tuple[str, int] | None:
+        """Require the 256-bit capability token issued at checkout (constant-time compare)."""
+        columns = row.keys() if hasattr(row, "keys") else ()
+        expected = str(row["order_access_token"] or "") if "order_access_token" in columns else ""
+        body = request.get_json(silent=True) if request.is_json else None
+        # Header only on GETs so capability tokens never enter URLs/access logs;
+        # JSON body fallback is permitted for POST confirm-sandbox clients.
+        supplied = (
+            request.headers.get("X-Order-Access-Token")
+            or (body.get("access_token") if isinstance(body, dict) and request.method == "POST" else None)
+            or ""
+        )
+        if not expected or not isinstance(supplied, str) or not hmac.compare_digest(expected, supplied):
+            return jsonify({"error": "not_found", "message": "Order not found"}), 404
+        return None
+
     @app.get("/api/store/catalog")
+    @limiter.limit("60 per minute")
     def public_store_catalog():
         reg = (request.args.get("region") or active_region_code(g.db)).strip().upper()
         annual = request.args.get("annual", "0") in ("1", "true", "True")
         return jsonify(get_public_store_catalog(reg, annual=annual))
 
     @app.post("/api/store/checkout")
+    @limiter.limit("30 per minute")
     def public_store_checkout():
         body = request.get_json(silent=True) or {}
         try:
@@ -4785,10 +4805,14 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         return jsonify({"ok": True, "order": order}), 201
 
     @app.post("/api/store/checkout/<order_uid>/confirm-sandbox")
+    @limiter.limit("20 per minute")
     def public_store_confirm_sandbox(order_uid: str):
         order = g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone()
         if not order:
             return jsonify({"error": "not_found", "message": "Order not found"}), 404
+        denied = _require_order_access_token(order)
+        if denied is not None:
+            return denied
         if order["provider_mode"] != "sandbox":
             return jsonify({"error": "not_sandbox", "message": "Live gateway orders must settle via payment webhook"}), 400
         if order["status"] == "active":
@@ -4808,22 +4832,31 @@ def create_app(overrides: dict[str, Any] | None = None) -> Flask:
         return jsonify({"ok": True, "order": attach_portal_provision_details(g.db, updated)})
 
     @app.get("/api/store/orders/<order_uid>")
+    @limiter.limit("60 per minute")
     def public_store_order_status(order_uid: str):
         row = g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone()
         if not row:
             return jsonify({"error": "not_found"}), 404
+        denied = _require_order_access_token(row)
+        if denied is not None:
+            return denied
         data = dict(row)
-        # Redact device_sync_token on subsequent polling reads; shown at activation time and in setup export.
+        # Redact credentials on subsequent polling reads; shown at activation time and in setup export.
         if data.get("device_sync_token"):
             data["device_sync_token_masked"] = data["device_sync_token"][:12] + "..." + data["device_sync_token"][-4:]
             data.pop("device_sync_token", None)
+        data.pop("order_access_token", None)
         return jsonify({"order": data})
 
     @app.get("/api/store/orders/<order_uid>/receipt.pdf")
+    @limiter.limit("60 per minute")
     def public_store_receipt_pdf(order_uid: str):
         row = g.db.execute("SELECT * FROM consumer_orders WHERE order_uid = ?", (order_uid,)).fetchone()
         if not row:
             return jsonify({"error": "not_found"}), 404
+        denied = _require_order_access_token(row)
+        if denied is not None:
+            return denied
         pdf_bytes = generate_purchase_receipt_pdf(dict(row))
         return Response(
             pdf_bytes,

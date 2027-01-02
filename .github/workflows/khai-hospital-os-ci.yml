@@ -112,6 +112,9 @@ jobs:
 
       - name: Generate go-live status (PHI-free)
         if: needs.changes.outputs.code_changed == 'true'
+        # Exit code 2 indicates non-production readiness, which is expected in CI;
+        # the artifact is still validated by ci_check_reports.py.
+        continue-on-error: true
         run: python -m khai_hospital.cli go-live-status --output "$RUNNER_TEMP/go-live-status.json"
 
       - name: Unit/API tests (no Playwright E2E)

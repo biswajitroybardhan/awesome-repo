@@ -2621,10 +2621,23 @@
           ${order.portal_access_code ? `<strong>Patient Portal Access:</strong> <code>${order.portal_access_code}</code> · <strong>PIN:</strong> <code>${order.portal_pin}</code> · <strong>Tele-Consult Credits:</strong> ${order.teleconsult_credits || 0}<br>` : ''}
         </div>
         <div class="actions-row mt-8">
-          <a class="btn primary small" href="/api/store/orders/${order.order_uid}/receipt.pdf" target="_blank" rel="noopener">Download Receipt PDF</a>
+          <button type="button" class="btn primary small" id="btn-download-receipt">Download Receipt PDF</button>
           ${order.portal_access_code ? `<a class="btn ghost small" href="/portal" target="_blank" rel="noopener">Open Patient Portal</a>` : ''}
         </div>
       `;
+      $('btn-download-receipt').addEventListener('click', async () => {
+        try {
+          const blob = await api(`/api/store/orders/${encodeURIComponent(order.order_uid)}/receipt.pdf`, {
+            headers: { 'X-Order-Access-Token': order.order_access_token || '' },
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `khai-receipt-${order.order_uid}.pdf`;
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch (e) { showToast(e.message); }
+      });
       return;
     }
 
@@ -2652,7 +2665,11 @@
     `;
     $('btn-confirm-sandbox').addEventListener('click', async () => {
       try {
-        const res = await api(`/api/store/checkout/${order.order_uid}/confirm-sandbox`, { method: 'POST', body: '{}' });
+        const res = await api(`/api/store/checkout/${encodeURIComponent(order.order_uid)}/confirm-sandbox`, {
+          method: 'POST',
+          body: '{}',
+          headers: { 'X-Order-Access-Token': order.order_access_token || '' },
+        });
         renderOrderResult(res.order);
         showToast('Purchase complete — license & sync token activated!');
       } catch (e) { showToast(e.message); }

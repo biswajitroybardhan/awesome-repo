@@ -250,6 +250,15 @@ def load_config(overrides: dict | None = None) -> dict:
         or None
     )
 
+    metrics_access_token = str(
+        overrides.get("METRICS_ACCESS_TOKEN") or os.environ.get("KHAI_METRICS_ACCESS_TOKEN", "")
+    ).strip()
+    metrics_allowed_ips = [
+        ip.strip()
+        for ip in str(overrides.get("METRICS_ALLOWED_IPS") or os.environ.get("KHAI_METRICS_ALLOWED_IPS", "")).split(",")
+        if ip.strip()
+    ]
+
     cfg = {
         "APP_NAME": "KHAI Hospital OS",
         "OWNER": "Biswajit Roy Bardhan / KHAI",
@@ -302,6 +311,8 @@ def load_config(overrides: dict | None = None) -> dict:
         "CORS_ALLOWED_ORIGINS": cors_allowed_origins,
         "RATE_LIMIT_DEFAULT": rate_limit_default,
         "RATE_LIMIT_STORAGE_URI": rate_limit_storage_uri,
+        "METRICS_ACCESS_TOKEN": metrics_access_token,
+        "METRICS_ALLOWED_IPS": metrics_allowed_ips,
         # Coordinated vulnerability disclosure (security.txt / CRA readiness)
         "SECURITY_CONTACT": (
             str(overrides.get("SECURITY_CONTACT") or os.environ.get("KHAI_SECURITY_CONTACT", "")).strip()

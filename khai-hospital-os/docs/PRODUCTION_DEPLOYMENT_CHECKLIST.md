@@ -8,12 +8,34 @@
    ```powershell
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
-   Set `KHAI_ENV=production`, `KHAI_SEED_DEMO=0`, `KHAI_DATA_KEY`, `KHAI_JWT_SECRET`, and `KHAI_PAYMENT_WEBHOOK_SECRET`. `KHAI_ENV=production` now fails closed if `KHAI_SEED_DEMO=1` is set, so demo credentials cannot be seeded live.
+   Set `KHAI_ENV=production`, `KHAI_SEED_DEMO=0`, `KHAI_DATA_KEY`, `KHAI_JWT_SECRET` (>= 32 bytes), and `KHAI_PAYMENT_WEBHOOK_SECRET` (>= 32 bytes). `KHAI_ENV=production` fails closed if `KHAI_SEED_DEMO=1` is set or secrets are missing/weak, so demo credentials cannot be seeded live.
+   To clear the automated `go-live-status` checks in the real environment, also set (vault-managed, never in git):
+   ```dotenv
+   KHAI_PUBLIC_BASE_URL=https://<your-public-host>
+   KHAI_SECURITY_CONTACT=mailto:security@<your-domain>
+   KHAI_ENABLE_HSTS=1
+   KHAI_HSTS_REQUIRE_HTTPS_ASSUMED=1
+   KHAI_CORS_ALLOWED_ORIGINS=https://<your-public-host>
+   KHAI_RATE_LIMIT_STORAGE_URI=redis://<shared-redis-host>:6379/0
+   KHAI_METRICS_ACCESS_TOKEN=<32+-byte-scraper-token>
+   KHAI_DR_RPO_MINUTES=60
+   KHAI_DR_RTO_MINUTES=30
+   KHAI_DR_DRILL_REPORT_PATH=/secure/path/dr_drill_report.json
+   # Only if ABDM is enabled in production:
+   KHAI_ABDM_ENABLED=1
+   KHAI_ABDM_CALLBACK_TOKEN=<vault-secret>
+   # Only if using live gateway checkout:
+   STRIPE_SECRET_KEY=...
+   STRIPE_WEBHOOK_SECRET=...
+   RAZORPAY_KEY_ID=...
+   RAZORPAY_KEY_SECRET=...
+   RAZORPAY_WEBHOOK_SECRET=...
+   ```
 2. Provision the initial production administrator:
    ```powershell
    python -m khai_hospital.cli create-admin --username hosp.admin --password "<12+ char strong password>"
    ```
-3. Run via Docker (`Dockerfile` uses non-root user + `waitress-serve` + `/readyz` healthcheck) behind `deploy/nginx-tls.conf.example` with HTTPS/TLS 1.2+. The app sets security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-DNS-Prefetch-Control`, `Origin-Agent-Cluster`, strict CSP); configure **HSTS** and TLS at the reverse proxy/load balancer (not set by the app). See [`SECURITY_HARDENING.md`](SECURITY_HARDENING.md) for the in-product control baseline and operator checklist (scrypt hashing, scope-bound staff JWTs, login/account throttling, append-only audit triggers, shared rate-limit store).
+3. Run via Docker (`Dockerfile` uses non-root user + `waitress-serve` + `/readyz` healthcheck) behind `deploy/nginx-tls.conf.example` with HTTPS/TLS 1.2+. The app sets security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-DNS-Prefetch-Control`, `Origin-Agent-Cluster`, strict CSP); configure **HSTS** and TLS at the reverse proxy/load balancer (not set by the app). See [`SECURITY_HARDENING.md`](SECURITY_HARDENING.md) for the in-product control baseline and operator checklist (scrypt hashing, scope-bound staff JWTs, login/account throttling, append-only audit triggers, shared rate-limit store, per-order capability tokens, and production `/metrics` gating via `KHAI_METRICS_ACCESS_TOKEN` or `KHAI_METRICS_ALLOWED_IPS`).
 4. Schedule daily WAL-safe encrypted database snapshots:
    ```powershell
    python -m khai_hospital.cli backup-db --output /backups/khai-$(date +%F).db

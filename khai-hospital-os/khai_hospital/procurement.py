@@ -89,7 +89,7 @@ REQUIREMENT_MATRIX: list[dict[str, Any]] = [
         "sources": ["interoperability.py", "conformance/fixtures/", "tools/validate_conformance_fixtures.py", "GET /fhir/metadata"],
         "check_id": None,
         "gap_id": "terminology_conformance",
-        "answer": "Implemented brownfield adapters, 21 versioned migrations, synthetic PHI-free fixtures (4/4 structural checks) and an honestly labelled draft CapabilityStatement.",
+        "answer": "Implemented brownfield adapters, 23 versioned migrations, synthetic PHI-free fixtures (4/4 structural checks) and an honestly labelled draft CapabilityStatement.",
         "claim_limit": "Not US Core STU 6.1 / SMART / ABDM / DICOMweb certification; no external terminology server or validator reports.",
     },
     {

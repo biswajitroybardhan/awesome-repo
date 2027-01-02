@@ -72,7 +72,8 @@ jobs:
           python -m khai_hospital.cli counsel-review-summary --output "${RUNNER_TEMP}/counsel-review-summary.json"
           python -m khai_hospital.cli committee-evidence --format json --output "${RUNNER_TEMP}/committee-evidence.json"
           python -m khai_hospital.cli committee-evidence --format csv --output "${RUNNER_TEMP}/committee-evidence.csv"
-          python -m khai_hospital.cli go-live-status --output "${RUNNER_TEMP}/go-live-status.json"
+          # Exit 2 = non-production readiness (expected in CI); artifact is gated below.
+          python -m khai_hospital.cli go-live-status --output "${RUNNER_TEMP}/go-live-status.json" || test -f "${RUNNER_TEMP}/go-live-status.json"
 
       - name: Verify generated reports stay PHI-free and CSV uses LF endings
         run: python tools/ci_check_reports.py "${RUNNER_TEMP}"
